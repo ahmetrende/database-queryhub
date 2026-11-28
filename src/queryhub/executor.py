@@ -6,6 +6,7 @@ admin DMs with the final outcome.
 """
 from __future__ import annotations
 
+import collections
 import csv
 import itertools
 import json
@@ -43,6 +44,10 @@ log = logging.getLogger(__name__)
 
 _POOL_WORKERS = 4
 _pool = ThreadPoolExecutor(max_workers=_POOL_WORKERS, thread_name_prefix="sql-exec")
+# Per-person cap of submit(): running counts and wait lists, by requester id.
+_person_running: dict[str, int] = {}
+_person_waiting: dict[str, collections.deque] = {}
+_person_lock = threading.Lock()
 # There is deliberately no global write lock. The old one wrapped the ENTIRE CSV
 # write ("guard CSV file writes if we ever share names"), so every
 # result-producing query serialized behind it: the pool advertised 4 workers but
@@ -241,9 +246,92 @@ def submit(request: dict, client: WebClient) -> None:
     # until the lease reconciler timed it out fifteen minutes later. That is the
     # difference between a two-minute diagnosis and an afternoon. Found the hard
     # way: an unwritable results directory produced exactly this silence.
-    future = _pool.submit(_run, request, client)
+    #
+    # One person runs at most `exec_max_running_per_person` requests at the
+    # same time in this process. More wait here, in order, and stay
+    # 'approved' meanwhile. So one person with many requests cannot take every
+    # worker. A restart drops the wait list, and boot recovery re-submits the
+    # rows, because they are still 'approved'.
+    person = request.get("requester_slack_id")
+    with _person_lock:
+        cap = _person_cap()
+        if person and cap > 0 and _person_running.get(person, 0) >= cap:
+            _person_waiting.setdefault(person, collections.deque()).append(
+                (request, client))
+            log.info("request %s waits: %s already runs %s request(s) "
+                     "(exec_max_running_per_person %s)", request.get("id"),
+                     person, _person_running[person], cap)
+            return
+        if person:
+            _person_running[person] = _person_running.get(person, 0) + 1
+    _start_job(request, client, person)
+
+
+def _person_cap() -> int:
+    """`exec_max_running_per_person`; 0 or less turns the cap off."""
+    try:
+        return cfg.get_int("exec_max_running_per_person", 2)
+    except Exception:  # noqa: BLE001 — a config read never blocks a run
+        return 2
+
+
+def _start_job(request: dict, client: WebClient, person: str | None) -> None:
+    """Hand one request to the pool. The caller has counted it for `person`."""
+    try:
+        future = _pool.submit(_run_counted, request, client, person)
+    except Exception:
+        _person_done(person)
+        raise
     future.add_done_callback(
         lambda f, rid=request.get("id"): _log_escaped_exception(rid, f))
+
+
+def _run_counted(request: dict, client: WebClient, person: str | None) -> None:
+    try:
+        _execute(request, client)
+    finally:
+        _person_done(person)
+
+
+def _person_done(person: str | None) -> None:
+    """Count one request of `person` out, and start the next one that waits."""
+    if not person:
+        return
+    from . import lifecycle
+    with _person_lock:
+        left = _person_running.get(person, 0) - 1
+        if left > 0:
+            _person_running[person] = left
+        else:
+            _person_running.pop(person, None)
+        waiting = _person_waiting.get(person)
+        if not waiting or lifecycle.is_draining():
+            return
+        nxt, nxt_client = waiting.popleft()
+        if not waiting:
+            _person_waiting.pop(person, None)
+        _person_running[person] = _person_running.get(person, 0) + 1
+    try:
+        _start_job(nxt, nxt_client, person)
+    except Exception:
+        log.exception("request %s: could not start after waiting; it stays "
+                      "'approved' until the next process start", nxt.get("id"))
+
+
+def _execute(request: dict, client: WebClient) -> None:
+    """Run one request: in a worker process (exec_worker), or in this thread
+    when the mode is `thread`."""
+    from . import exec_worker
+    if exec_worker.mode() == exec_worker.PROCESS:
+        exec_worker.run(request, client)
+    else:
+        _run(request, client)
+
+
+def waiting_count() -> int:
+    """How many requests wait for the per-person cap in this process."""
+    with _person_lock:
+        return sum(len(q) for q in _person_waiting.values())
 
 
 def bundle_run_info(request: dict | None) -> dict | None:
@@ -347,7 +435,7 @@ def _run_fleet_chain(bundle_id: int, client: WebClient, stop: bool = True) -> No
             row = _take_next_fleet_item(bundle_id)
             if row is None:
                 return
-            _run(row, client)
+            _execute(row, client)
             after = db.fetch_one(
                 "SELECT status FROM requests WHERE id = %s", (row["id"],))
             status = (after or {}).get("status")
