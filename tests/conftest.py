@@ -23,6 +23,10 @@ os.environ.setdefault("BOT_DB_PORT", "5432")
 os.environ.setdefault("BOT_DB_NAME", "test")
 os.environ.setdefault("BOT_DB_USER", "test")
 os.environ.setdefault("BOT_DB_PASSWORD", "test")
+# Unit tests run a request in the calling thread. A worker process would run
+# the real executor, without the stubs of the test. tests/test_exec_worker.py
+# covers the process mode.
+os.environ["QH_EXEC_ISOLATION"] = "thread"
 
 # The master key is FORCED, not `setdefault`. Running anything on the host
 # means sourcing the bot's env file first, and that file points

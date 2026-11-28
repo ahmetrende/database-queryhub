@@ -51,6 +51,7 @@ you need.
 32. [An approver never approves DDL: manual SQL only](#32-an-approver-never-approves-ddl-manual-sql-only)
 33. [Session and lock viewer](#33-session-and-lock-viewer)
 34. [Freeze watchdog](#34-freeze-watchdog)
+35. [Worker process per request](#35-worker-process-per-request)
 
 ---
 
@@ -2620,3 +2621,49 @@ systemctl show queryhub-web -p Result -p NRestarts   # Result=watchdog after a k
 
 A container platform has no systemd watchdog. There the liveness probe on
 `/healthz` does the restart (deploy/KUBERNETES.md).
+
+## 35. Worker process per request
+
+One heavy request now stops only itself. Each approved request runs in its own
+worker process: `python -m queryhub.exec_worker`. On 2026-11-27 one result
+held the GIL of the web process for 19 minutes (§34). In a worker, it holds
+only the GIL of that worker.
+
+What happens for one request:
+
+1. A pool thread of the bot or of the web starts the worker. The worker gets
+   the request row on stdin.
+2. The worker runs the whole request: the claim, the query, masking, the
+   result file, the upload and the DMs. Its own metadata pool has at most 3
+   connections.
+3. The pool thread waits. When the worker runs longer than
+   `exec_job_budget_sec` (default 600), the thread kills it. Then it stops
+   the backend on the target and fails the request. The audit action is
+   `execution_budget_exceeded`.
+4. When a worker ends without a final status, for example after an
+   out-of-memory kill, the thread fails the request. The audit action is
+   `execution_worker_died`.
+
+The worker adds about 0.4 s to each request (measured: `SELECT 1`, start to
+end). Stop and the kill switch work as before: `cancellation` already finds
+the backend through the requests row.
+
+One person runs at most `exec_max_running_per_person` requests (default 2) at
+the same time in one process. More wait in order and stay `approved`. A
+restart drops the wait list, and the next start runs those rows.
+
+A service stop drains as before. A worker ignores SIGTERM, so it finishes its
+request. systemd kills the remaining workers after `TimeoutStopSec`.
+
+Go back to the old in-process run without a deploy:
+
+```sql
+INSERT INTO bot_config (key, value) VALUES ('exec_isolation', 'thread')
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+```
+
+The next request reads it. Read the worker lines in the journal:
+
+```bash
+journalctl -u queryhub-web | grep -E "worker pid|exec_worker"
+```

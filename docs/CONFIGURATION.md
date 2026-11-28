@@ -90,6 +90,7 @@ needs the database connection that they configure:
 | `QH_WEB_STATIC_DIR` | *(unset)* | Serve the frontend from this directory instead of `QueryHubWeb/app/dist`. |
 | `QH_RESULTS_DIR` | `/var/lib/queryhub/results` | Directory for result files (CSV, XLSX, ZIP). The image sets `/var/lib/queryhub/results`. `scripts/cleanup_old_results.py` reads the same variable. |
 | `QH_IMPORTS_DIR` | `/var/lib/queryhub/imports` | Directory for uploaded CSV files that wait for their import. The image sets `/var/lib/queryhub/imports`. |
+| `QH_EXEC_ISOLATION` | *(unset)* | `process` or `thread`. Fixes the mode of `exec_isolation` for this process and wins over the `bot_config` key. The test suite sets `thread`. |
 | `QH_HEALTH_PORT` | *(unset)* | Starts a `/healthz` endpoint on this port in the Slack bot process. It answers 503 when the scheduler or the auth-event thread is not running. The Helm chart sets it (`deploy/KUBERNETES.md`). |
 | `QH_STALL_SEC` | `30` | Seconds without a heartbeat before the freeze watchdog dumps the stack of each thread and DMs the admins (OPERATIONS.md §34). Both processes read it. |
 | `WATCHDOG_USEC`, `WATCHDOG_PID`, `NOTIFY_SOCKET` | *(set by systemd)* | systemd sets them when the unit has `WatchdogSec=` and `NotifyAccess=`. Do not set them by hand. The freeze watchdog then pings systemd (OPERATIONS.md §34). |
@@ -168,6 +169,9 @@ restart.
 | `catalog_refresh_after_ddl` | `on` | After a DDL request completes, refresh the schema catalog of its target and database in a background thread, with the RO credential. The tree, the suggestions and the hover then show a new table without the wait for the hourly run. `off` leaves the hourly run as the only refresh. Migration 215 seeds it. |
 | `query_timeout_sec` | `300` | Statement timeout for an executing query. |
 | `execution_lease_sec` | `900` | How long a claimed execution lease lasts before the app considers it stale. |
+| `exec_isolation` | `process` | Where an approved request runs. `process`: in its own worker process, so one heavy result cannot freeze the bot or the web (docs/OPERATIONS.md §35). `thread`: in a thread of the process, as before. The env var `QH_EXEC_ISOLATION` wins over this key. |
+| `exec_job_budget_sec` | `600` | Time budget of one request in a worker process: query, result file and delivery. The parent kills a worker that runs longer, stops its backend and fails the request. At least 60 s, at most `execution_lease_sec` minus 60 s. |
+| `exec_max_running_per_person` | `2` | How many requests of one person run at the same time in one process. More wait in order and stay `approved`. Fleet runs have their own limit (`fleet_max_parallel`). `0` turns the cap off. |
 | `execution_runaway_sec` | `420` | Wall-clock seconds after which an `executing` request counts as a runaway. The watchdog cancels its backend. If the cancel does not land, it terminates the backend and fails the request. This limit is separate from `execution_lease_sec`, which tracks process liveness. A backend that blocks while it writes to a slow client honours neither `statement_timeout` nor a cancel. `0` disables the watchdog. |
 | `cancel_escalate_sec` | `5` | Seconds to wait for `pg_cancel_backend` to take effect. After that, the app escalates to `pg_terminate_backend`. A backend that blocks in `Client/ClientWrite` never processes a cancel, so without the escalation a cancel would do nothing. |
 | `max_rows` | `1000` | Row cap on a delivered result set (Slack path). |
