@@ -825,6 +825,9 @@ class ExplainIn(BaseModel):
     connectionId: str
     databaseId: str | None = None
     sql: str = Field(min_length=1, max_length=200_000)
+    # Read only by POST /explain/with-schema. POST /explain ignores it, as it
+    # always did, so an old client keeps its old plan.
+    defaultSchema: str | None = Field(default=None, max_length=63)
 
 
 class ClassifyIn(BaseModel):
@@ -1021,6 +1024,23 @@ def _explain_view(plan: list | None, query: str) -> dict | None:
 
 @router.post("/explain")
 def explain_query(body: ExplainIn, claims: dict = Depends(deps.current_user)):
+    return _explain(body, claims, None)
+
+
+@router.post("/explain/with-schema")
+def explain_query_with_schema(body: ExplainIn,
+                              claims: dict = Depends(deps.current_user)):
+    """The plan with the tab's default schema first on the search path.
+
+    A separate route, so that a client knows the server uses the schema: an
+    older server answers 404 here instead of a plan without the schema."""
+    schema = core_submit.normalize_default_schema(body.defaultSchema)
+    if schema is None:
+        raise deps._error(422, "validation", "Enter a default schema.")
+    return _explain(body, claims, schema)
+
+
+def _explain(body: ExplainIn, claims: dict, default_schema: str | None):
     deps.require_whitelisted(claims)
     uid = claims["sub"]
 
@@ -1033,6 +1053,11 @@ def explain_query(body: ExplainIn, claims: dict = Depends(deps.current_user)):
     if t is None or grant is None or (not t.enabled and not admins.is_admin(uid)):
         raise deps._error(404, "not_found",
                           f"Unknown connection '{body.connectionId}'.")
+
+    if default_schema is not None:
+        bad = core_submit.default_schema_error(t, default_schema)
+        if bad is not None:
+            raise deps._error(422, "validation", bad.message)
 
     sql = body.sql.strip()
     safety = query_safety.analyze(sql, engine=t.engine,
@@ -1070,7 +1095,8 @@ def explain_query(body: ExplainIn, claims: dict = Depends(deps.current_user)):
 
     ok, err, plan = pre_flight.explain(
         t.id, database, explain_mode, sql, summary=True, allow_write=True,
-        tag=sql_audit_comment.prefix(origin=_origin_for(claims), principal=uid))
+        tag=sql_audit_comment.prefix(origin=_origin_for(claims), principal=uid),
+        default_schema=default_schema)
     if not ok:
         raise deps._error(422, "validation",
                           err or "QueryHub could not plan the query.")
