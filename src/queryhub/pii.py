@@ -51,11 +51,14 @@ class Detector:
                 match (e.g. checksum failure) so it is left unmasked.
                 None means "any regex match is PII".
     masker    : fn(match_text) -> str, the masked replacement.
+    requires  : optional text that every match contains. A cell without it is
+                not scanned, so a long cell costs no regex time ('@' for email).
     """
     name: str
     pattern: re.Pattern
     masker: Callable[[str], str]
     validator: Callable[[str], bool] | None = None
+    requires: str | None = None
 
 
 # --- maskers ---------------------------------------------------------------
@@ -263,9 +266,12 @@ def _valid_card(s: str) -> bool:
 # --- patterns --------------------------------------------------------------
 
 # Email: standard-enough address. Anchored loosely so it matches inside a
-# larger cell value too.
+# larger cell value too. Every part has an upper bound (RFC 5321: local part
+# 64, domain 253, label 63). An unbounded `+` backtracks over the whole cell at
+# each start position: a 100,000-letter cell took about 10 s, and the scan
+# holds the GIL, so one wide result froze QueryHub Web for 19 minutes.
 _EMAIL_RE = re.compile(
-    r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"
+    r"[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,253}\.[A-Za-z]{2,63}"
 )
 
 # Turkish mobile phone — CONSERVATIVE on purpose to avoid masking plain
@@ -333,14 +339,14 @@ _VKN_RE = re.compile(r"(?<!\d)\d{10}(?!\d)")
 # back as a "masked tax number") and gives false assurance in the audit trail.
 # Keeping them in an opt-in pack is what makes the default safe abroad.
 _PACK_GENERIC: list[Detector] = [
-    Detector(name="email", pattern=_EMAIL_RE, masker=_mask_email),
+    Detector(name="email", pattern=_EMAIL_RE, masker=_mask_email, requires="@"),
     Detector(name="iban",  pattern=_IBAN_ANY_RE, masker=_mask_iban, validator=_valid_iban),
     Detector(name="card",  pattern=_CARD_RE, masker=_mask_card, validator=_valid_card),
     Detector(name="phone", pattern=_PHONE_E164_RE, masker=_mask_phone),
 ]
 
 _PACK_TR: list[Detector] = [
-    Detector(name="email", pattern=_EMAIL_RE, masker=_mask_email),
+    Detector(name="email", pattern=_EMAIL_RE, masker=_mask_email, requires="@"),
     Detector(name="iban",  pattern=_IBAN_RE, masker=_mask_iban, validator=_valid_iban_tr),
     Detector(name="card",  pattern=_CARD_RE, masker=_mask_card, validator=_valid_card),
     Detector(name="tckn",  pattern=_TCKN_RE, masker=_mask_tckn, validator=_valid_tckn),
@@ -419,6 +425,8 @@ def mask_value(value, found: set[str], _depth: int = 0) -> object:
     if isinstance(value, str):
         out = value
         for det in active_detectors():
+            if det.requires is not None and det.requires not in out:
+                continue
             def _repl(m: re.Match, _det=det) -> str:
                 text = m.group(0)
                 if _det.validator is not None and not _det.validator(text):

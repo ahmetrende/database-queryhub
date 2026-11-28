@@ -38,6 +38,38 @@ def test_email_inside_expression_value():
     assert "email" in found
 
 
+# --- long cells (2026-11-27 outage) ------------------------------------------
+# A wide result (110 cells of 100,000 letters) froze QueryHub Web for 19
+# minutes: the unbounded email regex backtracked over the whole cell at each
+# start position, and the scan holds the GIL. Every detector must stay linear.
+
+@pytest.mark.parametrize("cell", [
+    "q" * 100_000,                      # no '@': the email scan is skipped
+    "a@" + "q" * 100_000,               # one '@', then no dot
+    "q" * 100_000 + "@x",               # a long run before the '@'
+    "a@b." * 25_000,                    # many short candidates
+    "1" * 100_000,                      # digits for the numeric detectors
+    "1 " * 50_000,
+    "TR" + "1" * 100_000,
+], ids=["letters", "at-then-letters", "letters-then-at", "many-at", "digits", "digit-space", "tr-digits"])
+def test_long_cell_masks_fast(cell):
+    import time
+    start = time.perf_counter()
+    for _ in range(10):
+        mask(cell)
+    assert time.perf_counter() - start < 2.0, "ten 100K cells must mask in well under the old 10 s each"
+
+
+def test_email_bounds_keep_real_addresses():
+    local = "a" * 64
+    out, found = mask(f"{local}@example.com")
+    assert out == "a***@example.com" and "email" in found
+    out, found = mask("x@" + "sub." * 50 + "example.com")
+    assert "email" in found
+    # A cell with no '@' is left as it was.
+    assert mask("no address here")[0] == "no address here"
+
+
 # --- phone (conservative: needs prefix/separators) --------------------------
 
 def test_phone_with_separators_masked():
