@@ -55,6 +55,26 @@ MY_ADDRESS = "dev@example.com"
 # the catalog of the idp door
 # ---------------------------------------------------------------------------
 
+def _assert_tool_annotations(listed):
+    assert len(listed) == 7
+    assert {tool["name"] for tool in listed} == {
+        "list_connections", "describe_database", "describe_table", "classify_sql",
+        "submit_query", "query_status", "fetch_result",
+    }
+    for tool in listed:
+        read_only = tool["name"] != "submit_query"
+        expected = {
+            "readOnlyHint": read_only,
+            "destructiveHint": not read_only,
+            "idempotentHint": read_only,
+            "openWorldHint": False,
+        }
+        annotations = tool["annotations"]
+        assert list(annotations) == list(expected), tool["name"]
+        for hint, value in expected.items():
+            assert annotations[hint] is value, (tool["name"], hint)
+
+
 def test_the_catalog_file_is_the_generated_one():
     """The portal embeds a byte copy of this file. A change to a tool that
     does not reach the file never reaches the model on the idp door."""
@@ -77,6 +97,25 @@ def test_the_file_has_the_shape_that_the_portal_reads():
                            ensure_ascii=True)
     assert doc["version"] == hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     assert doc["version"] == catalog.idp_version()
+
+
+def test_the_catalog_file_has_tool_annotations():
+    doc = json.loads(CATALOG_FILE.read_text(encoding="utf-8"))
+    _assert_tool_annotations(doc["tools"])
+
+
+def test_the_listing_has_tool_annotations():
+    _assert_tool_annotations(catalog.listing())
+
+
+def test_the_listing_copies_tool_annotations():
+    for item, tool in zip(catalog.listing(), catalog.TOOLS, strict=True):
+        assert item["annotations"] is not tool.annotations
+
+
+def test_a_tool_requires_annotations():
+    with pytest.raises(TypeError, match="annotations"):
+        catalog.Tool("example", "Returns an example.", {}, ())
 
 
 def test_the_listing_names_the_tools_bare():
@@ -276,8 +315,10 @@ def _result(r):
 def test_tools_list_answers_the_idp_listing_and_its_version(portal):
     r = portal.post(_message("tools/list"))
     assert r.status_code == 200, r.text
-    assert r.json() == {"jsonrpc": "2.0", "id": 1,
-                        "result": {"tools": catalog.listing()}}
+    body = r.json()
+    assert body == {"jsonrpc": "2.0", "id": 1,
+                    "result": {"tools": catalog.listing()}}
+    _assert_tool_annotations(body["result"]["tools"])
     assert r.headers[routes_mcp.CATALOG_HEADER] == catalog.idp_version()
     assert r.headers[routes_mcp.CATALOG_HEADER] == json.loads(
         CATALOG_FILE.read_text(encoding="utf-8"))["version"]

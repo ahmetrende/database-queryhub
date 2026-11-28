@@ -313,9 +313,9 @@ stops the person in at most 15 minutes.
 ### 7.2 The catalog file
 
 The portal lists the tools from a copy of `docs/mcp-tools.idp.json`. The file
-holds the six tools with their bare names, the descriptions and the argument
-shapes. The portal answers `initialize` with its own instructions, so the
-rules of QueryHub are in these descriptions.
+holds each tool's bare name, description, argument schema and MCP annotations.
+The portal answers `initialize` with its own instructions, so the rules of
+QueryHub are in these descriptions.
 
 The portal lists each tool as `queryhub_<name>`. So a description in the file
 names a tool that way, for example `queryhub_query_status`. The answers of the
