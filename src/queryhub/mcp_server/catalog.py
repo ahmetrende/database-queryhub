@@ -47,6 +47,7 @@ class Tool:
     # JSON-schema `properties`, in the order the client shows them.
     properties: dict[str, dict]
     required: tuple[str, ...]
+    annotations: dict[str, bool]
 
     def describe(self) -> str:
         return _names_on(self.description)
@@ -63,6 +64,18 @@ class Tool:
 
 _STR = {"type": "string"}
 _INT = {"type": "integer"}
+_READ_ONLY = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": False,
+}
+_SUBMIT = {
+    "readOnlyHint": False,
+    "destructiveHint": True,
+    "idempotentHint": False,
+    "openWorldHint": False,
+}
 
 
 #: The default and the maximum wait of `submit_query`, in seconds. Two calls
@@ -80,7 +93,7 @@ TOOLS: tuple[Tool, ...] = (
         "tier on each database. Call this tool first. Use only the names that "
         "it returns. `maxTier` is the highest tier that QueryHub accepts. "
         "`resultMode` tells what you can read of a result.",
-        {}, ()),
+        {}, (), _READ_ONLY),
     Tool(
         "describe_database",
         "Returns the table names in a database. If you pass `table`, it "
@@ -88,7 +101,7 @@ TOOLS: tuple[Tool, ...] = (
         {"connection": {**_STR, "description": "A connection name from `list_connections`."},
          "database": {**_STR, "description": "A database name from `list_connections`."},
          "table": {**_STR, "description": "Part of a table name. Optional."}},
-        ("connection", "database")),
+        ("connection", "database"), _READ_ONLY),
     Tool(
         "describe_table",
         "Returns the full schema of one table: the columns with their types "
@@ -103,7 +116,7 @@ TOOLS: tuple[Tool, ...] = (
          "table": {**_STR, "description": ("A table name from `describe_database`. Write "
                                            "`schema.table` if two schemas have a table "
                                            "with this name.")}},
-        ("connection", "database", "table")),
+        ("connection", "database", "table"), _READ_ONLY),
     Tool(
         "classify_sql",
         "Returns the tier that a statement needs, and whether QueryHub accepts "
@@ -111,7 +124,7 @@ TOOLS: tuple[Tool, ...] = (
         "checks.",
         {"connection": {**_STR, "description": "A connection name from `list_connections`."},
          "sql": {**_STR, "description": "One SQL statement."}},
-        ("connection", "sql")),
+        ("connection", "sql"), _READ_ONLY),
     Tool(
         "submit_query",
         "Submits one statement for the person. If QueryHub auto-approves the "
@@ -133,14 +146,14 @@ TOOLS: tuple[Tool, ...] = (
                     "description": ("Optional. PostgreSQL only. The schema that "
                                     "unqualified table names resolve to first. "
                                     "Example: app.")}},
-        ("connection", "sql", "database")),
+        ("connection", "sql", "database"), _SUBMIT),
     Tool(
         "query_status",
         "Returns the status of a request that you submitted. Approval takes "
         "minutes, so poll this tool. Do not submit the statement again. Show "
         "the person `requestUrl`.",
         {"request_id": {**_INT, "description": "The `requestId` from `submit_query`."}},
-        ("request_id",)),
+        ("request_id",), _READ_ONLY),
     Tool(
         "fetch_result",
         "Returns the row count and the column names of a completed request. "
@@ -151,7 +164,7 @@ TOOLS: tuple[Tool, ...] = (
         {"request_id": {**_INT, "description": "The `requestId` from `submit_query`."},
          "offset": {**_INT, "description": "The first row to return. Default 0. Used in `masked_rows` mode only."},
          "limit": {**_INT, "description": "How many rows. Default 50. Maximum 200. Used in `masked_rows` mode only."}},
-        ("request_id",)),
+        ("request_id",), _READ_ONLY),
 )
 
 BY_NAME = {t.name: t for t in TOOLS}
@@ -213,10 +226,10 @@ def call(name: str, arguments: dict | None) -> dict:
 
 
 def listing() -> list[dict]:
-    """The answer to `tools/list`: name, description and input schema, in
-    catalog order."""
+    """Return the tools in catalog order for `tools/list`."""
     return [{"name": t.name, "description": t.describe(),
-             "inputSchema": t.input_schema()} for t in TOOLS]
+             "inputSchema": t.input_schema(), "annotations": t.annotations.copy()}
+            for t in TOOLS]
 
 
 def version(tools_: list[dict]) -> str:
