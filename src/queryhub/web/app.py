@@ -50,12 +50,19 @@ def create_app() -> FastAPI:
         bound.
         """
         await run_in_threadpool(_startup)
+        beat_task, monitor_stop = _start_watchdog()
         try:
             yield
         finally:
             # `finally`, so a crash in the app body still drains the executor
-            # and stops the scheduler threads.
-            await run_in_threadpool(_shutdown)
+            # and stops the scheduler threads. The heartbeat runs during the
+            # drain: a drain can take longer than WatchdogSec=.
+            try:
+                await run_in_threadpool(_shutdown)
+            finally:
+                monitor_stop.set()
+                if beat_task is not None:
+                    beat_task.cancel()
 
     # TracedFastAPI: every response, the unhandled-500 one too, carries an
     # X-Request-ID header (web/request_id.py).
@@ -234,6 +241,41 @@ def create_app() -> FastAPI:
                 "restarted. It is online again.")
         except Exception:
             log.exception("web startup admin DM failed")
+
+    def _start_watchdog():
+        """Beat from the event loop and watch the beat from a thread.
+
+        A blocked loop stops the beat. Then the monitor thread reports the
+        stall, faulthandler dumps the stacks, and the systemd watchdog (when
+        the unit sets WatchdogSec=) restarts the process. See watchdog.py."""
+        import asyncio
+        import threading
+        from .. import watchdog
+
+        def _dm(text: str) -> None:
+            from ..slack_app import notifications
+            from .routes_queries import _bot_client
+            client = _bot_client()
+            if client is not None:
+                notifications.dm_admins_now(client, text)
+
+        stop = threading.Event()
+        try:
+            watchdog.enable_crash_dumps()
+            hb = watchdog.Heartbeat("QueryHub web", notify_admins=_dm)
+            watchdog.start_monitor(hb, stop)
+            task = asyncio.get_running_loop().create_task(
+                watchdog.run_async(hb))
+        except Exception:
+            # A guard must never stop the service from starting.
+            log.exception("freeze watchdog failed to start; running without it")
+            return None, stop
+        if hb.ping_every is not None:
+            watchdog.sd_notify("READY=1")
+        log.info("freeze watchdog on (stall %.0f s, systemd ping %s)",
+                 hb.stall_sec, f"every {hb.ping_every:.0f} s"
+                 if hb.ping_every is not None else "off")
+        return task, stop
 
     def _shutdown() -> None:
         # Graceful drain: refuse new submissions, tell admins, then wait for

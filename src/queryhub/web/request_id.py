@@ -26,6 +26,8 @@ from fastapi import FastAPI
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .. import watchdog
+
 HEADER = "X-Request-ID"
 
 # The text log format of the web process (logging_setup.configure with
@@ -60,6 +62,8 @@ class RequestIdMiddleware:
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
+        # A request that takes this long gets a log line (watchdog.py).
+        self.slow_sec = watchdog.stall_sec_from_env()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -67,6 +71,9 @@ class RequestIdMiddleware:
             return
         rid = uuid.uuid4().hex
         token = _current.set(rid)
+        # The freeze watchdog lists the open requests in its stall report.
+        watchdog.request_started(rid, scope.get("method", "?"),
+                                 scope.get("path", "?"))
 
         async def send_with_id(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -79,6 +86,7 @@ class RequestIdMiddleware:
         try:
             await self.app(scope, receive, send_with_id)
         finally:
+            watchdog.request_finished(rid, self.slow_sec)
             _current.reset(token)
 
 

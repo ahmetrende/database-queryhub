@@ -31,6 +31,11 @@ RestartSec=5
 # queries finish; idle restarts still exit immediately (the cap is only a
 # ceiling, not a fixed wait).
 TimeoutStopSec=330s
+# Freeze watchdog (OPERATIONS.md §34): the bot pings systemd while it is
+# healthy. When the pings stop for 60 s, systemd kills it with SIGABRT (the
+# journal then shows the stack of each thread) and restarts it.
+NotifyAccess=main
+WatchdogSec=60s
 StandardOutput=journal
 StandardError=journal
 
