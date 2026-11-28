@@ -50,6 +50,7 @@ you need.
 31. [Audit log retention](#31-audit-log-retention)
 32. [An approver never approves DDL: manual SQL only](#32-an-approver-never-approves-ddl-manual-sql-only)
 33. [Session and lock viewer](#33-session-and-lock-viewer)
+34. [Freeze watchdog](#34-freeze-watchdog)
 
 ---
 
@@ -2561,3 +2562,61 @@ SELECT created_at, actor_name, details
  LIMIT 50;
 ```
 
+## 34. Freeze watchdog
+
+A frozen process restarts by itself within a minute, and the admins get a DM.
+On 2026-11-27 one result held the GIL in a regex and the web process answered
+nothing for 19 minutes. `src/queryhub/watchdog.py` now guards both
+processes.
+
+What it does:
+
+1. Each process runs a heartbeat about once a second. The web process beats
+   from its event loop. The bot beats from its own thread.
+2. When the heartbeat stops for `QH_STALL_SEC` seconds (default 30),
+   `faulthandler` writes the stack of each thread to the journal. Its timer
+   needs no GIL, so the dump also comes during a regex freeze.
+3. The admins get one DM per stall, at most one in 10 minutes. It lists the
+   open HTTP requests with their trace ids. The web process sends it during
+   the stall. When a regex holds the GIL, the DM comes when the process thaws.
+4. When the unit sets `WatchdogSec=`, the heartbeat also pings systemd. When
+   the pings stop, systemd kills the process with SIGABRT and restarts it. The
+   bot also stops the pings when its scheduler or auth-event thread is dead.
+   A drain counts as healthy.
+5. Each HTTP request that takes `QH_STALL_SEC` or longer writes a
+   `slow HTTP request` line with its trace id.
+
+Without `WatchdogSec=` nothing pings and nothing restarts. The stack dump, the
+DM and the slow-request line still work.
+
+Turn on the systemd part with one drop-in per unit:
+
+```ini
+# /etc/systemd/system/queryhub.service.d/20-watchdog.conf
+# /etc/systemd/system/queryhub-web.service.d/20-watchdog.conf
+[Service]
+NotifyAccess=main
+WatchdogSec=60s
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart queryhub queryhub-web
+systemctl show queryhub queryhub-web -p WatchdogUSec -p NotifyAccess
+journalctl -u queryhub-web --since "2 minutes ago" | grep "freeze watchdog on"
+```
+
+The start line must say `systemd ping every 20 s`. `NotifyAccess=main` works
+because `ExecStart=/usr/bin/env ... python` replaces itself with Python, so
+Python is the main process. Keep `Type=simple`: a start then never waits for a
+`READY=1`.
+
+Find a freeze after the fact:
+
+```bash
+journalctl -u queryhub-web | grep -E "freeze watchdog|was frozen|no heartbeat|slow HTTP request|Thread 0x"
+systemctl show queryhub-web -p Result -p NRestarts   # Result=watchdog after a kill
+```
+
+A container platform has no systemd watchdog. There the liveness probe on
+`/healthz` does the restart (deploy/KUBERNETES.md).

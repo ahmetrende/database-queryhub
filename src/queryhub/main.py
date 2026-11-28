@@ -11,7 +11,7 @@ from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
 from . import (auth_events, db, executor, health_server, lifecycle,
-               migration_state, targets)
+               migration_state, targets, watchdog)
 from .config import ENV
 from .slack_app import handlers, notifications
 
@@ -127,6 +127,27 @@ def main() -> int:
                                     or auth_events_thread.is_alive()),
         })
 
+    # Freeze watchdog (watchdog.py). The heartbeat thread stops only when the
+    # GIL is held, so it detects a frozen process. With WatchdogSec= in the
+    # unit, it also pings systemd while the worker threads live. A dead
+    # worker thread then stops the pings, and systemd restarts the bot. A
+    # drain stops the threads on purpose, so it counts as healthy.
+    watchdog.enable_crash_dumps()
+    watchdog_stop = threading.Event()
+    heartbeat = watchdog.Heartbeat(
+        "QueryHub bot",
+        healthy=lambda: (lifecycle.is_draining()
+                         or (scheduler_thread.is_alive()
+                             and auth_events_thread.is_alive())),
+        notify_admins=lambda text: notifications.dm_admins_now(app.client,
+                                                               text))
+    watchdog.start_thread(heartbeat, watchdog_stop)
+    if heartbeat.ping_every is not None:
+        watchdog.sd_notify("READY=1")
+    log.info("freeze watchdog on (stall %.0f s, systemd ping %s)",
+             heartbeat.stall_sec, f"every {heartbeat.ping_every:.0f} s"
+             if heartbeat.ping_every is not None else "off")
+
     stop = threading.Event()
 
     def _shutdown(signum, _frame):  # noqa: ANN001
@@ -173,6 +194,7 @@ def main() -> int:
         db.close_pool()
         if health is not None:
             health.shutdown()
+        watchdog_stop.set()
     return 0
 
 

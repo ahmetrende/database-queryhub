@@ -1913,10 +1913,17 @@ def dm_all_admins(client: WebClient, text: str) -> None:
             return
     except Exception:
         return
+    dm_admins_now(client, text)
+
+
+def dm_admins_now(client: WebClient, text: str) -> None:
+    """DM every active admin, with no bot_config gate. For alerts that need a
+    person now, such as a frozen process (watchdog.py). The caller limits how
+    often it sends. Never raises."""
     try:
         active = admins.list_active()
     except Exception:
-        log.exception("dm_all_admins: could not list admins")
+        log.exception("dm_admins_now: could not list admins")
         return
     for adm in active:
         try:
