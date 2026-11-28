@@ -408,7 +408,10 @@ def session_entry(row: dict) -> dict:
         "savedAt": iso(row.get("updated_at")),
         "tabs": [{"name": t.get("name"), "sql": t.get("sql") or "",
                   "conn": t.get("connectionId"), "db": t.get("databaseId"),
-                  "autoName": t.get("autoName") is True}
+                  "autoName": t.get("autoName") is True,
+                  # Only PUT /sessions/with-schema stores it.
+                  **({"defaultSchema": t["defaultSchema"]}
+                     if t.get("defaultSchema") else {})}
                  for t in (row.get("tabs") or [])],
     }
 

@@ -566,6 +566,36 @@ def sessions_list(claims: dict = Depends(deps.current_user)):
 
 @router.put("/sessions")
 def sessions_upsert(body: SessionIn, claims: dict = Depends(deps.current_user)):
+    return _sessions_upsert(body, claims, keep_schema=False)
+
+
+@router.put("/sessions/with-schema")
+def sessions_upsert_with_schema(body: SessionIn,
+                                claims: dict = Depends(deps.current_user)):
+    """Like PUT /sessions, and each tab also keeps its `defaultSchema`.
+
+    A separate route, so that a client knows the server keeps the schema: an
+    older server answers 404 or 405 here instead of dropping it."""
+    return _sessions_upsert(body, claims, keep_schema=True)
+
+
+def _tab_schema(tab: dict) -> dict:
+    """The tab's default schema as a stored key, or nothing. Refuses a value
+    that is not one schema name. The engine is checked at submit time."""
+    from .. import core_submit
+    schema = core_submit.normalize_default_schema(
+        tab.get("defaultSchema") if isinstance(tab.get("defaultSchema"), str)
+        else None)
+    if schema is None:
+        return {}
+    if not query_safety.valid_default_schema(schema):
+        raise deps._error(422, "validation",
+                          "The default schema must be one schema name, for "
+                          "example app.")
+    return {"defaultSchema": schema}
+
+
+def _sessions_upsert(body: SessionIn, claims: dict, *, keep_schema: bool):
     deps.require_whitelisted(claims)
     name = body.name.strip()
     if not name:
@@ -583,6 +613,7 @@ def sessions_upsert(body: SessionIn, claims: dict = Depends(deps.current_user)):
         # renames the tab when the tab moves to another database. The stored
         # name is only what the tab showed at save time.
         **({"autoName": True} if t.get("autoName") is True else {}),
+        **(_tab_schema(t) if keep_schema else {}),
     } for t in (body.tabs or [])]
     row = db.fetch_one(
         "INSERT INTO web_saved_sessions (slack_user_id, name, tabs, updated_at) "
