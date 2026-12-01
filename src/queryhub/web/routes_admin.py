@@ -580,12 +580,13 @@ def admin_save_config(body: ConfigIn, claims: dict = Depends(deps.current_user))
 # slice so they can reuse the existing grant/scope cores + the auth-event DM
 # path, never re-implement access logic here.
 
-@router.get("/grants")
-def admin_grants(claims: dict = Depends(deps.current_user)):
-    """Every active per-user + per-team grant across the fleet. Grants are
-    (subject, target) with an allowed-databases list; `id` is synthesized so
-    a later DELETE can address the composite key."""
-    admin.require_admin(claims, "access")
+def user_grant_entries(subject: str | None = None) -> list[dict]:
+    """Every per-user grant that is not revoked, in the admin grant shape.
+
+    `subject` keeps the rows of one principal. An ended grant (its end is in
+    the past) is in the list. The admin Grants screen and the service door
+    (routes_service) both read it.
+    """
     out = []
     for row in db.fetch_all(
             "SELECT g.slack_user_id AS subject, "
@@ -607,10 +608,31 @@ def admin_grants(claims: dict = Depends(deps.current_user)):
             "LEFT JOIN admins     a  ON a.slack_user_id  = g.slack_user_id "
             "LEFT JOIN requesters gr ON gr.slack_user_id = g.granted_by "
             "LEFT JOIN admins     ga ON ga.slack_user_id = g.granted_by "
-            "WHERE g.revoked_at IS NULL ORDER BY g.granted_at DESC"):
+            "WHERE g.revoked_at IS NULL "
+            "  AND (%s::text IS NULL OR g.slack_user_id = %s) "
+            "ORDER BY g.granted_at DESC", (subject, subject)):
         row["_subject_type"] = "user"
         row["_gid"] = f"u:{row['subject']}:{row['target_server_id']}"
         out.append(mapping.grant_entry(row, _alias_of))
+    return out
+
+
+@router.get("/grants")
+def admin_grants(claims: dict = Depends(deps.current_user)):
+    """Every active per-user + per-team grant across the fleet. Grants are
+    (subject, target) with an allowed-databases list; `id` is synthesized so
+    a later DELETE can address the composite key."""
+    admin.require_admin(claims, "access")
+    out = user_grant_entries()
+    return {"grants": out + team_grant_entries()}
+
+
+def team_grant_entries() -> list[dict]:
+    """Every live team grant, in the admin grant shape. A waiver is not in the
+    list: it is on the Auto-approve screen. The admin Grants screen and the
+    service door (routes_service) both read it.
+    """
+    out: list[dict] = []
     # Team grants come from whichever model is authoritative. After the pod
     # cutover `team_target_grants` is empty and every team grant is an
     # `access_grant` row, one per database, so reading only the legacy table
@@ -662,7 +684,7 @@ def admin_grants(claims: dict = Depends(deps.current_user)):
         row["_gid"] = f"t:{row['team_id']}:{row['target_server_id']}"
         row["granted_by"] = None
         out.append(mapping.grant_entry(row, _alias_of))
-    return {"grants": out}
+    return out
 
 
 @router.get("/auto-grants")
@@ -674,6 +696,18 @@ def admin_auto_grants(claims: dict = Depends(deps.current_user)):
     is where it is switched on again. `runCount` is how many queries the rule
     approved, read from the `auto_approved` audit rows that cite it."""
     admin.require_admin(claims, "access")
+    # `maxDays`: the most days a rule made in the app may last
+    # (`auto_approve_max_days`). The forms cap their end pickers at it. A rule in
+    # this list may be older than the limit, or have no end at all.
+    return {"autoGrants": auto_grant_entries(),
+            "maxDays": auto_approve_limits.max_days()}
+
+
+def auto_grant_entries() -> list[dict]:
+    """Every unexpired auto-approve rule, in the admin auto-grant shape, with
+    `runCount`. The admin Auto-approve screen and the service door
+    (routes_service) both read it.
+    """
     # Names, not just ids. The table's subject column showed a raw Slack id,
     # which reads as an opaque token to the person deciding whether a grant
     # should still exist. A principal is a requester or an admin (or both), so
@@ -698,10 +732,7 @@ def admin_auto_grants(claims: dict = Depends(deps.current_user)):
     runs = _auto_grant_run_counts([e["id"] for e in out])
     for e in out:
         e["runCount"] = runs.get(e["id"], 0)
-    # `maxDays`: the most days a rule made in the app may last
-    # (`auto_approve_max_days`). The forms cap their end pickers at it. A rule in
-    # this list may be older than the limit, or have no end at all.
-    return {"autoGrants": out, "maxDays": auto_approve_limits.max_days()}
+    return out
 
 
 def _auto_grant_run_counts(ids: list[str]) -> dict[str, int]:
@@ -4888,7 +4919,20 @@ def admin_effective_access(slack_id: str,
         raise deps._error(400, "bad_request",
                           "The principal id is not valid. "
                           "Use a Slack user id or local:<username>.")
+    payload = effective_access_payload(slack_id)
+    with db.transaction() as cur:
+        audit.log_in(cur, None, uid, claims.get("name"), "effective_access_viewed",
+                     {"subject": slack_id, "targets": len(payload["access"])})
+    return payload
 
+
+def effective_access_payload(slack_id: str) -> dict:
+    """The body of the effective-access answer, with no gate and no audit row.
+
+    The admin route above and the service door (routes_service) both answer
+    with it, so the two cannot disagree. Each caller checks its own gate and
+    writes its own audit row. `slack_id` must be a valid principal id.
+    """
     person = db.fetch_one(
         "SELECT slack_user_id, name, email, enabled, 'requester' AS kind "
         "  FROM requesters WHERE slack_user_id = %s "
@@ -4926,10 +4970,6 @@ def admin_effective_access(slack_id: str,
         " WHERE slack_user_id = %s "
         "   AND (expires_at IS NULL OR expires_at > NOW()) "
         " ORDER BY max_rows DESC LIMIT 1", (slack_id,))
-
-    with db.transaction() as cur:
-        audit.log_in(cur, None, uid, claims.get("name"), "effective_access_viewed",
-                     {"subject": slack_id, "targets": len(out)})
 
     return {
         "slackId": slack_id,

@@ -59,7 +59,7 @@ def test_scope_end_is_a_field_the_scope_body_takes():
 
 def test_the_rule_list_sends_what_the_screen_reads():
     src = (ROOT / "src" / "queryhub" / "web" / "routes_admin.py").read_text(encoding="utf-8")
-    body = src.split("def admin_auto_grants", 1)[1].split("\ndef ", 1)[0]
+    body = src.split("def auto_grant_entries", 1)[1].split("\ndef ", 1)[0]
     for field in ("enabled", "runCount"):
         assert f'"{field}"' in body, f"GET /admin/auto-grants no longer sends {field}"
         assert f"a.{field}" in SCREEN, f"the screen no longer reads {field}"

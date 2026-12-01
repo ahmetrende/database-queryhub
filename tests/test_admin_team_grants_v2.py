@@ -94,7 +94,7 @@ def test_a_team_grant_carries_the_name_the_teams_list_shows(env):
 def test_the_name_expression_matches_the_teams_list(env):
     """The four places a team is named must agree, or the card finds nothing."""
     import inspect
-    src = inspect.getsource(ra.admin_grants)
+    src = inspect.getsource(ra.team_grant_entries)
     assert "COALESCE(t.display_name, t.name) AS subject_name" in src
     assert "COALESCE(display_name, name) AS name" in inspect.getsource(ra._resolve_team)
     assert 't["display_name"] or t["name"]' in inspect.getsource(ra._teams_payload)

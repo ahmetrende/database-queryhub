@@ -583,3 +583,79 @@ identity assertion (section 1.2), bound to `POST`, `/mcp` and the exact body.
 - No session exists. The bound of a call is the 60-second life of its
   assertion. The portal ends the token: a revoked token stops working in at
   most 15 minutes, when the short session of the portal ends.
+
+## 10. Service identity (the service door)
+
+A service (for example a Slack bot that handles access requests) reads access
+through `/api/service/v1` with a service key. A service key is not a person and
+is not a session. The door stays shut until an operator opens it.
+
+### 10.1 The key
+
+- Shape: `qhs_<prefix>_<secret>`. The prefix is 8 hex characters and is not
+  secret. The secret is 32 random bytes in base64url (43 characters).
+- QueryHub keeps only the sha256 of the key, in `service_principal` (migration
+  227). The key shows once, when the operator creates it.
+- One row is one key. A service can have two live keys, so that a rotation has
+  no gap.
+- A scope says what a key may do: `access:read` reads access. `access:write` is
+  for the write routes of a later release.
+
+The operator manages keys on the host. There is no web screen for keys.
+
+1. Create a key: `python3 scripts/service_key.py create --name <service>
+   --scopes access:read --actor <your principal id>`. Only the key goes to
+   stdout.
+2. Give the key to the service through its secret store. Do not put the key in
+   a file of this repository.
+3. Rotate: create a second key, move the service to it, then revoke the old
+   key: `python3 scripts/service_key.py revoke --prefix <prefix> --actor <id>`.
+4. List: `python3 scripts/service_key.py list`. The list shows no secret and no
+   hash.
+
+Each create and revoke writes an audit row: `service_key_created` or
+`service_key_revoked`.
+
+### 10.2 The gate
+
+Each route on `/api/service/v1` uses `service_auth.require_service(scope)`. No
+route there uses `current_user`. The gate makes its checks in this order:
+
+1. A request with an identity assertion gets 401 `unauthenticated`. The door
+   does not judge the assertion, so its `jti` is not spent.
+2. A missing, wrong, disabled or revoked key gets 401 `unauthenticated`.
+3. `service_door_enabled` is not `on`: 403 `service_door_closed`.
+4. The key does not hold the scope of the route: 403 `scope_missing`.
+
+A service key on an `/api` route of a person gets 401. There,
+`current_user` reads the key as a session token, and the token check fails.
+`tests/test_service_door.py` proves both directions for each route.
+
+### 10.3 The read routes (`access:read`)
+
+| Route | Answer | Audit |
+|---|---|---|
+| `GET /connections` | Each connection that is not deleted: alias, engine, `env`, `superAdminOnly`, `replicaOf`, `grantable`, databases. No host, port or user name. | No |
+| `GET /people/{principal}/effective-access` | The body of `GET /api/admin/people/{id}/effective-access`. | `effective_access_viewed` |
+| `GET /people/{principal}/grants` | The person's own grants, with `ended`. `databases: null` means every database. | No |
+| `GET /people/{principal}/auto-approve` | The person's own auto-approve rules. | No |
+| `GET /teams` | Each team: members with their `source`, live grants and auto-approve rules. | No |
+
+- `{principal}` is a Slack id or `local:<username>`. Another value gets 400.
+- `grantable` is false for the control-plane target, a super-admin-only target
+  and a read replica. A true value does not promise a write.
+- `effective-access` takes an optional `onBehalfOf` (a principal id). It goes in
+  the audit row.
+
+### 10.4 The audit row
+
+The actor of a service call is `svc:<name>`. No grant, team or admin row can
+name that id. The details carry:
+
+- `via`: the service name
+- `service_principal_id`, `key_prefix`: the key that made the call
+- `on_behalf_of`: the person the service acts for, or null
+- `x_request_id`: the `X-Request-ID` of the service, when it sends one
+- `trace_id`: the server's own id of the HTTP request
+
+Filter the rows of a service with `details->>'via' = '<name>'`.

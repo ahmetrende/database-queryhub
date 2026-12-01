@@ -11,6 +11,9 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Upgrading
 
+- **Apply migration 227 before you restart.** It adds the `service_principal` table and
+  the switch `service_door_enabled` (off). The service door stays closed until an operator
+  creates a key with `scripts/service_key.py` and turns the switch on.
 - **Apply migrations 225 and 226 before you restart.** Migration 225 adds `people` to
   the `team_member` source check, the `people_sync_hold` table and the
   `people_sync_max_disable` setting. Migration 226 adds the switch `people_sync_enabled`
@@ -157,6 +160,12 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Added
 
+- **A service can read access with a service key.** The new door `/api/service/v1` has
+  five read routes. They show the connections, the teams, and the effective access, the
+  grants and the auto-approve rules of a person. A key holds scopes and has a hash in the
+  database only. A session cannot open the door, and a key cannot open an admin route.
+  Each effective-access read writes an audit row with the actor `svc:<name>`. See
+  `docs/AUTH.md` section 10.
 - **Pod teams follow the People directory, and super-admins have a panel for it.**
   `scripts/sync_people_teams.py` runs once a day. New members and lead changes apply at
   once. Removals wait for a super-admin on a Slack card. The job disables a person at once

@@ -111,7 +111,7 @@ def test_no_role_means_no_approver_standing(person):
 
 
 def test_the_route_picks_the_model_by_the_switch():
-    src = inspect.getsource(ra.admin_effective_access)
+    src = inspect.getsource(ra.effective_access_payload)
     assert "_effective_access_v2(slack_id)" in src and "_effective_access_legacy(slack_id)" in src
 
 
