@@ -273,6 +273,16 @@ target (`target_servers.replica_of`). See OPERATIONS.md, "Read replicas".
 | `replica_health_ttl_seconds` | `15` | How long a process trusts one health probe of a replica. |
 | `replica_read_your_writes_minutes` | `5` | After a requester's own RW/DDL request on a target, their reads there stay on the primary this long. `0` = off. |
 
+## People sync
+
+The daily job `scripts/sync_people_teams.py` reads these keys at the start of
+each run. See [OPERATIONS.md §36](OPERATIONS.md#36-pod-teams-from-the-people-directory).
+
+| Key | Default | What it does |
+|---|---|---|
+| `people_sync_enabled` | `on` | `off` = the daily run writes no team change, disables nobody and sends no card. It writes one `people_sync_skipped` audit row. A dry run works in both states. A super-admin sets it in Admin > People sync. Migration 226 seeds it. |
+| `people_sync_max_disable` | `3` | The most people that one run disables. When Slack shows more deleted accounts, the run disables nobody and the report names them. Migration 225 seeds it. |
+
 ## Connection health
 
 A scheduled job, `scripts/check_connection_health.py`, checks the connection

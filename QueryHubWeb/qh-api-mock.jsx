@@ -669,6 +669,27 @@ const MOCK_CONFIG = {
   },
 };
 
+// People sync (2026-12-01). A run this morning, one removal list that waits
+// for a super-admin, and a short history. The switch and the decision change
+// it in memory. The dry run adds one member and finds one deleted Slack account.
+const MOCK_PSYNC = {
+  enabled: true, switchedBy: null, switchedAt: null, configured: true, maxDisable: 3,
+  lastRun: { at: isoAgo(1000 * 60 * 60 * 5), origin: 'people-api', pods: 12, people: 41, teamsAdded: 0,
+    membersAdded: 1, leadChanges: 0, adopted: 0, removalsWaiting: 2, unresolved: 6,
+    notes: ["team 'legacy-ops' has no pod in People. 1 of its 3 member(s) came from People and wait for approval to go."] },
+  hold: { id: 4, firstHeldAt: isoAgo(1000 * 60 * 60 * 5), lastHeldAt: isoAgo(1000 * 60 * 60 * 5), cards: 1,
+    removals: [
+      { teamId: 31, team: 'payments', personId: 8, person: 'Kaan Yildirim', slackId: 'U0EXAMPLE008', wasLead: false, moveTo: ['backend'] },
+      { teamId: 44, team: 'legacy-ops', personId: 6, person: 'Omar Kane', slackId: 'U0EXAMPLE006', wasLead: true, moveTo: [] },
+    ] },
+  history: [
+    { id: 905, at: isoAgo(1000 * 60 * 60 * 5), action: 'people_sync_removals_held', actor: 'people_sync', details: { hold_id: 4, removals: 2 } },
+    { id: 904, at: isoAgo(1000 * 60 * 60 * 5), action: 'people_sync_run', actor: 'people_sync', details: { members_added: 1, lead_changes: 0, removals_waiting: 2 } },
+    { id: 870, at: isoAgo(1000 * 60 * 60 * 29), action: 'people_sync_run', actor: 'people_sync', details: { members_added: 0, lead_changes: 0, removals_waiting: 0 } },
+    { id: 812, at: isoAgo(1000 * 60 * 60 * 30), action: 'people_sync_user_disabled', actor: 'people_sync', details: { person: 'Maya Andersen' } },
+  ],
+};
+
 const ADMIN = {
   queue: MOCK_QUEUE.slice(), grants: MOCK_GRANTS.slice(), auto: MOCK_AUTO.slice(),
   scopes: MOCK_SCOPES.slice(), people: MOCK_PEOPLE.slice(), teams: MOCK_TEAMS.slice(),
@@ -4097,6 +4118,35 @@ const qhApi = {
       ],
       notes: ['The query text of another role is hidden. The monitoring role cannot read it.'],
     }), 260);
+  },
+  adminPeopleSync: () => mockDelay(() => JSON.parse(JSON.stringify(MOCK_PSYNC)), 160),
+  adminPeopleSyncSetEnabled: (enabled) => mockDelay(() => {
+    const want = !!enabled, changed = MOCK_PSYNC.enabled !== want;
+    if (changed) {
+      MOCK_PSYNC.enabled = want; MOCK_PSYNC.switchedBy = 'dana.kaur'; MOCK_PSYNC.switchedAt = isoNow();
+      MOCK_PSYNC.history.unshift({ id: Date.now(), at: isoNow(), action: 'people_sync_enabled_set', actor: 'dana.kaur',
+        details: { from: want ? 'off' : 'on', to: want ? 'on' : 'off', via: 'web' } });
+    }
+    return { enabled: want, changed };
+  }, 200),
+  adminPeopleSyncDryRun: () => mockDelay(() => ({
+    at: isoNow(), enabled: MOCK_PSYNC.enabled, pods: 12, people: 42, teams: 11, refused: [],
+    newTeams: [], renames: [], adds: [{ person: 'Can Yildiz', team: 'data-eng', lead: false }], leads: [],
+    removals: MOCK_PSYNC.hold ? MOCK_PSYNC.hold.removals.map(r => ({ person: r.person, team: r.team, wasLead: r.wasLead, moveTo: r.moveTo })) : [],
+    adopted: 0, podIds: 0, notes: [],
+    unresolved: [{ pod: 'backend', name: 'Mert Yilmaz', email: 'marco.young@example.com', why: 'no QueryHub account' }],
+    slack: { checked: true, asked: 18, deleted: ['Aylin Ozturk'], unknown: 0 }, maxDisable: 3, disableRefused: false,
+  }), 900),
+  adminPeopleSyncDecide: (holdId, approve) => {
+    const h = MOCK_PSYNC.hold;
+    if (!h || h.id !== Number(holdId)) return mockFail('Already decided.', 409, 'conflict');
+    return mockDelay(() => {
+      const n = h.removals.length;
+      MOCK_PSYNC.hold = null;
+      MOCK_PSYNC.history.unshift({ id: Date.now(), at: isoNow(), action: approve ? 'people_sync_hold_approved' : 'people_sync_hold_rejected',
+        actor: 'dana.kaur', details: { hold_id: h.id, removals: n, applied: approve ? n : 0 } });
+      return { id: h.id, status: approve ? 'approved' : 'rejected', applied: approve ? n : 0, removals: n };
+    }, 220);
   },
   adminFeedback: () => mockDelay(() => ({ feedback: ADMIN.feedback.slice() }), 180),
   // The AI assistant. Invented providers, and a canned answer with one SQL

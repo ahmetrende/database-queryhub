@@ -39,6 +39,7 @@ _TYPES = {
     "web_cookie_secure": "bool",
     "ai_enabled": "bool", "ai_user_model_choice": "bool",
     "sql_audit_comment": "bool", "slack_own_ui_super_admin_only": "bool",
+    "people_sync_enabled": "bool",
     # int
     "access_grant_default_days": "int", "auto_approve_max_days": "int",
     "batch_max_items": "int", "connection_health_interval_sec": "int",
@@ -57,7 +58,7 @@ _TYPES = {
     "ro_burst_window_min": "int", "ro_window_minutes": "int",
     "security_override_ttl_minutes": "int",
     "ai_max_calls_per_hour": "int", "ai_timeout_sec": "int",
-    "ai_schema_max_tables": "int",
+    "ai_schema_max_tables": "int", "people_sync_max_disable": "int",
     # str
     "auto_approve_feed_channel": "str", "bot_display_icon": "str",
     "bot_display_name": "str", "kill_switch_message": "str", "log_level": "str",
@@ -134,6 +135,8 @@ _GROUPS = [
         "cost_other_monthly_usd"]),
     ("reports", "Reports & metrics", ["report_start_date", "report_timezone"]),
     ("retention", "Retention", ["results_ttl_hours"]),
+    # Admin > People sync has the same switch and shows the runs.
+    ("people", "People sync", ["people_sync_enabled", "people_sync_max_disable"]),
     ("system", "System", ["log_level"]),
 ]
 
