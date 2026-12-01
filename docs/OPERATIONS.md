@@ -2769,9 +2769,10 @@ come back on the next run while People still lists them. Fix it in People.
 
 ## 37. Service writes
 
-A service with an `access:write` key can change grants and auto-approve rules
-through `/api/service/v1` (AUTH.md §10.5). The writes are off after the deploy
-(migration 228). Open them in steps:
+A service with an `access:write` key can change grants, auto-approve rules
+and team membership, and add people, through `/api/service/v1` (AUTH.md
+§10.5). The writes are off after the deploy (migration 228). Open them in
+steps:
 
 1. Create a key with both scopes, give it to the service, then revoke the old
    key:
@@ -2795,6 +2796,9 @@ through `/api/service/v1` (AUTH.md §10.5). The writes are off after the deploy
     ORDER BY id DESC LIMIT 50;
    ```
 
+   A team or person plan has no connection and no tier. Read
+   `details->'plan'` for its team and for what the team gives.
+
 3. Set it to `staging`. The service changes access on staging connections
    only. A production connection gets 403 `service_write_staging_only`.
 4. Set it to `on`.
@@ -2813,11 +2817,21 @@ SELECT details->>'code' AS code, count(*) AS calls
   the wrong approver. Ask its owner.
 - 429 `rate_limited` writes no row. The service log shows it. Raise
   `service_write_max_per_hour` only when the service really needs more calls.
+- Find the changes of a service by action: `access_granted`,
+  `grant_expiry_changed`, `access_revoked`, `auto_approve_granted`,
+  `auto_approve_expiry_changed`, `auto_approve_revoked`, `team_member_added`,
+  `team_member_removed` and `person_added`. Each has
+  `details->>'via' = '<service>'`.
+- Many `slack_account_invalid` or `outside_domain` rows on `POST /people`: the
+  service sends ids that are not company people. Ask its owner.
 - To stop the writes at once, set `service_access_write` to `off`. To stop
   every call of the door, set `service_door_enabled` to `off`. Both take
   effect on the next call. A revoke of the key does the same for one service.
 
 A service never gives DDL or RW on a production connection. It never changes
 a super-admin-only connection, a team grant, a team rule or a rule for every
-connection. These calls get 403 `needs_human` or 400. A person does them in
-the QueryHub UI.
+connection. It never adds a member to a team that gives one of these. It never
+changes a team with access on every connection. It never removes a team lead
+or adds a `local:` account. These calls get 403 `needs_human` or 400. A
+person does them in the QueryHub UI. A membership of the People or IdP sync
+gets 409 `managed_by_sync`: change it at the source.

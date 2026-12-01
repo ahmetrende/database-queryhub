@@ -164,6 +164,12 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Added
 
+- **A service can add a person to a team, and add a new person.** Three write routes on
+  `/api/service/v1` add and end a manual team membership and add a person with optional
+  teams. A service adds a member only when it could give each grant of the team itself.
+  An admin who can approve each of these grants must name the change. A sync membership, a team
+  lead and a team with access on every connection stay for a person. A new person needs a
+  live Slack account in the company email domain. See `docs/AUTH.md` section 10.5.
 - **A service can change access with a service key.** Six write routes on
   `/api/service/v1` give, extend and revoke a person's RO or RW grant and auto-approve
   rule. Each change names the person who approved it, and that person gets a DM. Each

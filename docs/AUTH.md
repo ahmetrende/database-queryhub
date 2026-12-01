@@ -600,7 +600,8 @@ it, and the writes stay off until an operator turns them on (section 10.7).
 - One row is one key. A service can have two live keys, so that a rotation has
   no gap.
 - A scope says what a key may do: `access:read` reads access. `access:write`
-  changes grants and auto-approve rules (section 10.5). The scopes of a key do
+  changes grants, auto-approve rules and team membership, and adds people
+  (section 10.5). The scopes of a key do
   not change. To add `access:write`, create a key with
   `--scopes access:read,access:write` and revoke the old key.
 
@@ -673,6 +674,9 @@ Filter the rows of a service with `details->>'via' = '<name>'`.
 | `POST /auto-approve` | Add an auto-approve rule for one person, with an end. | 201 | `auto_approve_granted` |
 | `PATCH /auto-approve/{id}` | Move the end of a person's rule. | 200 | `auto_approve_expiry_changed` |
 | `DELETE /auto-approve/{id}` | Revoke a person's rule. | 204 | `auto_approve_revoked` |
+| `POST /people/{principal}/teams/{teamId}` | Add one person to one team, as a manual member. | 201 | `team_member_added` |
+| `DELETE /people/{principal}/teams/{teamId}` | End one person's manual membership of one team. | 204 | `team_member_removed` |
+| `POST /people` | Add a person that QueryHub does not have, with optional teams. | 201 | `person_added` |
 
 Each write body is a JSON object with these fields:
 
@@ -692,6 +696,10 @@ The routes add these fields:
   `expiresAt`. `database` is a name, or null for every database. The field is
   required.
 - `PATCH`: `expiresAt` only. `DELETE`: no other field.
+- `POST` and `DELETE /people/{principal}/teams/{teamId}`: no other field. The
+  path names the person and the team. `teamId` is the `id` of `GET /teams`.
+- `POST /people`: `principal` (a Slack user id) and `teams` (optional, a list
+  of at most 20 team ids).
 
 Rules for the values:
 
@@ -703,12 +711,60 @@ Rules for the values:
   `ag:<id>` for a rule in `access_grant`. The read routes show these ids.
 - An unknown field gets 400. QueryHub does not drop it, because the service
   would think that the field took effect.
-- A team grant, a team rule and a rule for every connection are not for the
-  service door. A team id gets 400. A rule for every connection gets 403
-  `needs_human`.
+- The grant and rule routes change a person's own rows only. A team id
+  there gets 400. A rule for every connection gets 403 `needs_human`. To give
+  a person the access of a team, add the person to the team.
 
 The grant row records the approver as `granted_by`. The audit row records the
 service as the actor (section 10.9).
+
+#### Team membership
+
+A membership gives the person each live grant and auto-approve rule of the
+team. So the service door adds a member only when it could give each of these
+itself, and the approver could approve each of them.
+
+- The team has access on every connection: 403 `needs_human`, for an add and
+  for a removal. A person changes such a team in the QueryHub UI.
+- On an add, each grant and rule of the team goes through the tier step of
+  section 10.6. DDL, RW on production, a super-admin-only connection and the
+  control-plane database get 403 `needs_human`.
+- The approver is an admin, and `admins.can_approve` passes for each
+  connection and tier of the team. A team with no access still needs an
+  admin. A pod lead who is not an admin gets 403 `approver_out_of_scope`.
+- The person is a member already: 409 `already_member`, with `source`.
+- A removal ends only a `manual` membership. A row of the People or IdP sync
+  gets 409 `managed_by_sync`, with `source`, because the next sync adds it
+  again. A team lead gets 403 `needs_human`. No membership: 404 `not_found`.
+- A removal has no subject check, as a DELETE of a grant.
+- The environment of a team is `production` when one of its grants is on a
+  production connection. A team with no access is `staging`.
+
+The new row has `source = manual` and `created_by` = the approver. A removal
+sets `is_deleted` and `deleted_at`. Both access models work (`teams.use_v2`).
+
+#### A new person
+
+`POST /people` adds an enabled requester and, in the same transaction, each
+team of `teams`. The checks after step 7 of section 10.6:
+
+1. QueryHub has the person and the person is enabled: 409 `person_exists`.
+   Add a team with the membership route. Disabled: 403 `needs_human`.
+2. Slack `users.info`. An unknown, deleted, bot or app account gets 403
+   `slack_account_invalid`. A Slack error gets 502 `upstream`. Try again with
+   the same `Idempotency-Key`.
+3. `web_allowed_email_domain` is set and the Slack email is outside it, or
+   Slack shows no email: 403 `outside_domain`. An empty setting checks
+   nothing.
+4. `onBehalfOf` holds an approval role (an admin or a pod lead): else 403
+   `approver_out_of_scope`.
+5. Each team goes through the rules of the membership route. A missing team
+   gets 404 `not_found`.
+
+A `local:` account gets 400, because it has a password. A person adds it in
+the QueryHub UI. The requester row records the approver as `added_by`. The
+migration-109 trigger makes the principal, so the memberships follow in the
+same transaction.
 
 ### 10.6 The order of checks
 
@@ -744,6 +800,9 @@ call.
 12. The route. A grant that ended: 409 `grant_ended`. A rule that ended: 409
     `rule_ended`. A rule for more than the person can run: 409 `conflict`,
     with `refused`. No live grant or rule: 404 `not_found`.
+
+The team and person routes have no connection. Steps 9 to 12 for them are the
+rules of section 10.5, "Team membership" and "A new person".
 13. The mode (section 10.7): a plan in shadow and in a dry run. In staging, a
     production connection gets 403 `service_write_staging_only`.
 14. The change, its audit row and the kept answer commit in one transaction.
@@ -803,6 +862,9 @@ After each change (not in shadow and not in a dry run):
 2. The approver gets a DM: "<Service> used your approval: <change>. Ref:
    <requestRef>. If you did not approve this, tell the DBA team." So a false
    claim shows at once.
+
+The auth-event DM tells the person about a team membership and a new person
+too. A new member gets the team DM. A new requester gets the welcome DM.
 
 A DM is best effort. A failed DM does not undo the change.
 
