@@ -73,4 +73,4 @@ def test_the_screens_and_the_messages_say_no_end_instead_of_failing():
     assert "no expiry" in label and "grant #31" in label
     # The Auto-approve list keeps a rule with no end, and the copy path skips none.
     assert "g.expires_at IS NULL OR g.expires_at > NOW()" in " ".join(
-        inspect.getsource(ra.admin_auto_grants).split())
+        inspect.getsource(ra.auto_grant_entries).split())

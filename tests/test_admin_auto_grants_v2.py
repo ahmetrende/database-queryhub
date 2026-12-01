@@ -128,7 +128,7 @@ def test_the_single_route_and_the_bulk_route_write_a_person_the_same_way():
 # --- the list ----------------------------------------------------------------
 
 def test_the_list_includes_team_waivers_under_the_new_model():
-    src = inspect.getsource(ra.admin_auto_grants)
+    src = inspect.getsource(ra.auto_grant_entries)
     assert "if teams_mod.use_v2():" in src and "_v2_only_auto_grants()" in src
     v2 = inspect.getsource(ra._v2_only_auto_grants)
     assert "g.auto_approve AND g.mirrored_from IS NULL" in v2

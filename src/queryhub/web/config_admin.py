@@ -39,7 +39,7 @@ _TYPES = {
     "web_cookie_secure": "bool",
     "ai_enabled": "bool", "ai_user_model_choice": "bool",
     "sql_audit_comment": "bool", "slack_own_ui_super_admin_only": "bool",
-    "people_sync_enabled": "bool",
+    "people_sync_enabled": "bool", "service_door_enabled": "bool",
     # int
     "access_grant_default_days": "int", "auto_approve_max_days": "int",
     "batch_max_items": "int", "connection_health_interval_sec": "int",
@@ -137,6 +137,8 @@ _GROUPS = [
     ("retention", "Retention", ["results_ttl_hours"]),
     # Admin > People sync has the same switch and shows the runs.
     ("people", "People sync", ["people_sync_enabled", "people_sync_max_disable"]),
+    # The service door /api/service/v1 (docs/AUTH.md section 10).
+    ("service", "Service door", ["service_door_enabled"]),
     ("system", "System", ["log_level"]),
 ]
 

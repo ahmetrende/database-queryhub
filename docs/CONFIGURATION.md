@@ -144,6 +144,17 @@ on each call, so a change needs no restart.
 | `ai_timeout_sec` | `180` | Seconds for one call with all its schema lookups, 10 to 600. |
 | `ai_schema_max_tables` | `200` | Table names in the first message of a call, 0 to 300. The model can look up more. |
 
+## Service door
+
+The service door lets a service read access with a service key, at
+`/api/service/v1`. See `docs/AUTH.md` section 10. The door is off until an
+operator turns it on. The app reads the key on each call, so a change needs no
+restart.
+
+| Key | Default | What it does |
+|---|---|---|
+| `service_door_enabled` | `off` | The switch. `on` = the door accepts calls with a valid service key. `off` = each call gets 403 `service_door_closed`. An unknown value reads as `off`. |
+
 ## MCP door (Claude Code)
 
 The MCP door lets a person use QueryHub from Claude Code, through the portal.

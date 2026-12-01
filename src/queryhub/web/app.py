@@ -336,7 +336,7 @@ def create_app() -> FastAPI:
     # Auth (login, OAuth round-trip, refresh, sign-out) is routes_auth;
     # it is a router like the rest rather than a block inside this factory.
     from . import (routes_admin, routes_ai, routes_data, routes_mcp, routes_queries,
-                   routes_requests, routes_workspace)
+                   routes_requests, routes_service, routes_workspace)
     app.include_router(routes_auth.router)
 
     # Avatar bytes come from our own origin so the CSP can stay at
@@ -355,6 +355,10 @@ def create_app() -> FastAPI:
     # The MCP door has its own identity. It is not under /api, so no web
     # dependency judges it. See routes_mcp.
     app.include_router(routes_mcp.router)
+    # The service door has its own identity too: a hashed service key. No
+    # route on it uses current_user, and service_door_enabled closes it. See
+    # routes_service and docs/AUTH.md section 10.
+    app.include_router(routes_service.router)
 
     # The notice page for a person the own UI refuses. No session is needed:
     # that person is the one who has none that works. See portal_redirect.

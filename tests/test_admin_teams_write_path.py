@@ -116,7 +116,7 @@ def test_effective_access_reads_memberships_from_the_live_model():
     """An admin asks this screen what somebody can reach BEFORE deciding
     something. Against the legacy tables it answered "no teams" for every
     person on the fleet."""
-    src = _code(routes_admin.admin_effective_access)
+    src = _code(routes_admin.effective_access_payload)
     assert "teams_mod.use_v2()" in src
     assert "FROM team_member m JOIN team t" in src
 

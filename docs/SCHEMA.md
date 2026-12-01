@@ -1252,6 +1252,21 @@ A SQL Server node map per target, used for read routing. It records which
 host serves reads for an Availability Group. So RO queries can reach a
 readable secondary and do not depend on the listener's redirect.
 
+### `service_principal`
+
+One row per service key (migration 227). The columns:
+
+- `name`: the service, for example `access-bot`. Not unique: a service can
+  have two live keys during a rotation.
+- `key_prefix` (unique, 8 hex characters) and `key_sha256`. The key itself is
+  not stored.
+- `scopes`: `access:read`, `access:write`
+- `enabled`, `created_by`, `created_at`, `last_used_at`
+- `revoked_at`, `revoked_by`: a revoked key stays for the audit trail.
+
+`scripts/service_key.py` writes the rows. `docs/AUTH.md` section 10 has the
+flow.
+
 ### `schema_migrations`
 
 The migration ledger: one row per applied file, with its sha256 checksum. So
