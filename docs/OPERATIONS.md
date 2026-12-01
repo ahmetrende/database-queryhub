@@ -2766,3 +2766,58 @@ button is off.
 
 An admin who removes a `people` member in the Teams screen sees the person
 come back on the next run while People still lists them. Fix it in People.
+
+## 37. Service writes
+
+A service with an `access:write` key can change grants and auto-approve rules
+through `/api/service/v1` (AUTH.md §10.5). The writes are off after the deploy
+(migration 228). Open them in steps:
+
+1. Create a key with both scopes, give it to the service, then revoke the old
+   key:
+
+   ```bash
+   python3 scripts/service_key.py create --name <service> \
+     --scopes access:read,access:write --actor <your principal id>
+   python3 scripts/service_key.py revoke --prefix <old prefix> --actor <your principal id>
+   ```
+
+2. Set `service_access_write` to `shadow` in System configuration. Each write
+   call runs every check and writes one `service_write_planned` row. Nothing
+   changes. Compare the plans with what an admin did for the same requests:
+
+   ```sql
+   SELECT created_at, details->>'op' AS op, details->>'subject' AS subject,
+          details->>'connection' AS connection, details->>'tier' AS tier,
+          details->>'on_behalf_of' AS approver, details->>'request_ref' AS ref
+     FROM audit_log
+    WHERE action = 'service_write_planned' AND details->>'via' = '<service>'
+    ORDER BY id DESC LIMIT 50;
+   ```
+
+3. Set it to `staging`. The service changes access on staging connections
+   only. A production connection gets 403 `service_write_staging_only`.
+4. Set it to `on`.
+
+Watch the refusals. A refusal row has the code that the service got:
+
+```sql
+SELECT details->>'code' AS code, count(*) AS calls
+  FROM audit_log
+ WHERE action = 'service_write_refused' AND details->>'via' = '<service>'
+   AND created_at > NOW() - interval '1 day'
+ GROUP BY 1 ORDER BY 2 DESC;
+```
+
+- Many `approver_out_of_scope` or `approver_invalid` rows: the service names
+  the wrong approver. Ask its owner.
+- 429 `rate_limited` writes no row. The service log shows it. Raise
+  `service_write_max_per_hour` only when the service really needs more calls.
+- To stop the writes at once, set `service_access_write` to `off`. To stop
+  every call of the door, set `service_door_enabled` to `off`. Both take
+  effect on the next call. A revoke of the key does the same for one service.
+
+A service never gives DDL or RW on a production connection. It never changes
+a super-admin-only connection, a team grant, a team rule or a rule for every
+connection. These calls get 403 `needs_human` or 400. A person does them in
+the QueryHub UI.

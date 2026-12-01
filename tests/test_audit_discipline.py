@@ -62,6 +62,11 @@ INFORMATIONAL = frozenset({
     "ai_call",
     # A test call to one AI provider from the admin form. Nothing changes.
     "ai_provider_tested",
+    # A write through the service door that QueryHub refused
+    # (routes_service._audit_refused). It records the attempt. Nothing
+    # changes, and the refusal must be recorded although its transaction
+    # rolled back.
+    "service_write_refused",
 })
 
 UNREADABLE = "<not a string literal>"

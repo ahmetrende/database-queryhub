@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 from zoneinfo import available_timezones
 
-from .. import db
+from .. import db, service_writes
 
 # Every valid IANA timezone name, computed once. Used to validate the
 # `web_display_timezone` value on save; the UI offers these as a dropdown so
@@ -59,6 +59,7 @@ _TYPES = {
     "security_override_ttl_minutes": "int",
     "ai_max_calls_per_hour": "int", "ai_timeout_sec": "int",
     "ai_schema_max_tables": "int", "people_sync_max_disable": "int",
+    "service_write_max_per_hour": "int",
     # str
     "auto_approve_feed_channel": "str", "bot_display_icon": "str",
     "bot_display_name": "str", "kill_switch_message": "str", "log_level": "str",
@@ -82,6 +83,9 @@ _TYPES = {
     # provider and the model together. This screen shows the same keys.
     "ai_default_provider": "str", "ai_default_model": "str",
     "ai_effort": "str", "ai_instructions": "str",
+    # `off` (default), `shadow`, `staging` or `on`: the writes of the service
+    # door. Its value looks like a bool, so it must not be guessed as one.
+    "service_access_write": "str",
     # tz — a validated IANA timezone name, rendered as a searchable dropdown.
     "web_display_timezone": "tz",
 }
@@ -138,7 +142,8 @@ _GROUPS = [
     # Admin > People sync has the same switch and shows the runs.
     ("people", "People sync", ["people_sync_enabled", "people_sync_max_disable"]),
     # The service door /api/service/v1 (docs/AUTH.md section 10).
-    ("service", "Service door", ["service_door_enabled"]),
+    ("service", "Service door", ["service_door_enabled", "service_access_write",
+                                 "service_write_max_per_hour"]),
     ("system", "System", ["log_level"]),
 ]
 
@@ -221,6 +226,8 @@ _RANGES = {
     "ai_max_calls_per_hour": (1, 1000),
     "ai_timeout_sec": (10, 600),
     "ai_schema_max_tables": (0, 300),
+    # The same bounds as service_writes.max_per_hour() reads.
+    "service_write_max_per_hour": service_writes.MAX_PER_HOUR_RANGE,
 }
 
 
@@ -261,6 +268,9 @@ def _coerce(raw, kind: str, current: str | None, key: str | None = None) -> str 
     if key == "approval_cache_footprint":
         s = s.lower()
         return s if s in {"off", "shadow", "on"} else None
+    if key == "service_access_write":
+        s = s.lower()
+        return s if s in service_writes.MODES else None
     return s
 
 

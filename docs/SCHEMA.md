@@ -1267,6 +1267,21 @@ One row per service key (migration 227). The columns:
 `scripts/service_key.py` writes the rows. `docs/AUTH.md` section 10 has the
 flow.
 
+### `service_idempotency`
+
+One row per successful write call of a service (migration 228). It keeps the
+answer for the `Idempotency-Key` header. The columns:
+
+- `service_name` and `idem_key`: the primary key. The service name, not the
+  key that signed the call, so a retry after a key rotation finds the row.
+- `body_sha256`: the hash of the method, the path and the JSON body.
+- `status` (200 to 299) and `response` (JSONB, null for 204): the answer that
+  a replay sends again.
+- `created_at`: rows older than 7 days go when a new row is written.
+
+`service_writes.store_in` writes the rows. `docs/AUTH.md` section 10.8 has the
+rules.
+
 ### `schema_migrations`
 
 The migration ledger: one row per applied file, with its sha256 checksum. So

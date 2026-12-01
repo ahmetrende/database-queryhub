@@ -586,9 +586,10 @@ identity assertion (section 1.2), bound to `POST`, `/mcp` and the exact body.
 
 ## 10. Service identity (the service door)
 
-A service (for example a Slack bot that handles access requests) reads access
-through `/api/service/v1` with a service key. A service key is not a person and
-is not a session. The door stays shut until an operator opens it.
+A service (for example a Slack bot that handles access requests) reads and
+changes access through `/api/service/v1` with a service key. A service key is
+not a person and is not a session. The door stays shut until an operator opens
+it, and the writes stay off until an operator turns them on (section 10.7).
 
 ### 10.1 The key
 
@@ -598,8 +599,10 @@ is not a session. The door stays shut until an operator opens it.
   227). The key shows once, when the operator creates it.
 - One row is one key. A service can have two live keys, so that a rotation has
   no gap.
-- A scope says what a key may do: `access:read` reads access. `access:write` is
-  for the write routes of a later release.
+- A scope says what a key may do: `access:read` reads access. `access:write`
+  changes grants and auto-approve rules (section 10.5). The scopes of a key do
+  not change. To add `access:write`, create a key with
+  `--scopes access:read,access:write` and revoke the old key.
 
 The operator manages keys on the host. There is no web screen for keys.
 
@@ -659,3 +662,151 @@ name that id. The details carry:
 - `trace_id`: the server's own id of the HTTP request
 
 Filter the rows of a service with `details->>'via' = '<name>'`.
+
+### 10.5 The write routes (`access:write`)
+
+| Route | Change | Success | Audit action |
+|---|---|---|---|
+| `POST /grants` | Give one person RO or RW on one connection, with an end. | 201 | `access_granted` |
+| `PATCH /grants/{id}` | Move the end of a person's live grant. | 200 | `grant_expiry_changed` |
+| `DELETE /grants/{id}` | Revoke a person's grant. | 204 | `access_revoked` |
+| `POST /auto-approve` | Add an auto-approve rule for one person, with an end. | 201 | `auto_approve_granted` |
+| `PATCH /auto-approve/{id}` | Move the end of a person's rule. | 200 | `auto_approve_expiry_changed` |
+| `DELETE /auto-approve/{id}` | Revoke a person's rule. | 204 | `auto_approve_revoked` |
+
+Each write body is a JSON object with these fields:
+
+- `onBehalfOf`: the Slack user id of the person who approved the change.
+  A `local:` account is refused, because the approver DM goes to Slack.
+- `requestRef`: an https link to the request, with no spaces, at most 500
+  characters.
+- `reason`: text, at most 500 characters.
+- `dryRun`: optional. Only `true` makes a dry run (section 10.7).
+
+The routes add these fields:
+
+- `POST /grants`: `subject`, `connectionId`, `databases`, `tier`, `expiresAt`.
+  `databases` is a list of names, or null for every database. The field is
+  required, so that no call gives every database by mistake.
+- `POST /auto-approve`: `subject`, `connectionId`, `database`, `tier`,
+  `expiresAt`. `database` is a name, or null for every database. The field is
+  required.
+- `PATCH`: `expiresAt` only. `DELETE`: no other field.
+
+Rules for the values:
+
+- `tier` is `RO` or `RW`.
+- `expiresAt` is an ISO-8601 time and is required. A grant ends at most
+  `access_grant_default_days` days ahead. A rule ends at most
+  `auto_approve_max_days` days ahead.
+- A grant id is `u:<principal>:<target id>`. A rule id is a number, or
+  `ag:<id>` for a rule in `access_grant`. The read routes show these ids.
+- An unknown field gets 400. QueryHub does not drop it, because the service
+  would think that the field took effect.
+- A team grant, a team rule and a rule for every connection are not for the
+  service door. A team id gets 400. A rule for every connection gets 403
+  `needs_human`.
+
+The grant row records the approver as `granted_by`. The audit row records the
+service as the actor (section 10.9).
+
+### 10.6 The order of checks
+
+A write call goes through these steps. The first step that refuses ends the
+call.
+
+1. The gate (section 10.2).
+2. `service_access_write` is `off`: 403 `service_write_disabled`.
+3. The service wrote `service_write_max_per_hour` audit rows in the last hour:
+   429 `rate_limited`. Refused calls count. This refusal writes no audit row,
+   so a leaked key in a loop cannot fill the audit log.
+4. No valid `Idempotency-Key` header (1 to 128 printable characters, no
+   space): 400. A dry run needs no key.
+5. The key came before (section 10.8): the first answer again, or 409
+   `idempotency_conflict`.
+6. The body: 400 `bad_request`, or 400 with the code of the end check
+   (`end_required`, `end_in_past`, `end_too_far`) or `tier_not_allowed`.
+7. `onBehalfOf` is not a live person: 403 `approver_invalid`. `onBehalfOf` is
+   the subject: 403 `self_grant_refused`.
+8. The subject. QueryHub does not know the person: 404 `not_found`. The person
+   is disabled: 403 `needs_human`. A DELETE has no subject check.
+9. The connection. Missing or deleted: 404 `not_found`. The control-plane
+   database: 403 `forbidden`. A read replica: 400 on POST and PATCH, because
+   access goes on its primary.
+10. The tier. DDL, RW on a production connection, and any change on a
+    super-admin-only connection get 403 `needs_human`. A person does these in
+    the QueryHub UI. A DELETE has no tier check, so a service can always take
+    access away.
+11. The approver. `onBehalfOf` must be an admin, and `admins.can_approve` must
+    pass for the tier, the connection and the person. These are the checks of
+    the Approve button in Slack. A pod lead who is not an admin gets 403
+    `approver_out_of_scope`.
+12. The route. A grant that ended: 409 `grant_ended`. A rule that ended: 409
+    `rule_ended`. A rule for more than the person can run: 409 `conflict`,
+    with `refused`. No live grant or rule: 404 `not_found`.
+13. The mode (section 10.7): a plan in shadow and in a dry run. In staging, a
+    production connection gets 403 `service_write_staging_only`.
+14. The change, its audit row and the kept answer commit in one transaction.
+15. After the commit: the DMs (section 10.9).
+
+Each refusal from step 4 on writes one `service_write_refused` audit row,
+except in a dry run. The row has the route, the status, the code and the
+fields that the call sent. It is in its own transaction, so the refusal stays
+on record.
+
+### 10.7 Modes and the dry run
+
+`service_access_write` (migration 228) sets what a write does:
+
+| Value | A write |
+|---|---|
+| `off` (default) | gets 403 `service_write_disabled`. |
+| `shadow` | runs every check, changes nothing and answers 200 with the plan. It writes one `service_write_planned` audit row and keeps the answer. |
+| `staging` | changes access on staging connections only. |
+| `on` | changes access. |
+
+An unknown value reads as `off`. The environment of a connection comes from
+its alias: an alias with `test`, `staging` or `stage` is staging. Every other
+alias is production.
+
+A dry run (`"dryRun": true`) works in each mode except `off`. It runs the
+checks and answers 200 with `applied: false` and the plan. It writes no audit
+row and keeps no answer. `onBehalfOf` is optional in a dry run.
+`approverChecked` says whether the approver checks ran.
+
+### 10.8 The Idempotency-Key
+
+The service sends a new `Idempotency-Key` for each change it asks for.
+`service_idempotency` (migration 228) keeps each successful answer.
+
+- The same key with the same body: QueryHub sends the first answer again with
+  the header `Idempotent-Replay: true`. It writes nothing and sends no DM.
+- The same key with another body: 409 `idempotency_conflict`.
+- The body hash covers the method, the path and the JSON body. The order of
+  the keys and white space do not change it.
+- The row is keyed on the service name, not on the key that signed the call.
+  A retry after a key rotation still finds it.
+- Only a successful answer is kept. A refused call can come again with the
+  same key, for example after another approver says yes.
+- Rows older than 7 days go when a new row is written.
+
+A lock on the key holds a second call with the same key until the first one
+commits. The second call then finds the kept answer.
+
+### 10.9 Messages and audit rows
+
+After each change (not in shadow and not in a dry run):
+
+1. The person who gets or loses access gets the DM of the UI. The text says
+   `by <@approver> via <Service>`. An auto-approve change reaches the person
+   through the auth-event DM (migration 060).
+2. The approver gets a DM: "<Service> used your approval: <change>. Ref:
+   <requestRef>. If you did not approve this, tell the DBA team." So a false
+   claim shows at once.
+
+A DM is best effort. A failed DM does not undo the change.
+
+The audit actor is `svc:<name>`, and the actor name is
+`<Service> (for <approver name>)`. Besides the fields of section 10.4, the
+details carry `on_behalf_of_name`, `request_ref`, `idempotency_key` and
+`reason`.

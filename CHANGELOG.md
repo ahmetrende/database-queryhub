@@ -11,6 +11,10 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Upgrading
 
+- **Apply migration 228 before you restart.** It adds the `service_idempotency` table
+  and the settings `service_access_write` (off) and `service_write_max_per_hour` (20).
+  Service writes stay off until an operator moves `service_access_write` through
+  `shadow` and `staging` to `on`. See `docs/OPERATIONS.md` section 37.
 - **Apply migration 227 before you restart.** It adds the `service_principal` table and
   the switch `service_door_enabled` (off). The service door stays closed until an operator
   creates a key with `scripts/service_key.py` and turns the switch on.
@@ -160,6 +164,12 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Added
 
+- **A service can change access with a service key.** Six write routes on
+  `/api/service/v1` give, extend and revoke a person's RO or RW grant and auto-approve
+  rule. Each change names the person who approved it, and that person gets a DM. Each
+  call needs an `Idempotency-Key`, and a repeated call changes nothing. A service never
+  gives DDL, RW on production or access on a super-admin-only connection. Each refusal
+  writes a `service_write_refused` audit row. See `docs/AUTH.md` sections 10.5 to 10.9.
 - **A service can read access with a service key.** The new door `/api/service/v1` has
   five read routes. They show the connections, the teams, and the effective access, the
   grants and the auto-approve rules of a person. A key holds scopes and has a hash in the
