@@ -46,6 +46,7 @@ from .. import (
     owner_approvers,
     pending_expiry,
     people,
+    people_sync,
     pii,
     replicas,
     requesters,
@@ -2640,6 +2641,116 @@ def admin_connection_sessions(conn: str, database: str | None = None,
                       "sessions": len(out["sessions"]),
                       "locks": len(out["locks"])})
     return out
+
+
+# ---- People sync (super-admin only) ---------------------------------------
+#
+# The daily job keeps the pod teams in step with the People directory
+# (people_sync.py, OPERATIONS.md §36). This panel shows the state of the job
+# and turns it on or off. It runs a dry run against the live People API. It
+# decides the removal list that waits for a super-admin. It never applies a
+# plan: only the daily job writes team changes.
+
+class PeopleSyncEnabledIn(BaseModel):
+    enabled: bool
+
+
+class PeopleSyncDecisionIn(BaseModel):
+    approve: bool
+
+
+# One dry run at a time. Each one calls the People API once per pod and Slack
+# once per enabled person.
+_PEOPLE_DRY_RUN = threading.Lock()
+
+
+@router.get("/people-sync")
+def admin_people_sync(claims: dict = Depends(deps.current_user)) -> dict:
+    """The state of the daily People sync. It reads QueryHub's own database."""
+    admin.require_admin(claims, "access")
+    return people_sync.status()
+
+
+@router.put("/people-sync/enabled")
+def admin_people_sync_enabled(body: PeopleSyncEnabledIn,
+                              claims: dict = Depends(deps.current_user)) -> dict:
+    """Turn the daily run on or off. Off: the run writes nothing but one
+    `people_sync_skipped` audit row. The switch and its audit row share one
+    transaction. The same value again writes nothing."""
+    uid = admin.require_admin(claims, "access")
+    want = "on" if body.enabled else "off"
+    with db.transaction() as cur:
+        cur.execute("SELECT value FROM bot_config WHERE key = %s FOR UPDATE",
+                    (people_sync.ENABLED_KEY,))
+        row = cur.fetchone()
+        before = (row["value"] or "").strip().lower() if row else None
+        was = before in {"1", "true", "yes", "on"} if before is not None else True
+        if was == body.enabled:
+            return {"enabled": body.enabled, "changed": False}
+        cur.execute(
+            "INSERT INTO bot_config (key, value, updated_at) VALUES (%s, %s, NOW()) "
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",
+            (people_sync.ENABLED_KEY, want))
+        audit.log_in(cur, None, uid, claims.get("name"), people_sync.ACTION_ENABLED_SET,
+                     {"from": before, "to": want, "via": "web"})
+    cfg.invalidate_cache()
+    return {"enabled": body.enabled, "changed": True}
+
+
+@router.post("/people-sync/dry-run")
+def admin_people_sync_dry_run(claims: dict = Depends(deps.current_user)) -> dict:
+    """What the daily run would do now, from a live People pull. It writes no
+    team change. It writes one audit row, because it reads People and Slack."""
+    uid = admin.require_admin(claims, "access")
+    base_url, key = people_sync.api_config()
+    if not (base_url and key):
+        raise deps._error(409, "not_configured",
+                          "The People API is not set for the web service. Set "
+                          f"{people_sync.BASE_URL_ENV} and {people_sync.API_KEY_ENV}.")
+    if not _PEOPLE_DRY_RUN.acquire(blocking=False):
+        raise deps._error(409, "busy", "A dry run is in progress. Wait for it to finish.")
+    try:
+        try:
+            pods = people_sync.fetch(base_url, key)
+        except Exception as e:  # noqa: BLE001 -- the People API is outside QueryHub
+            log.warning("people sync dry run: the People API failed: %s", type(e).__name__)
+            raise deps._error(502, "upstream",
+                              f"The People API did not answer ({type(e).__name__}).")
+        out = people_sync.dry_run(pods, people_sync.client())
+    finally:
+        _PEOPLE_DRY_RUN.release()
+    out["at"] = datetime.now(timezone.utc).isoformat()
+    out["enabled"] = people_sync.enabled()
+    with db.transaction() as cur:
+        audit.log_in(cur, None, uid, claims.get("name"), people_sync.ACTION_DRY_RUN, {
+            "pods": out["pods"], "people": out["people"], "refused": bool(out["refused"]),
+            "new_teams": len(out["newTeams"]), "adds": len(out["adds"]),
+            "lead_changes": len(out["leads"]), "removals": len(out["removals"]),
+            "leavers": len(out["slack"]["deleted"])})
+    return out
+
+
+@router.post("/people-sync/holds/{hold_id}/decision")
+def admin_people_sync_decide(hold_id: int, body: PeopleSyncDecisionIn,
+                             claims: dict = Depends(deps.current_user)) -> dict:
+    """Approve or reject the held removal list, as the Slack card does. The
+    decision is `people_sync.decide`. Then the card in every super-admin's DM
+    shows the decision."""
+    uid = admin.require_admin(claims, "access")
+    name = claims.get("name")
+    try:
+        row = people_sync.decide(hold_id, approve=body.approve, actor_id=uid,
+                                 actor_name=name)
+    except people_sync.HoldDecisionRefused as e:
+        code = {403: "forbidden", 404: "not_found"}.get(e.status, "conflict")
+        raise deps._error(e.status, code, e.message)
+    from ..slack_app import people_sync_card
+    text = people_sync_card.decided_text(row, approved=body.approve, actor_id=uid,
+                                         actor_name=name, via="the web app")
+    people_sync.close_cards(_slack_client(), row.get("cards") or [], text)
+    return {"id": hold_id, "status": row["status"],
+            "applied": int(row.get("applied_count") or 0),
+            "removals": len(row["removals"])}
 
 
 @router.delete("/grants/{gid}", status_code=204)

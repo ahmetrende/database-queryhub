@@ -192,6 +192,12 @@ NOSUPERUSER, NOCREATEDB, NOCREATEROLE, connection limit 20).
   `idp`, default `manual`) and `idp_group` on `team_member` and
   `team_members`. New `bot_config`: `idp_group_sync_enabled` (off). See
   AUTH.md §1.1, "Team sync from company-SSO groups".
+- **225_people_team_sync** — `team_member.source` and `team_members.source`
+  also take `people`: the People directory sync added or confirmed the row.
+  `people_sync_hold`: removal lists that wait for a super-admin. New
+  `bot_config`: `people_sync_max_disable` (3). See OPERATIONS.md §36.
+- **226_people_sync_switch** — New `bot_config`: `people_sync_enabled` (on).
+  `off` stops the daily People sync. See OPERATIONS.md §36.
 
 ---
 
@@ -511,7 +517,7 @@ Many-to-many: which Slack users belong to which teams.
 | `team_id` | FK to `teams(id)`, ON DELETE CASCADE. |
 | `slack_user_id` | A CHECK pattern enforces the format. |
 | `added_at` | Audit. |
-| `source` | `manual` (default) or `idp`. `idp` = the company-SSO group sync added the row at login. The sync removes only `idp` rows. Migration 222. The v2 table `team_member` has the same column. |
+| `source` | `manual` (default), `idp` or `people`. `idp` = the company-SSO group sync added the row at login (migration 222). `people` = the People directory sync added or confirmed the row (migration 225). Each sync removes only its own rows. The v2 table `team_member` has the same column. |
 | `idp_group` | The SSO group that made the sync add the row. NULL for `manual` rows. Migration 222. The v2 table `team_member` has the same column. |
 
 PK is `(team_id, slack_user_id)`. A user can be in multiple teams.
@@ -1170,6 +1176,23 @@ was held for (migration 138, AUTH.md §1.2). The columns:
 An approval is usable once, for 24 hours, by a run whose disable list lies
 inside `would_disable`. Rows are written only when a run exceeds
 `idp_sync_max_disable`, so the table stays small.
+
+### `people_sync_hold`
+
+One row per list of team memberships that the People sync wants to remove
+(migration 225, OPERATIONS.md §36). The columns:
+
+- `removals`: one object per membership, with the team, the person and the
+  pods People lists them in now
+- `key`: the sorted `team_id:principal_id` pairs, so the same list on the
+  next run finds this row and sends no second card
+- `status` (`pending`, `approved`, `rejected`, `superseded`)
+- `decided_by_slack_id`, `decided_at`, `applied_at`, `applied_count`
+- `cards`: where each super-admin's card was posted, so one decision closes
+  the others
+
+Approve removes the memberships at once. Each one goes only while it is
+still live and still has `source = 'people'`.
 
 ### `schema_tables` / `schema_columns`
 

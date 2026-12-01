@@ -2667,3 +2667,102 @@ The next request reads it. Read the worker lines in the journal:
 ```bash
 journalctl -u queryhub-web | grep -E "worker pid|exec_worker"
 ```
+
+## 36. Pod teams from the People directory
+
+The pod teams follow the People directory. `scripts/sync_people_teams.py`
+reads the People API and changes the teams with `source = 'pod-sync'`. Run it
+once a day. Without `--apply` it writes nothing.
+
+```bash
+python3 scripts/sync_people_teams.py                       # dry run
+python3 scripts/sync_people_teams.py --apply
+python3 scripts/sync_people_teams.py --from-json DIR        # a saved pull, no key
+```
+
+The job needs two environment variables: `PEOPLE_APP_BASE_URL` and
+`PEOPLE_APP_API_KEY`. Keep the key out of the bot's env file. The job wrapper
+exports it.
+
+What one run does:
+
+1. It refuses a thin pull: no pods, no members, or fewer than half of the last
+   snapshot's members. Then it writes nothing and sends a report.
+2. It replaces the `pod` / `pod_detail` snapshot. Slug, org, product, board
+   and open work come from the old row of the same pod.
+3. It applies these changes at once:
+   - a People member who has an account and is not in the team: added, with
+     `team_member.source = 'people'`. The person gets the usual DM.
+   - a lead flag that People changed: set. The new lead becomes an approver
+     for the targets that the team owns. A person who lost the flag stops.
+   - a manual membership that People also lists: its `source` becomes `people`.
+     Nothing else changes on it.
+   - a pod with members here and no team: a new team.
+4. Removals wait. Every super-admin gets one card for a new list. Approve
+   removes the memberships at once. Reject keeps them until the list changes.
+   A move is an add and a removal: the new team comes at once.
+5. It asks Slack about every enabled person. It disables a person with a
+   deleted account at once: the requester and admin rows and the web sessions. Grants, roles,
+   memberships and history stay. More than `people_sync_max_disable`
+   (default 3) in one run disables nobody, and the report names them.
+6. The super-admins get a report when something changed.
+
+What it never does:
+
+- It never creates a person. It prints a People member with no account.
+- It never removes a manual row. A person kept in an old team on purpose
+  stays there.
+- It never edits an `idp` row, a team with another source, or a grant.
+- It never reads a missing `pod_role` as "not a lead".
+
+Audit actions: `people_sync_run`, `people_sync_skipped`,
+`team_member_people_added`, `team_member_people_lead_changed`,
+`team_member_people_removed`, `people_sync_user_disabled`,
+`people_sync_removals_held`, `people_sync_hold_approved`,
+`people_sync_hold_rejected`. The panel adds `people_sync_enabled_set` and
+`people_sync_dry_run`.
+
+### The People sync panel
+
+Admin > People sync (`#admin/peoplesync`) shows the daily job. Only a
+super-admin opens it. Other admins see a locked row in the menu. The menu
+shows a badge while a list of removals waits.
+
+- The banner shows the switch, the last run and its counts. The banner
+  turns yellow when the last run is older than 26 hours. A job file that
+  somebody renamed shows up this way.
+- A list of removals that waits shows here and in the Slack DMs of the
+  super-admins. Approve and Reject on the web use the same code as the Slack
+  card. A decision on the web closes the Slack cards.
+- "Run a dry run" reads People and Slack now and shows what the daily run
+  would do. It changes no team. It writes one `people_sync_dry_run` audit
+  row, because it reads People and Slack. Only one dry run runs at a time.
+- History lists the last sync rows of the audit log.
+
+All four routes take the `access` level:
+
+| Route | What it does |
+|---|---|
+| `GET /api/admin/people-sync` | The switch, the last run, the list that waits and the history. |
+| `PUT /api/admin/people-sync/enabled` | Body `{"enabled": true}` or `false`. Writes `people_sync_enabled` and one audit row in one transaction. The same value again writes nothing. |
+| `POST /api/admin/people-sync/dry-run` | The dry run. 409 `not_configured` without the People keys. 409 `busy` while another dry run runs. 502 `upstream` when People fails. The message names only the error type. |
+| `POST /api/admin/people-sync/holds/{id}/decision` | Body `{"approve": true}` or `false`. Decides a list that waits. |
+
+The dry run needs the People keys in the web process. Put
+`PEOPLE_APP_BASE_URL` and `PEOPLE_APP_API_KEY` in the web env file, next to
+the OIDC keys (AUTH.md §1). Do not put them in the bot's env file. Then
+restart `queryhub-web`. Without the keys, the panel works and the dry-run
+button is off.
+
+### Pause the daily run
+
+- In the panel: "Pause daily sync" sets `people_sync_enabled` to `off`
+  (migration 226). The next run writes no team change, disables nobody and
+  sends no card. It writes one `people_sync_skipped` audit row. "Resume daily
+  sync" sets the key back to `on`. A dry run works in both states.
+- By hand: rename the job file so that its name does not end in `.ps1`. The
+  job runner picks only `*.ps1` files. After 26 hours the panel shows the
+  late banner.
+
+An admin who removes a `people` member in the Teams screen sees the person
+come back on the next run while People still lists them. Fix it in People.

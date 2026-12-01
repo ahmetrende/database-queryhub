@@ -130,6 +130,10 @@ function useAdminState(pushToast, active, isAdminViewer) {
   const [connections, setConnections] = useAdminStateHook([]);
   const [killSwitch, setKillSwitch] = useAdminStateHook({ enabled: false, message: '', by: null, at: null });
   const [config, setConfig] = useAdminStateHook({ groups: [], values: {} });
+  // People sync (2026-12-01). The GET answer, or null before the first load.
+  // A 403 for an admin who is not a super-admin leaves it null.
+  const [peopleSync, setPeopleSync] = useAdminStateHook(null);
+  const [peopleSyncState, setPeopleSyncState] = useAdminStateHook('loading');
   const [loadError, setLoadError] = useAdminStateHook(false);
   const [loading, setLoading] = useAdminStateHook(false);
 
@@ -163,6 +167,7 @@ function useAdminState(pushToast, active, isAdminViewer) {
   const loadEndpointReqs = useAdminCb(() => qhApi.adminEndpointReqs().then(readEndpointReqs).catch(() => {}), []);
   const loadPeople = useAdminCb(() => qhApi.adminPeople().then(r => setPeople(r.people || [])).catch(() => {}), []);
   const loadTeams = useAdminCb(() => qhApi.adminTeams().then(r => setTeams(r.teams || [])).catch(() => {}), []);
+  const loadPeopleSync = useAdminCb(() => qhApi.adminPeopleSync().then(r => { setPeopleSync(r || null); setPeopleSyncState('ok'); }).catch(() => setPeopleSyncState('error')), []);
   const loadConnections = useAdminCb(() => qhApi.adminConnections().then(r => setConnections(r.connections || [])).catch(() => {}), []);
 
   // Full initial load. Unlike the per-section loaders above (which swallow
@@ -189,6 +194,7 @@ function useAdminState(pushToast, active, isAdminViewer) {
       qhApi.adminConfig().then(r => setConfig(r.config || { groups: [], values: {} })),
       qhApi.adminPeople().then(r => setPeople(r.people || [])),
       qhApi.adminTeams().then(r => setTeams(r.teams || [])),
+      qhApi.adminPeopleSync().then(r => { setPeopleSync(r || null); setPeopleSyncState('ok'); }, e => { setPeopleSyncState(e && e.status === 403 ? 'ok' : 'error'); throw e; }),
     ];
     return Promise.allSettled(jobs).then(results => {
       setLoading(false);
@@ -661,7 +667,7 @@ function useAdminState(pushToast, active, isAdminViewer) {
   // the one screen that manages it.
   const primaries = (connections || []).filter(c => !c.replicaOf);
   return {
-    queue, manualRuns, grants, grantsState, autoGrants, autoMaxDays, autoRequests, scopes, roles, rolesState, rolesEnforced, maskExemptions, maskMeta, people, teams, endpointReqs, accessDefaultDays, feedback, audit, metrics, connections: primaries, connectionRows: connections, killSwitch, config, pushToast,
+    queue, manualRuns, grants, grantsState, autoGrants, autoMaxDays, autoRequests, scopes, roles, rolesState, rolesEnforced, maskExemptions, maskMeta, people, teams, endpointReqs, accessDefaultDays, feedback, audit, metrics, connections: primaries, connectionRows: connections, killSwitch, config, peopleSync, peopleSyncState, loadPeopleSync, pushToast,
     loadError, loading, reload: reloadAll,
     decide, batchApprove, approveBundle, toggleKill, killHistory,
     addGrant, updateGrant, revokeGrant, setSubjectGrants, extendGrant, setAutoGrantEnabled,

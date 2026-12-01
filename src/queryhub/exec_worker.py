@@ -117,7 +117,7 @@ def _spawn(request: dict) -> subprocess.Popen:
     return proc
 
 
-def run(request: dict, client: WebClient | None) -> None:
+def run(request: dict, client: WebClient) -> None:
     """Run `request` in a worker process and wait for it, within the budget.
 
     Returns when the child has ended. Never raises for a child that failed:

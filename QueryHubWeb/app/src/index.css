@@ -2257,6 +2257,34 @@
   .qh-asess-query.is-open { white-space: pre-wrap; word-break: break-word; }
   .qh-asess-no { font-weight: 600; color: var(--fg-warning); }
   .qh-asess-term { white-space: nowrap; }
+  /* Admin > People sync (2026-12-01). The banner follows the kill switch banner:
+     green dot when on, amber when paused or late. Token colours only. */
+  .qh-psync-banner { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 12px 16px; margin-bottom: 10px; border-radius: var(--r-lg); border: 1px solid var(--stroke-medium); font-size: 14px; color: var(--fg-primary); }
+  .qh-psync-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--brand-green); flex-shrink: 0; }
+  .qh-psync-banner-t { font-weight: 700; }
+  .qh-psync-banner-d { color: var(--fg-secondary); font-size: 13px; }
+  .qh-psync-banner.is-off, .qh-psync-banner.is-stale { border-color: var(--warning-solid-light); background: var(--warning-adaptive-light); }
+  .qh-psync-banner.is-off .qh-psync-dot, .qh-psync-banner.is-stale .qh-psync-dot { background: var(--warning-solid-light); }
+  .qh-psync-card { margin-top: 14px; }
+  .qh-psync-text { font-size: 13px; color: var(--fg-secondary); margin-bottom: 10px; }
+  .qh-psync-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 4px; }
+  .qh-psync-foot, .qh-psync-at { font-size: 12px; color: var(--fg-tertiary); margin-top: 8px; }
+  .qh-psync-muted { color: var(--fg-tertiary); }
+  .qh-psync-state { padding: 10px 2px; font-size: 13px; color: var(--fg-tertiary); }
+  .qh-psync-state.is-error { color: var(--fg-danger); }
+  .qh-psync-n { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--fg-secondary); background: var(--adaptive-medium); }
+  .qh-psync-chip { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--fg-secondary); box-shadow: inset 0 0 0 1px var(--stroke-medium); }
+  .qh-psync-sum { font-size: 14px; font-weight: 600; color: var(--fg-primary); margin-top: 12px; }
+  .qh-psync-list { margin-top: 12px; font-size: 13px; color: var(--fg-primary); }
+  .qh-psync-list-h { font-size: 12px; font-weight: 600; color: var(--fg-secondary); margin-bottom: 4px; }
+  .qh-psync-list ul { margin: 0; padding-left: 18px; }
+  .qh-psync-list li { margin: 2px 0; }
+  .qh-psync-slack, .qh-psync-notes { margin-top: 12px; font-size: 13px; color: var(--fg-secondary); }
+  .qh-psync-slack.is-warn, .qh-psync-warn { color: var(--fg-warning); }
+  .qh-psync-warn { font-size: 13px; margin-top: 10px; }
+  .qh-psync-unres { margin-top: 12px; font-size: 13px; }
+  .qh-psync-unres summary { cursor: pointer; color: var(--fg-secondary); }
+  .qh-psync-when, .qh-psync-by { white-space: nowrap; }
   .qh-bars { display: flex; align-items: flex-end; gap: 6px; height: 120px; }
   .qh-bar-wrap { flex: 1; height: 100%; display: flex; align-items: flex-end; }
   .qh-bar { width: 100%; background: var(--brand-green); border-radius: 3px 3px 0 0; min-height: 4px; transition: height var(--d-mod-01) var(--ease-standard); }

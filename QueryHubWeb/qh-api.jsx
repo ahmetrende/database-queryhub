@@ -468,6 +468,12 @@ const qhApi = {
   // Sessions and locks on one connection (2026-11-20). Super-admin only and read
   // only. The server answers 400 for an engine that has no session view.
   adminSessions:   (conn, db) => qhFetch('/admin/connections/' + encodeURIComponent(conn) + '/sessions' + (db ? '?database=' + encodeURIComponent(db) : '')),
+  // People sync (2026-12-01): the daily job's state, its switch, a dry run and
+  // the held removal list. Super-admin only.
+  adminPeopleSync:          ()               => qhFetch('/admin/people-sync'),
+  adminPeopleSyncSetEnabled:(enabled)        => qhFetch('/admin/people-sync/enabled', { method: 'PUT', body: JSON.stringify({ enabled: !!enabled }) }),
+  adminPeopleSyncDryRun:    ()               => qhFetch('/admin/people-sync/dry-run', { method: 'POST' }),
+  adminPeopleSyncDecide:    (holdId, approve) => qhFetch('/admin/people-sync/holds/' + encodeURIComponent(holdId) + '/decision', { method: 'POST', body: JSON.stringify({ approve: !!approve }) }),
   adminFeedback:   ()     => qhFetch('/admin/feedback'),
   adminConfig:     ()      => qhFetch('/admin/config'),
   adminConfigSave: (changes) => qhFetch('/admin/config', { method: 'PUT', body: JSON.stringify({ changes }) }),

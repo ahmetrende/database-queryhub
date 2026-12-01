@@ -11,6 +11,11 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Upgrading
 
+- **Apply migrations 225 and 226 before you restart.** Migration 225 adds `people` to
+  the `team_member` source check, the `people_sync_hold` table and the
+  `people_sync_max_disable` setting. Migration 226 adds the switch `people_sync_enabled`
+  (on). For the dry-run button, put `PEOPLE_APP_BASE_URL` and `PEOPLE_APP_API_KEY` in the
+  web env file and restart the web app. Without them, the button is off.
 - **Apply migration 223 before you restart.** It adds `requests.query_canonical_fp`,
   `requests.query_footprint`, `requests.approval_shadow`, one partial index and the
   switches `approval_cache_canonical` (on) and `approval_cache_footprint` (shadow).
@@ -151,6 +156,21 @@ frontend and the endpoints it calls are explicitly outside it.
   on, an exact alias resolves again. The default is `off`. Migration 197 seeds the key.
 
 ### Added
+
+- **Pod teams follow the People directory, and super-admins have a panel for it.**
+  `scripts/sync_people_teams.py` runs once a day. New members and lead changes apply at
+  once. Removals wait for a super-admin on a Slack card. The job disables a person at once
+  when Slack marks the account deleted. Grants and history stay. With more than
+  `people_sync_max_disable` such people in one run, the job disables nobody. Manual memberships stay as they
+  are. The new screen Admin > People sync shows the switch, the last run, the removals
+  that wait and the history. A super-admin approves or rejects removals there, and the
+  decision closes the Slack cards. "Run a dry run" reads People and Slack now and changes
+  no team. "Pause daily sync" sets `people_sync_enabled` to `off`. The next run then writes
+  only one `people_sync_skipped` audit row. Read `docs/OPERATIONS.md` §36.
+
+  | After |
+  |---|
+  | ![The People sync panel with the last run, a removal list that waits and a dry run button.](docs/whatsnew/people-sync-panel-after.png) |
 
 - **The container takes the master key from an environment variable.** Set `QH_MASTER_KEY`
   when a secret injector sets only environment variables. The entrypoint writes the key to

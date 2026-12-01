@@ -65,6 +65,10 @@ this page when QueryHub is the right shape.
   databases for each user × target.
 - **Admin scopes** — per-admin `max_tier` + `scope_team_ids` +
   `scope_target_ids` narrow which requests each admin can approve.
+- **Pod teams from the People directory** — a daily job keeps the pod teams
+  in step with People. Removals wait for a super-admin. Admin > People sync
+  shows the last run, decides the list that waits, runs a dry run and pauses
+  the job.
 - **Schema browser** — a *Browse schema* button in the `/sql` modal
   pushes a reference view. The view shows a table typeahead, columns (PK / NN /
   idx markers), indexes and FKs. You do not lose the draft query. The view

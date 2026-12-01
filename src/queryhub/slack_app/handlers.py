@@ -58,11 +58,11 @@ def _kill_switch_message() -> str:
 from slack_bolt import Ack, App
 from slack_sdk.web import WebClient
 
-from .. import access_requests, admins, audit, auto_approve, auto_approve_limits, auto_approve_requests, bundles, csv_import, db, engines, executor, favorites, grants, idp_sync_guard, manual_runs, pre_flight, profile_sync, query_safety, ratings, requesters, schema_catalog, sql_audit_comment, targets, teams, templates
+from .. import access_requests, admins, audit, auto_approve, auto_approve_limits, auto_approve_requests, bundles, csv_import, db, engines, executor, favorites, grants, idp_sync_guard, manual_runs, people_sync, pre_flight, profile_sync, query_safety, ratings, requesters, schema_catalog, sql_audit_comment, targets, teams, templates
 from .. import config as cfg
 from .. import core_submit
 from .. import core_decide
-from . import access, admin_grant, entry_gate, idp_sync_card, modal, notifications, ro_window, schema_browser, subcommands
+from . import access, admin_grant, entry_gate, idp_sync_card, modal, notifications, people_sync_card, ro_window, schema_browser, subcommands
 
 log = logging.getLogger(__name__)
 
@@ -128,6 +128,10 @@ def register(app: App) -> None:
     # An IDP sync that would disable many requesters waits for a super-admin.
     app.action(idp_sync_card.ACTION_APPROVE)(handle_idp_sync_approve)
     app.action(idp_sync_card.ACTION_REJECT)(handle_idp_sync_reject)
+
+    # A People sync that wants to remove team members waits for a super-admin.
+    app.action(people_sync_card.ACTION_APPROVE)(handle_people_sync_approve)
+    app.action(people_sync_card.ACTION_REJECT)(handle_people_sync_reject)
 
     # Schema browser (pushed on top of the /sql modal).
     app.action(schema_browser.ACTION_OPEN)(handle_open_schema_browser)
@@ -3588,6 +3592,46 @@ def handle_idp_sync_approve(ack: Ack, body: dict, client: WebClient) -> None:
 
 def handle_idp_sync_reject(ack: Ack, body: dict, client: WebClient) -> None:
     _idp_sync_decide(ack, body, client, approve=False)
+
+
+# --- People sync removals held for approval (people_sync) -------------------
+
+def _people_sync_decide(ack: Ack, body: dict, client: WebClient, *, approve: bool) -> None:
+    """Approve or Reject on the card sent to super-admins. The decision, the
+    removals and the audit rows are `people_sync.decide`. This closes the card,
+    and the same card in every other super-admin's DM."""
+    ack()
+    actor = body["user"]
+    try:
+        hold_id = int(body["actions"][0]["value"])
+        clicked = (body["container"]["channel_id"], body["container"]["message_ts"])
+    except (KeyError, IndexError, ValueError, TypeError):
+        return
+    try:
+        row = people_sync.decide(
+            hold_id, approve=approve, actor_id=actor["id"],
+            actor_name=actor.get("name") or actor.get("username"))
+    except people_sync.HoldDecisionRefused as e:
+        if e.status == 403:
+            notifications.dm_requester(
+                client, actor["id"],
+                ":no_entry: Only a super-admin can approve or reject the People sync.")
+        else:
+            held = people_sync.get_hold(hold_id)
+            _replace_card(client, *clicked, people_sync_card.already_text(
+                held["status"] if held else "no longer available"))
+        return
+    text = people_sync_card.decided_text(row, approved=approve, actor_id=actor["id"])
+    _replace_card(client, *clicked, text)
+    people_sync.close_cards(client, row["cards"], text, skip=clicked)
+
+
+def handle_people_sync_approve(ack: Ack, body: dict, client: WebClient) -> None:
+    _people_sync_decide(ack, body, client, approve=True)
+
+
+def handle_people_sync_reject(ack: Ack, body: dict, client: WebClient) -> None:
+    _people_sync_decide(ack, body, client, approve=False)
 
 
 # ---------- schema browser (pushed on top of the /sql modal) ----------
