@@ -2969,24 +2969,16 @@ def admin_extend_grant(gid: str, body: GrantPatchIn,
     else:
         subject = parsed["subject"]
         with db.transaction() as cur:
-            cur.execute(
-                "SELECT expires_at AS ends, "
-                "       (expires_at IS NOT NULL AND expires_at <= NOW()) AS ended "
-                "  FROM user_target_grants "
-                " WHERE slack_user_id = %s AND target_server_id = %s "
-                "   AND revoked_at IS NULL FOR UPDATE", (subject, tid))
-            row = cur.fetchone()
-            if row is None:
+            # The same function as the service door's PATCH. It does NOT
+            # suppress app.auth_dm_suppress: the auth-event trigger tells the
+            # grantee their access now ends at another time.
+            try:
+                old_end = grants.extend_user_grant_in(
+                    cur, grantee_id=subject, target_id=tid, new_end=new_end)
+            except LookupError:
                 raise deps._error(404, "not_found", "No active grant to extend.")
-            old_end = row["ends"]
-            if row["ended"]:
-                raise _grant_ended(old_end)
-            # NOT suppressing app.auth_dm_suppress: the auth-event trigger tells
-            # the grantee their access now ends at another time.
-            cur.execute(
-                "UPDATE user_target_grants SET expires_at = %s "
-                " WHERE slack_user_id = %s AND target_server_id = %s "
-                "   AND revoked_at IS NULL", (new_end, subject, tid))
+            except grants.GrantEnded as e:
+                raise _grant_ended(e.ended_at)
             audit.log_in(cur, None, uid, claims.get("name"), "grant_expiry_changed",
                          {"grant_id": gid, "grantee": subject, "target_id": tid,
                           "from": mapping.iso(old_end),

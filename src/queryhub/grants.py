@@ -474,8 +474,39 @@ def _notified_tier(waived: dict | None) -> str | None:
     return waived["tier"] if waived and waived["written"] else None
 
 
+def grant_in(cur, *, granter_id: str, granter_name: str | None, grantee_id: str,
+             grantee_profile: dict, target_id: int, mode: str,
+             databases: list[str] | None, reason: str | None, expires_at,
+             audit_actor_id: str | None = None,
+             audit_actor_name: str | None = None,
+             audit_extra: dict | None = None):
+    """One grant, with no waiver, on a caller's cursor and in its transaction.
+
+    For a caller that writes another row in the same transaction: the service
+    door writes its Idempotency-Key answer beside the grant. The control-plane
+    target is refused here too, as in `grant()`. The grantee's DM is the
+    caller's job, after the commit, so the auth-event DM is suppressed.
+
+    `granter_id` is the person who decided: the row's `granted_by`. The audit
+    actor is `audit_actor_id` when it is set, for example `svc:<name>`.
+    Returns (the grant row, whitelisted_now)."""
+    if target_id in control_plane_target_ids():
+        raise PermissionError(
+            "This target is the bot's own control-plane database; granting "
+            "access to it would allow tampering with the audit log and the "
+            "admin list.")
+    cur.execute("SET LOCAL app.auth_dm_suppress = 'on'")
+    return _write_grant(
+        cur, granter_id=granter_id, granter_name=granter_name,
+        grantee_id=grantee_id, grantee_profile=grantee_profile,
+        target_id=target_id, mode=mode, databases=databases, reason=reason,
+        expires_at=expires_at, audit_extra=audit_extra,
+        audit_actor_id=audit_actor_id, audit_actor_name=audit_actor_name)
+
+
 def _write_grant(cur, *, granter_id, granter_name, grantee_id, grantee_profile,
-             target_id, mode, databases, reason, expires_at, audit_extra=None):
+             target_id, mode, databases, reason, expires_at, audit_extra=None,
+             audit_actor_id=None, audit_actor_name=None):
     """The three statements one grant is made of, on a caller's cursor.
 
     Split out so several grants can share ONE transaction: granting the same
@@ -484,7 +515,8 @@ def _write_grant(cur, *, granter_id, granter_name, grantee_id, grantee_profile,
     can repair from the grants table, because nothing there records what was
     intended. `grant()` keeps its own transaction for the single case.
 
-    `audit_extra` is merged into the audit row's details."""
+    `audit_extra` is merged into the audit row's details. The audit actor is
+    the granter unless `audit_actor_id` names another one."""
     name = grantee_profile.get("name")
     email = grantee_profile.get("email")
     tz = grantee_profile.get("tz")
@@ -527,7 +559,8 @@ def _write_grant(cur, *, granter_id, granter_name, grantee_id, grantee_profile,
     cur.execute(
         "INSERT INTO audit_log (actor_slack_id, actor_name, action, details) "
         "VALUES (%s, %s, 'access_granted', %s::jsonb)",
-        (granter_id, granter_name, json.dumps({
+        (audit_actor_id or granter_id,
+         audit_actor_name if audit_actor_id else granter_name, json.dumps({
             "grantee": grantee_id, "target_id": target_id, "mode": mode,
             "databases": dbs, "whitelisted": whitelisted_now,
             "reason": reason, **(audit_extra or {}),
@@ -619,13 +652,14 @@ def notify_grantee(grantee_id: str, granter_id: str | None,
                    databases: list[str] | None,
                    whitelisted: bool = False,
                    auto_approve_tier: str | None = None,
-                   expires_at=None) -> None:
+                   expires_at=None, via: str | None = None) -> None:
     """The ONE 'you were granted access' DM, used by every grant path so the
     wording is identical whether the grant came from /sql grant, a script,
     or anywhere else. `aliases` is one or more target aliases sharing the
     same tier + database scope (the Slack modal grants several at once).
     `auto_approve_tier` adds one line when an auto-approve waiver was written
-    with the grant. `expires_at` names the day the access ends. Best-effort
+    with the grant. `expires_at` names the day the access ends. `via` names
+    the service that wrote the grant for the granter. Best-effort
     and self-contained (builds its own Slack client from the bot token);
     never raises — a notification failure must not undo a committed grant."""
     try:
@@ -638,7 +672,8 @@ def notify_grantee(grantee_id: str, granter_id: str | None,
         client.chat_postMessage(
             channel=opened["channel"]["id"],
             text=grant_message(aliases, mode, databases, granter_id,
-                               whitelisted, auto_approve_tier, expires_at),
+                               whitelisted, auto_approve_tier, expires_at,
+                               via=via),
         )
     except Exception:
         log.exception("grantee notification failed for %s", grantee_id)
@@ -656,13 +691,20 @@ def until_text(expires_at) -> str:
     return f" until <!date^{int(at.timestamp())}^{{date_pretty}} at {{time}}|{fallback}>"
 
 
+def _by(actor_id: str | None, via: str | None) -> str:
+    """` by <@U…>`, plus ` via <service>` when a service wrote the change."""
+    by = f" by <@{actor_id}>" if actor_id else ""
+    return f"{by} via {via}" if via else by
+
+
 def grant_message(aliases: list[str], mode: str, databases: list[str] | None,
                   granter_id: str | None = None, whitelisted: bool = False,
-                  auto_approve_tier: str | None = None, expires_at=None) -> str:
+                  auto_approve_tier: str | None = None, expires_at=None,
+                  via: str | None = None) -> str:
     """The text of the grantee's DM, apart from sending it."""
     tlist = ", ".join(f"`{a}`" for a in aliases) if aliases else "a target"
     scope = ", ".join(databases) if databases else "all databases"
-    by = f" by <@{granter_id}>" if granter_id else ""
+    by = _by(granter_id, via)
     until = until_text(expires_at)
     extra = " You're now set up in QueryHub." if whitelisted else ""
     auto = ""
@@ -692,28 +734,10 @@ def revoke(
     revoked — so ANY revoke path (script, one-off, the Slack modal) tells
     the user, symmetric with grant()."""
     with db.transaction() as cur:
-        # This path notifies on its own (notify_grantee_revoked) — keep
-        # the auth-event outbox from double-DMing.
-        cur.execute("SET LOCAL app.auth_dm_suppress = 'on'")
-        cur.execute(
-            "UPDATE user_target_grants SET revoked_at = NOW() "
-            "WHERE slack_user_id = %s AND target_server_id = %s "
-            "  AND revoked_at IS NULL "
-            "RETURNING slack_user_id, target_server_id, mode",
-            (grantee_id, target_id),
-        )
-        row = cur.fetchone()
+        row = revoke_in(cur, actor_id=granter_id, actor_name=granter_name,
+                        grantee_id=grantee_id, target_id=target_id, reason=reason)
         if row is None:
             return None
-        cur.execute(
-            "INSERT INTO audit_log (actor_slack_id, actor_name, action, details) "
-            "VALUES (%s, %s, 'access_revoked', %s::jsonb)",
-            (granter_id, granter_name, json.dumps({
-                "grantee": grantee_id, "target_id": target_id,
-                "mode": row["mode"],
-                **({"reason": reason} if reason else {}),
-            })),
-        )
     log.info("access_revoked: %s revoked %s on target=%s",
              granter_id, grantee_id, target_id)
     if notify:
@@ -724,8 +748,72 @@ def revoke(
     return dict(row)
 
 
+def revoke_in(cur, *, actor_id: str, actor_name: str | None, grantee_id: str,
+              target_id: int, reason: str | None = None,
+              audit_extra: dict | None = None) -> dict | None:
+    """`revoke()`'s two statements, on a caller's cursor and in its
+    transaction. The DM is the caller's job, after the commit, so the
+    auth-event DM is suppressed. Returns the revoked row, or None when there
+    was no active grant: then nothing is written."""
+    cur.execute("SET LOCAL app.auth_dm_suppress = 'on'")
+    cur.execute(
+        "UPDATE user_target_grants SET revoked_at = NOW() "
+        "WHERE slack_user_id = %s AND target_server_id = %s "
+        "  AND revoked_at IS NULL "
+        "RETURNING slack_user_id, target_server_id, mode",
+        (grantee_id, target_id),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return None
+    cur.execute(
+        "INSERT INTO audit_log (actor_slack_id, actor_name, action, details) "
+        "VALUES (%s, %s, 'access_revoked', %s::jsonb)",
+        (actor_id, actor_name, json.dumps({
+            "grantee": grantee_id, "target_id": target_id,
+            "mode": row["mode"],
+            **({"reason": reason} if reason else {}),
+            **(audit_extra or {}),
+        })),
+    )
+    return row
+
+
+class GrantEnded(Exception):
+    """The grant has ended. Readers treat it as no access, so moving its end
+    would give access again."""
+
+    def __init__(self, ended_at):
+        super().__init__(f"the grant ended at {ended_at}")
+        self.ended_at = ended_at
+
+
+def extend_user_grant_in(cur, *, grantee_id: str, target_id: int, new_end):
+    """Move the end of a person's live grant, on a caller's cursor.
+
+    Returns the old end. Raises LookupError when there is no live grant and
+    `GrantEnded` when it has ended. The auth-event DM is NOT suppressed: the
+    trigger tells the grantee that their access now ends at another time."""
+    cur.execute(
+        "SELECT expires_at AS ends, "
+        "       (expires_at IS NOT NULL AND expires_at <= NOW()) AS ended "
+        "  FROM user_target_grants "
+        " WHERE slack_user_id = %s AND target_server_id = %s "
+        "   AND revoked_at IS NULL FOR UPDATE", (grantee_id, target_id))
+    row = cur.fetchone()
+    if row is None:
+        raise LookupError("no live grant")
+    if row["ended"]:
+        raise GrantEnded(row["ends"])
+    cur.execute(
+        "UPDATE user_target_grants SET expires_at = %s "
+        " WHERE slack_user_id = %s AND target_server_id = %s "
+        "   AND revoked_at IS NULL", (new_end, grantee_id, target_id))
+    return row["ends"]
+
+
 def notify_grantee_revoked(grantee_id: str, actor_id: str | None,
-                           alias: str, mode: str) -> None:
+                           alias: str, mode: str, via: str | None = None) -> None:
     """The ONE 'your access was revoked' DM, used by every revoke path —
     symmetric with notify_grantee. Best-effort, self-contained, never
     raises (a notification failure must not undo a committed revoke)."""
@@ -734,7 +822,7 @@ def notify_grantee_revoked(grantee_id: str, actor_id: str | None,
 
         from .config import ENV
 
-        by = f" by <@{actor_id}>" if actor_id else ""
+        by = _by(actor_id, via)
         client = WebClient(token=ENV.slack_bot_token)
         opened = client.conversations_open(users=grantee_id)
         client.chat_postMessage(

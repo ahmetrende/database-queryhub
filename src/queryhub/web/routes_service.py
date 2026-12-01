@@ -1,4 +1,4 @@
-"""The service door: `/api/service/v1`, read routes.
+"""The service door: `/api/service/v1`, read and write routes.
 
 A service (for example a Slack bot that handles access requests) reads access
 here with a service key. docs/AUTH.md section 10 has the whole flow.
@@ -13,19 +13,38 @@ Rules of this router:
 3. A service is not a person. Its audit actor is `svc:<name>`, and the person
    that the service acts for (`onBehalfOf`) goes in the audit details.
 
-This release has read routes only. `access:write` is for a later release.
+4. A write route (`access:write`) runs `_run`: the order of checks of the
+   contract, the Idempotency-Key, the modes of `service_access_write`, one
+   audit row for each refusal and the approver DM. `service_writes` holds the
+   rules. Team membership and new people are for a later release.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
-from datetime import datetime, timezone
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse, Response
 
-from .. import audit, db, db_scope, grants, targets
+from .. import (
+    access_grant_default,
+    audit,
+    auto_approve,
+    auto_approve_limits,
+    db,
+    db_scope,
+    grants,
+    service_writes,
+    targets,
+)
 from ..service_keys import ServicePrincipal
-from . import deps, request_id, routes_admin
+from ..service_writes import Refused
+from . import deps, mapping, request_id, routes_admin
 from .service_auth import require_service
 
 log = logging.getLogger(__name__)
@@ -33,6 +52,7 @@ log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/service/v1")
 
 READ = "access:read"
+WRITE = "access:write"
 
 # A trace id that the service sends. It goes in the audit details only, never
 # in the log format: request_id.py makes the server's own id for each request.
@@ -220,3 +240,775 @@ def service_teams(svc: ServicePrincipal = Depends(require_service(READ))):
             "autoApprove": auto_by.get(t["id"], []),
         })
     return {"teams": out}
+
+
+# ---- writes (access:write) -------------------------------------------------------
+#
+# The order of checks is section 5 of the contract. The gate (steps 1 to 3)
+# runs as the dependency. `_run` makes the rest:
+#
+#  4. `service_access_write` is off: 403 service_write_disabled.
+#  5. The hourly limit: 429 rate_limited. This refusal writes no audit row, so a
+#     client in a loop cannot fill the audit log.
+#  6. The Idempotency-Key (not for a dry run).
+#  7-12. The body, the approver, the person, the connection and the tier rule:
+#     the `_build_*` function of the route.
+#  13. Shadow or dry run: the plan, and nothing written.
+#  14. Staging: a production connection gets 403 service_write_staging_only.
+#  15. The change, its audit row and the kept answer, in one transaction.
+#  16. After the commit: the DMs.
+#
+# Each refusal from step 6 on writes one `service_write_refused` row, except
+# in a dry run. That row records an attempt and changes no state, so it goes
+# in its own transaction.
+
+_PRINTABLE_RE = re.compile(r"^[\x21-\x7e]+$")
+_COMMON = frozenset({"onBehalfOf", "requestRef", "reason", "dryRun"})
+_BAD_JSON = object()
+_MAX_DATABASES = 50
+
+
+async def _raw_body(request: Request) -> bytes:
+    """The body as bytes. The route parses it, so that a bad body gets the
+    error envelope in the order of the contract."""
+    return await request.body()
+
+
+@dataclass
+class _Call:
+    """One write call: who calls, and what the refusal row records."""
+    svc: ServicePrincipal
+    request: Request
+    mode: str
+    dry: bool
+    key: str | None = None
+    ctx: dict = field(default_factory=dict)
+
+    @property
+    def service(self) -> str:
+        return service_writes.display_name(self.svc.name)
+
+    def actor_name(self, obo: str | None, obo_name: str | None) -> str:
+        return f"{self.service} (for {obo_name or obo})"
+
+    def details(self, obo: str | None, obo_name: str | None, ref: str,
+                reason: str) -> dict:
+        return {**audit_details(self.svc, self.request, obo),
+                "on_behalf_of_name": obo_name, "request_ref": ref,
+                "idempotency_key": self.key, "reason": reason}
+
+
+@dataclass
+class _Op:
+    """What a write would do. `write` runs inside the transaction and returns
+    the answer body (None for 204). `after` runs after the commit."""
+    action: str
+    subject: str
+    target_id: int
+    alias: str
+    env: str
+    tier: str
+    plan: dict
+    status: int
+    obo: str | None
+    obo_name: str | None
+    ref: str
+    reason: str
+    write: Callable[[Any], dict | None]
+    approver_text: str
+    after: Callable[[], None] | None = None
+
+
+def _bad(message: str) -> Refused:
+    return Refused(400, "bad_request", message)
+
+
+def _http(e: Refused):
+    return deps._error(e.status, e.code, e.message, **e.extra)
+
+
+def _parse(raw: bytes):
+    if not raw or not raw.strip():
+        return {}
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return _BAD_JSON
+
+
+def _fields(body, allowed: set[str]) -> None:
+    """The body is an object, and every field in it is known. An unknown
+    field is refused, not dropped: a client that believes it set a field
+    must not get a success."""
+    if not isinstance(body, dict):
+        raise _bad("The body must be a JSON object.")
+    unknown = sorted(set(body) - allowed - _COMMON)
+    if unknown:
+        raise _bad(f"Unknown field: {unknown[0]}.")
+
+
+def _text(body: dict, name: str, max_len: int = 500) -> str:
+    v = body.get(name)
+    if not isinstance(v, str) or not v.strip():
+        raise _bad(f"{name} is required.")
+    v = v.strip()
+    if len(v) > max_len:
+        raise _bad(f"{name} is longer than {max_len} characters.")
+    return v
+
+
+def _common(call: _Call, body: dict) -> tuple[str | None, str, str]:
+    """onBehalfOf, requestRef and reason. onBehalfOf is optional in a dry
+    run only. It must be a Slack user id, so that the approver DM can reach
+    the person."""
+    obo = body.get("onBehalfOf")
+    if obo is None:
+        if not call.dry:
+            raise _bad("onBehalfOf is required.")
+    elif not isinstance(obo, str) or not routes_admin._SLACK_ID_RE.match(obo):
+        raise _bad("onBehalfOf must be a Slack user id.")
+    call.ctx["on_behalf_of"] = obo
+    ref = _text(body, "requestRef")
+    if (not ref.startswith("https://") or not _PRINTABLE_RE.match(ref)
+            or any(c in ref for c in "<>|")):
+        raise _bad("requestRef must be an https link with no spaces.")
+    call.ctx["request_ref"] = ref
+    reason = _text(body, "reason")
+    return obo, ref, reason
+
+
+def _subject(body: dict) -> str:
+    v = body.get("subject")
+    if not isinstance(v, str) or not routes_admin._valid_principal(v):
+        raise _bad("subject must be one principal id: a Slack user id or "
+                   "local:<username>.")
+    return v
+
+
+def _tier(body: dict) -> str:
+    v = body.get("tier")
+    t = v.strip().lower() if isinstance(v, str) else ""
+    if t not in ("ro", "rw", "ddl"):
+        raise _bad("tier must be RO or RW.")
+    return t
+
+
+def _databases(value) -> list[str] | None:
+    if value is None:
+        return None
+    if (not isinstance(value, list) or not value or len(value) > _MAX_DATABASES
+            or not all(isinstance(d, str) and d.strip() and len(d) <= 128
+                       for d in value)):
+        raise _bad("databases must be a list of database names, or null for "
+                   "every database.")
+    return grants.normalise_databases([d.strip() for d in value])
+
+
+def _grant_end(body: dict) -> datetime:
+    """A grant's end: required, ahead, and at most `access_grant_default_days`
+    days from now. A grant through the service door always ends."""
+    v = body.get("expiresAt")
+    if not isinstance(v, str) or not v.strip():
+        raise _bad("expiresAt is required. A grant through the service door "
+                   "always ends.")
+    try:
+        at = datetime.fromisoformat(v.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise _bad("expiresAt must be an ISO-8601 timestamp.")
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    if at <= now:
+        raise _bad("expiresAt is in the past.")
+    days = access_grant_default.default_days()
+    if at > now + timedelta(days=days):
+        raise _bad(f"expiresAt is more than {days} days ahead.")
+    return at
+
+
+def _rule_end(value) -> datetime:
+    """An auto-approve rule's end, by `auto_approve_limits.check_end`."""
+    try:
+        return auto_approve_limits.check_end(value)
+    except auto_approve_limits.RuleRefused as e:
+        raise Refused(400, e.code, e.message) from e
+
+
+def _rule_tier(body: dict) -> str:
+    try:
+        return auto_approve_limits.check_tier(_tier(body))
+    except auto_approve_limits.RuleRefused as e:
+        raise Refused(400, e.code, e.message) from e
+
+
+def _target_row(*, alias: str | None = None, target_id: int | None = None) -> dict | None:
+    col, val = ("alias", alias) if alias is not None else ("id", target_id)
+    return db.fetch_one(
+        "SELECT id, alias, super_admin_only, replica_of, deleted_at "
+        f"  FROM target_servers WHERE {col} = %s", (val,))
+
+
+def _target(row: dict | None, *, replica_refused: bool = True) -> dict:
+    """Steps 9 and 10: the connection exists, is not deleted and is not the
+    control plane. A read replica takes no grant: the primary does."""
+    if row is None or row.get("deleted_at") is not None:
+        raise Refused(404, "not_found", "Refused: no such connection.")
+    if row["id"] in grants.control_plane_target_ids():
+        raise Refused(403, "forbidden",
+                      "Refused: that connection is the bot's own control-plane "
+                      "database.")
+    if replica_refused and row.get("replica_of") is not None:
+        raise _bad("This connection is a read replica. Give the access on its "
+                   "primary connection.")
+    return row
+
+
+def _obo_checks(obo: str | None, subject: str) -> str | None:
+    """Step 8, and the approver's name for the audit row and the DM."""
+    if obo is None:
+        return None
+    service_writes.check_on_behalf_of(obo, subject)
+    return service_writes.person_name(obo)
+
+
+def _live_grant(subject: str, target_id: int) -> dict | None:
+    return db.fetch_one(
+        "SELECT mode, allowed_databases, expires_at, "
+        "       (expires_at IS NOT NULL AND expires_at <= NOW()) AS ended "
+        "  FROM user_target_grants "
+        " WHERE slack_user_id = %s AND target_server_id = %s "
+        "   AND revoked_at IS NULL", (subject, target_id))
+
+
+def _replay(kept: dict) -> Response:
+    headers = {"Idempotent-Replay": "true"}
+    if kept["status"] == 204 or kept.get("response") is None:
+        return Response(status_code=kept["status"], headers=headers)
+    return JSONResponse(status_code=kept["status"], content=kept["response"],
+                        headers=headers)
+
+
+def _answer(status: int, body: dict | None) -> Response:
+    if body is None:
+        return Response(status_code=status)
+    return JSONResponse(status_code=status, content=body)
+
+
+def _commit(call: _Call, digest: str, status: int,
+            write: Callable[[Any], dict | None]) -> tuple[Response, bool]:
+    """Step 15. The lock makes two calls with the same key wait for each
+    other. The second one finds the first answer and writes nothing.
+    Returns (the answer, True when this call wrote)."""
+    assert call.key is not None
+    with db.transaction() as cur:
+        service_writes.lock_in(cur, call.svc.name, call.key)
+        kept = service_writes.replay_or_refuse(
+            service_writes.stored_in(cur, call.svc.name, call.key), digest)
+        if kept is not None:
+            return _replay(kept), False
+        body = write(cur)
+        service_writes.store_in(cur, call.svc.name, call.key, digest, status, body)
+    return _answer(status, body), True
+
+
+def _audit_refused(call: _Call, e: Refused, route: str) -> None:
+    try:
+        audit.log(None, call.svc.actor_id, f"{call.svc.name} (service)",
+                  "service_write_refused",
+                  {"route": route, "status": e.status, "code": e.code,
+                   "message": e.message, **call.ctx,
+                   **audit_details(call.svc, call.request,
+                                   call.ctx.get("on_behalf_of")),
+                   "idempotency_key": call.key})
+    except Exception:
+        log.exception("could not write the service_write_refused row")
+
+
+def _run(request: Request, svc: ServicePrincipal, raw: bytes,
+         build: Callable[[_Call, dict], _Op]) -> Response:
+    mode = service_writes.mode()
+    if mode == "off":
+        raise deps._error(403, "service_write_disabled",
+                          "Refused: writes through the service door are off. "
+                          "An operator sets service_access_write.")
+    body = _parse(raw)
+    dry = isinstance(body, dict) and body.get("dryRun") is True
+    if service_writes.writes_last_hour(svc.actor_id) >= service_writes.max_per_hour():
+        raise deps._error(429, "rate_limited",
+                          "Refused: this service made too many write calls in "
+                          "the last hour.")
+    call = _Call(svc=svc, request=request, mode=mode, dry=dry)
+    route = f"{request.method} {request.url.path}"
+    digest = service_writes.body_hash(request.method, request.url.path,
+                                      raw if body is _BAD_JSON else body)
+    try:
+        if not dry:
+            key = (request.headers.get("idempotency-key") or "").strip()
+            if not service_writes.valid_key(key):
+                raise _bad("Send an Idempotency-Key header: 1 to 128 printable "
+                           "characters.")
+            call.key = key
+            kept = service_writes.replay_or_refuse(
+                service_writes.stored(svc.name, key), digest)
+            if kept is not None:
+                return _replay(kept)
+        if body is _BAD_JSON:
+            raise _bad("The body is not valid JSON.")
+        op = build(call, body)
+        if dry or mode == "shadow":
+            answer = {"mode": mode, "applied": False,
+                      "approverChecked": op.obo is not None, "plan": op.plan}
+            if dry:
+                return JSONResponse(status_code=200, content=answer)
+
+            def plan_only(cur):
+                audit.log_in(cur, None, svc.actor_id,
+                             call.actor_name(op.obo, op.obo_name),
+                             "service_write_planned",
+                             {"op": op.action, "subject": op.subject,
+                              "target_id": op.target_id, "connection": op.alias,
+                              "tier": op.tier.upper(), "plan": op.plan,
+                              **call.details(op.obo, op.obo_name, op.ref, op.reason)})
+                return answer
+            return _commit(call, digest, 200, plan_only)[0]
+        if mode == "staging" and op.env == "production":
+            raise Refused(403, "service_write_staging_only",
+                          "Refused: service writes are open for staging "
+                          "connections only.")
+        response, wrote = _commit(call, digest, op.status, op.write)
+    except Refused as e:
+        if not dry:
+            _audit_refused(call, e, route)
+        raise _http(e) from e
+    if wrote:
+        log.info("service write %s by %s for %s: %s", op.action, svc.actor_id,
+                 op.obo, op.subject)
+        if op.after is not None:
+            op.after()
+        if op.obo:
+            service_writes.send_dm(op.obo, service_writes.approver_message(
+                call.service, op.approver_text, op.ref))
+    return response
+
+
+def _scope_text(databases: list[str] | None) -> str:
+    return ", ".join(databases) if databases else "all databases"
+
+
+# ---- grants -------------------------------------------------------------------
+
+def _build_grant_create(call: _Call, body: dict) -> _Op:
+    _fields(body, {"subject", "connectionId", "databases", "tier", "expiresAt"})
+    obo, ref, reason = _common(call, body)
+    subject = _subject(body)
+    alias = _text(body, "connectionId", 200)
+    call.ctx.update(subject=subject, connection=alias)
+    if "databases" not in body:
+        raise _bad("databases is required: a list of names, or null for every "
+                   "database.")
+    dbs = _databases(body["databases"])
+    tier = _tier(body)
+    call.ctx["tier"] = tier.upper()
+    end = _grant_end(body)
+    obo_name = _obo_checks(obo, subject)
+    service_writes.check_subject(subject)
+    t = _target(_target_row(alias=alias))
+    env = targets.environment(alias)
+    service_writes.tier_rule(tier=tier, env=env,
+                             super_admin_only=bool(t.get("super_admin_only")))
+    if obo:
+        service_writes.check_approver(obo, tier=tier, target_id=t["id"],
+                                      subject=subject)
+    plan = {"grantId": f"u:{subject}:{t['id']}", "subject": subject,
+            "connectionId": alias, "env": env, "tier": tier.upper(),
+            "databases": dbs, "expiresAt": mapping.iso(end)}
+    done: dict = {}
+
+    def write(cur):
+        row, whitelisted = grants.grant_in(
+            cur, granter_id=obo, granter_name=obo_name, grantee_id=subject,
+            grantee_profile={}, target_id=t["id"], mode=tier, databases=dbs,
+            reason=reason, expires_at=end, audit_actor_id=call.svc.actor_id,
+            audit_actor_name=call.actor_name(obo, obo_name),
+            audit_extra=call.details(obo, obo_name, ref, reason))
+        done.update(whitelisted=whitelisted)
+        return {"mode": call.mode, "applied": True, **plan,
+                "databases": row["allowed_databases"]}
+
+    def after():
+        grants.notify_grantee(subject, obo, [alias], tier, dbs,
+                              done.get("whitelisted", False), expires_at=end,
+                              via=call.service)
+
+    return _Op(action="grant_create", subject=subject, target_id=t["id"],
+               alias=alias, env=env, tier=tier, plan=plan, status=201, obo=obo,
+               obo_name=obo_name, ref=ref, reason=reason, write=write, after=after,
+               approver_text=(f"{tier.upper()} access to `{alias}` "
+                              f"({_scope_text(dbs)}) for <@{subject}>"
+                              f"{grants.until_text(end)}"))
+
+
+def _person_grant_id(grant_id: str) -> tuple[str, int]:
+    parsed = routes_admin._parse_grant_id(grant_id)
+    if parsed is None:
+        raise _bad("Bad grant id. Use u:<principal>:<target id>.")
+    if parsed["kind"] != "u":
+        raise _bad("A team grant cannot be changed through the service door.")
+    return parsed["subject"], parsed["target_id"]
+
+
+def _build_grant_patch(call: _Call, body: dict, grant_id: str) -> _Op:
+    _fields(body, {"expiresAt"})
+    obo, ref, reason = _common(call, body)
+    subject, tid = _person_grant_id(grant_id)
+    call.ctx.update(subject=subject, grant_id=grant_id)
+    end = _grant_end(body)
+    obo_name = _obo_checks(obo, subject)
+    service_writes.check_subject(subject)
+    t = _target(_target_row(target_id=tid))
+    alias, env = t["alias"], targets.environment(t["alias"])
+    call.ctx["connection"] = alias
+    live = _live_grant(subject, tid)
+    if live is None:
+        raise Refused(404, "not_found", "Refused: no active grant.")
+    tier = (live["mode"] or "ro").lower()
+    call.ctx["tier"] = tier.upper()
+    service_writes.tier_rule(tier=tier, env=env,
+                             super_admin_only=bool(t.get("super_admin_only")))
+    if obo:
+        service_writes.check_approver(obo, tier=tier, target_id=tid, subject=subject)
+    if live["ended"]:
+        raise Refused(409, "grant_ended",
+                      "Refused: this grant has ended. Give the access again "
+                      "with POST /grants.")
+    plan = {"grantId": grant_id, "subject": subject, "connectionId": alias,
+            "env": env, "tier": tier.upper(), "from": mapping.iso(live["expires_at"]),
+            "expiresAt": mapping.iso(end)}
+
+    def write(cur):
+        try:
+            old = grants.extend_user_grant_in(cur, grantee_id=subject,
+                                              target_id=tid, new_end=end)
+        except LookupError:
+            raise Refused(404, "not_found", "Refused: no active grant.")
+        except grants.GrantEnded:
+            raise Refused(409, "grant_ended",
+                          "Refused: this grant has ended. Give the access again "
+                          "with POST /grants.")
+        audit.log_in(cur, None, call.svc.actor_id, call.actor_name(obo, obo_name),
+                     "grant_expiry_changed",
+                     {"grant_id": grant_id, "grantee": subject, "target_id": tid,
+                      "from": mapping.iso(old), "expires_at": mapping.iso(end),
+                      "note": routes_admin._end_note(grant_id, old, end),
+                      **call.details(obo, obo_name, ref, reason)})
+        return {"mode": call.mode, "applied": True, **plan, "from": mapping.iso(old)}
+
+    return _Op(action="grant_expiry_change", subject=subject, target_id=tid,
+               alias=alias, env=env, tier=tier, plan=plan, status=200, obo=obo,
+               obo_name=obo_name, ref=ref, reason=reason, write=write,
+               approver_text=(f"the {tier.upper()} access of <@{subject}> to "
+                              f"`{alias}` now ends{grants.until_text(end)}"))
+
+
+def _build_grant_delete(call: _Call, body: dict, grant_id: str) -> _Op:
+    _fields(body, set())
+    obo, ref, reason = _common(call, body)
+    subject, tid = _person_grant_id(grant_id)
+    call.ctx.update(subject=subject, grant_id=grant_id)
+    obo_name = _obo_checks(obo, subject)
+    t = _target(_target_row(target_id=tid), replica_refused=False)
+    alias, env = t["alias"], targets.environment(t["alias"])
+    call.ctx["connection"] = alias
+    live = _live_grant(subject, tid)
+    if live is None:
+        raise Refused(404, "not_found", "Refused: no active grant.")
+    tier = (live["mode"] or "ro").lower()
+    call.ctx["tier"] = tier.upper()
+    if obo:
+        service_writes.check_approver(obo, tier=tier, target_id=tid, subject=subject)
+    plan = {"grantId": grant_id, "subject": subject, "connectionId": alias,
+            "env": env, "tier": tier.upper()}
+
+    def write(cur):
+        row = grants.revoke_in(cur, actor_id=call.svc.actor_id,
+                               actor_name=call.actor_name(obo, obo_name),
+                               grantee_id=subject, target_id=tid, reason=reason,
+                               audit_extra=call.details(obo, obo_name, ref, reason))
+        if row is None:
+            raise Refused(404, "not_found", "Refused: no active grant.")
+        return None
+
+    def after():
+        grants.notify_grantee_revoked(subject, obo, alias, tier, via=call.service)
+
+    return _Op(action="grant_revoke", subject=subject, target_id=tid, alias=alias,
+               env=env, tier=tier, plan=plan, status=204, obo=obo,
+               obo_name=obo_name, ref=ref, reason=reason, write=write, after=after,
+               approver_text=(f"removed the {tier.upper()} access of "
+                              f"<@{subject}> to `{alias}`"))
+
+
+@router.post("/grants", status_code=201)
+def service_create_grant(request: Request,
+                         svc: ServicePrincipal = Depends(require_service(WRITE)),
+                         raw: bytes = Depends(_raw_body)):
+    """Give one person RO or RW on one connection, with an end. Section 4.2."""
+    return _run(request, svc, raw, _build_grant_create)
+
+
+@router.patch("/grants/{grant_id}")
+def service_patch_grant(grant_id: str, request: Request,
+                        svc: ServicePrincipal = Depends(require_service(WRITE)),
+                        raw: bytes = Depends(_raw_body)):
+    """Move the end of a person's live grant. Section 4.3."""
+    return _run(request, svc, raw,
+                lambda call, body: _build_grant_patch(call, body, grant_id))
+
+
+@router.delete("/grants/{grant_id}", status_code=204)
+def service_delete_grant(grant_id: str, request: Request,
+                         svc: ServicePrincipal = Depends(require_service(WRITE)),
+                         raw: bytes = Depends(_raw_body)):
+    """Revoke a person's grant. Section 4.4."""
+    return _run(request, svc, raw,
+                lambda call, body: _build_grant_delete(call, body, grant_id))
+
+
+# ---- auto-approve ---------------------------------------------------------------
+
+def _auto_rule(rule_id: str) -> dict:
+    """A person's auto-approve rule by its API id: a number for a legacy rule,
+    `ag:<id>` for an access_grant waiver. A team's rule and a rule that a
+    legacy row mirrors are not for the service door."""
+    if rule_id.startswith("ag:"):
+        try:
+            ag_id = int(rule_id[3:])
+        except ValueError:
+            raise _bad("Bad auto-approve id.")
+        row = db.fetch_one(
+            "SELECT g.team_id, i.external_id AS subject, g.target_id, "
+            "       g.database_name, g.tier, g.valid_until AS ends, "
+            "       (g.valid_until IS NOT NULL AND g.valid_until <= NOW()) AS ended "
+            "  FROM access_grant g "
+            "  LEFT JOIN principal_identity i ON i.principal_id = g.principal_id "
+            "   AND i.provider = 'slack' AND NOT i.is_deleted "
+            " WHERE g.id = %s AND g.auto_approve AND g.mirrored_from IS NULL "
+            "   AND g.revoked_at IS NULL AND NOT g.is_deleted", (ag_id,))
+        kind, key = "ag", ag_id
+    else:
+        try:
+            legacy_id = int(rule_id)
+        except ValueError:
+            raise _bad("Bad auto-approve id.")
+        row = db.fetch_one(
+            "SELECT NULL AS team_id, slack_user_id AS subject, "
+            "       target_server_id AS target_id, database_name, "
+            "       max_tier AS tier, expires_at AS ends, "
+            "       (expires_at IS NOT NULL AND expires_at <= NOW()) AS ended "
+            "  FROM auto_approve_grants WHERE id = %s", (legacy_id,))
+        kind, key = "legacy", legacy_id
+    if row is None:
+        raise Refused(404, "not_found", "Refused: no such auto-approve rule.")
+    if row["team_id"] is not None:
+        raise _bad("A team's auto-approve rule cannot be changed through the "
+                   "service door.")
+    if row["subject"] is None:
+        raise Refused(404, "not_found", "Refused: no such auto-approve rule.")
+    if row["target_id"] is None:
+        raise Refused(403, "needs_human",
+                      "Refused: this rule covers every connection. A person "
+                      "changes it in the QueryHub UI.")
+    return {**row, "kind": kind, "key": key, "tier": (row["tier"] or "ro").lower()}
+
+
+def _build_auto_create(call: _Call, body: dict) -> _Op:
+    _fields(body, {"subject", "connectionId", "database", "tier", "expiresAt"})
+    obo, ref, reason = _common(call, body)
+    subject = _subject(body)
+    alias = _text(body, "connectionId", 200)
+    call.ctx.update(subject=subject, connection=alias)
+    if "database" not in body:
+        raise _bad("database is required: a name, or null for every database.")
+    raw_db = body["database"]
+    if raw_db is not None and (not isinstance(raw_db, str) or not raw_db.strip()
+                               or len(raw_db) > 128):
+        raise _bad("database must be a database name, or null for every database.")
+    db_name = auto_approve.normalise_scope(raw_db.strip() if raw_db else None)
+    tier = _rule_tier(body)
+    call.ctx["tier"] = tier.upper()
+    end = _rule_end(body.get("expiresAt"))
+    obo_name = _obo_checks(obo, subject)
+    service_writes.check_subject(subject)
+    t = _target(_target_row(alias=alias))
+    env = targets.environment(alias)
+    try:
+        auto_approve.validate_scope(t["id"], db_name)
+    except auto_approve.ScopeError as e:
+        raise _bad(str(e))
+    service_writes.tier_rule(tier=tier, env=env,
+                             super_admin_only=bool(t.get("super_admin_only")))
+    if obo:
+        service_writes.check_approver(obo, tier=tier, target_id=t["id"],
+                                      subject=subject)
+    refused = routes_admin._reach_refusals(subject, None, tier, [{
+        "tid": t["id"], "db": db_name, "connectionId": alias,
+        "databaseId": db_name,
+        "label": alias + (f"/{db_name}" if db_name else "")}])
+    if refused:
+        raise Refused(409, "conflict", refused[0]["reason"], refused=refused)
+    plan = {"subject": subject, "connectionId": alias, "env": env,
+            "tier": tier.upper(), "database": db_name,
+            "expiresAt": mapping.iso(end)}
+
+    def write(cur):
+        new_id = routes_admin._insert_user_waiver(
+            cur, subject, tier, t["id"], db_name, end, None, reason, obo)
+        audit.log_in(cur, None, call.svc.actor_id, call.actor_name(obo, obo_name),
+                     "auto_approve_granted",
+                     {"user": subject, "target_id": t["id"], "database": db_name,
+                      "tier": tier, "grant_id": new_id,
+                      "expires_at": mapping.iso(end),
+                      **call.details(obo, obo_name, ref, reason)})
+        return {"mode": call.mode, "applied": True, "id": str(new_id), **plan}
+
+    where = f"`{alias}`" + (f" ({db_name})" if db_name else "")
+    return _Op(action="auto_approve_create", subject=subject, target_id=t["id"],
+               alias=alias, env=env, tier=tier, plan=plan, status=201, obo=obo,
+               obo_name=obo_name, ref=ref, reason=reason, write=write,
+               approver_text=(f"auto-approve up to {tier.upper()} on {where} "
+                              f"for <@{subject}>{grants.until_text(end)}"))
+
+
+def _rule_target(call: _Call, rule: dict, *, replica_refused: bool) -> tuple[dict, str, str]:
+    t = _target(_target_row(target_id=rule["target_id"]),
+                replica_refused=replica_refused)
+    call.ctx.update(connection=t["alias"], tier=rule["tier"].upper())
+    return t, t["alias"], targets.environment(t["alias"])
+
+
+def _build_auto_patch(call: _Call, body: dict, rule_id: str) -> _Op:
+    _fields(body, {"expiresAt"})
+    obo, ref, reason = _common(call, body)
+    rule = _auto_rule(rule_id)
+    subject, tier = rule["subject"], rule["tier"]
+    call.ctx.update(subject=subject, rule_id=rule_id)
+    end = _rule_end(body.get("expiresAt"))
+    obo_name = _obo_checks(obo, subject)
+    t, alias, env = _rule_target(call, rule, replica_refused=True)
+    service_writes.tier_rule(tier=tier, env=env,
+                             super_admin_only=bool(t.get("super_admin_only")))
+    if obo:
+        service_writes.check_approver(obo, tier=tier, target_id=t["id"],
+                                      subject=subject)
+    ended = Refused(409, "rule_ended",
+                    "Refused: this auto-approve rule has ended. Create a new rule.")
+    if rule["ended"]:
+        raise ended
+    plan = {"id": rule_id, "subject": subject, "connectionId": alias, "env": env,
+            "tier": tier.upper(), "database": rule["database_name"],
+            "from": mapping.iso(rule["ends"]), "expiresAt": mapping.iso(end)}
+
+    def write(cur):
+        # NOT suppressing app.auth_dm_suppress: the auth-event trigger tells the
+        # person. For a legacy rule the migration-109 mirror moves the end of
+        # its access_grant copy in this same statement.
+        if rule["kind"] == "legacy":
+            cur.execute(
+                "UPDATE auto_approve_grants SET expires_at = %s "
+                " WHERE id = %s AND (expires_at IS NULL OR expires_at > NOW()) "
+                "RETURNING id", (end, rule["key"]))
+        else:
+            cur.execute(
+                "UPDATE access_grant SET valid_until = %s "
+                " WHERE id = %s AND auto_approve AND mirrored_from IS NULL "
+                "   AND revoked_at IS NULL AND NOT is_deleted "
+                "   AND (valid_until IS NULL OR valid_until > NOW()) "
+                "RETURNING id", (end, rule["key"]))
+        if cur.fetchone() is None:
+            raise ended
+        audit.log_in(cur, None, call.svc.actor_id, call.actor_name(obo, obo_name),
+                     "auto_approve_expiry_changed",
+                     {"grant_id": rule_id, "user": subject, "target_id": t["id"],
+                      "database": rule["database_name"], "tier": tier,
+                      "from": mapping.iso(rule["ends"]),
+                      "expires_at": mapping.iso(end),
+                      **call.details(obo, obo_name, ref, reason)})
+        return {"mode": call.mode, "applied": True, **plan}
+
+    return _Op(action="auto_approve_expiry_change", subject=subject,
+               target_id=t["id"], alias=alias, env=env, tier=tier, plan=plan,
+               status=200, obo=obo, obo_name=obo_name, ref=ref, reason=reason,
+               write=write,
+               approver_text=(f"auto-approve up to {tier.upper()} on `{alias}` "
+                              f"for <@{subject}> now ends{grants.until_text(end)}"))
+
+
+def _build_auto_delete(call: _Call, body: dict, rule_id: str) -> _Op:
+    _fields(body, set())
+    obo, ref, reason = _common(call, body)
+    rule = _auto_rule(rule_id)
+    subject, tier = rule["subject"], rule["tier"]
+    call.ctx.update(subject=subject, rule_id=rule_id)
+    obo_name = _obo_checks(obo, subject)
+    t, alias, env = _rule_target(call, rule, replica_refused=False)
+    if obo:
+        service_writes.check_approver(obo, tier=tier, target_id=t["id"],
+                                      subject=subject)
+    plan = {"id": rule_id, "subject": subject, "connectionId": alias, "env": env,
+            "tier": tier.upper(), "database": rule["database_name"]}
+
+    def write(cur):
+        if rule["kind"] == "legacy":
+            cur.execute("DELETE FROM auto_approve_grants WHERE id = %s RETURNING id",
+                        (rule["key"],))
+        else:
+            cur.execute(
+                "UPDATE access_grant SET revoked_at = NOW(), "
+                "       revoked_by = (SELECT p.id FROM principal p "
+                "         JOIN principal_identity i ON i.principal_id = p.id "
+                "        WHERE i.provider = 'slack' AND i.external_id = %s "
+                "          AND NOT i.is_deleted LIMIT 1) "
+                " WHERE id = %s AND auto_approve AND mirrored_from IS NULL "
+                "   AND revoked_at IS NULL AND NOT is_deleted RETURNING id",
+                (obo, rule["key"]))
+        if cur.fetchone() is None:
+            raise Refused(404, "not_found", "Refused: no such auto-approve rule.")
+        audit.log_in(cur, None, call.svc.actor_id, call.actor_name(obo, obo_name),
+                     "auto_approve_revoked",
+                     {"grant_id": rule_id, "user": subject, "target_id": t["id"],
+                      "database": rule["database_name"], "tier": tier,
+                      **call.details(obo, obo_name, ref, reason)})
+        return None
+
+    return _Op(action="auto_approve_revoke", subject=subject, target_id=t["id"],
+               alias=alias, env=env, tier=tier, plan=plan, status=204, obo=obo,
+               obo_name=obo_name, ref=ref, reason=reason, write=write,
+               approver_text=(f"removed auto-approve up to {tier.upper()} on "
+                              f"`{alias}` for <@{subject}>"))
+
+
+@router.post("/auto-approve", status_code=201)
+def service_create_auto_approve(request: Request,
+                                svc: ServicePrincipal = Depends(require_service(WRITE)),
+                                raw: bytes = Depends(_raw_body)):
+    """Let one person's queries up to RO or RW on one connection skip the
+    wait for approval, with an end. Section 4.5."""
+    return _run(request, svc, raw, _build_auto_create)
+
+
+@router.patch("/auto-approve/{rule_id}")
+def service_patch_auto_approve(rule_id: str, request: Request,
+                               svc: ServicePrincipal = Depends(require_service(WRITE)),
+                               raw: bytes = Depends(_raw_body)):
+    """Move the end of a person's auto-approve rule. Section 4.5."""
+    return _run(request, svc, raw,
+                lambda call, body: _build_auto_patch(call, body, rule_id))
+
+
+@router.delete("/auto-approve/{rule_id}", status_code=204)
+def service_delete_auto_approve(rule_id: str, request: Request,
+                                svc: ServicePrincipal = Depends(require_service(WRITE)),
+                                raw: bytes = Depends(_raw_body)):
+    """Remove a person's auto-approve rule. Section 4.5."""
+    return _run(request, svc, raw,
+                lambda call, body: _build_auto_delete(call, body, rule_id))

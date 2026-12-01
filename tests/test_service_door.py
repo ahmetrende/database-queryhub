@@ -181,7 +181,9 @@ def test_a_closed_door_gets_403(world, path, method, door):
 
 @pytest.mark.parametrize("path,method", _each_route())
 def test_a_key_without_the_scope_gets_403(world, path, method):
-    world["scopes"] = ["access:write"]
+    # The key holds only the other scope: a read key on a write route, and a
+    # write key on a read route.
+    world["scopes"] = ["access:write"] if method == "GET" else ["access:read"]
     r = world["client"].request(method, _url(path),
                                 headers={"Authorization": f"Bearer {KEY}"})
     assert r.status_code == 403 and _code(r) == "scope_missing", r.text
