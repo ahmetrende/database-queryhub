@@ -108,6 +108,89 @@ function QhPsyncLead() {
   return <span className="qh-psync-chip">Lead</span>;
 }
 
+// The columns of the three lists (the standard table, 2026-12-02).
+function qhPsyncUnresCols() {
+  return [
+    { key: 'pod', label: 'Pod', filter: 'values', sort: 'text', value: u => u.pod },
+    { key: 'name', label: 'Name', filter: 'text', sort: 'text', value: u => u.name },
+    { key: 'email', label: 'Email', filter: 'text', sort: 'text', value: u => u.email },
+    { key: 'why', label: 'Why', filter: 'text', sort: 'text', value: u => u.why },
+  ];
+}
+function qhPsyncHoldCols() {
+  return [
+    { key: 'person', label: 'Person', filter: 'text', sort: 'text', value: r => qhPersonName(r.person) },
+    { key: 'team', label: 'Leaves', filter: 'values', sort: 'text', value: r => r.team },
+    { key: 'moveTo', label: 'Now in', filter: 'values', sort: 'text',
+      value: r => (r.moveTo || []).join(', '), text: r => r.moveTo || [] },
+  ];
+}
+function qhPsyncHistCols() {
+  return [
+    { key: 'when', label: 'When', sort: 'date', value: h => h.at || null },
+    { key: 'event', label: 'Event', filter: 'text', sort: 'text', value: h => qhPsyncEventText(h) },
+    { key: 'by', label: 'By', filter: 'values', sort: 'text', value: h => qhPsyncActor(h.actor) },
+  ];
+}
+
+// Each table is its own component, so its hook runs on every render and never
+// sits behind a condition or an early return.
+function QhPsyncUnresTable({ rows }) {
+  const t = useQhTable(qhPsyncUnresCols());
+  const view = t.apply(rows);
+  return (
+    <>
+      <QhTableNote t={t} shown={view.length} total={rows.length} noun="people" />
+      <div className="qh-tablewrap"><table className="qh-atable">
+        <QhTableHead t={t} rows={rows} />
+        <tbody>{view.length === 0 && <QhTableNoMatch t={t} colSpan={t.cols.length} />}{view.map((u, i) => (
+          <tr key={i}><td>{u.pod}</td><td>{u.name}</td><td className="qh-mono">{u.email || '—'}</td><td>{u.why}</td></tr>
+        ))}</tbody>
+      </table></div>
+    </>
+  );
+}
+
+function QhPsyncHoldTable({ removals }) {
+  const t = useQhTable(qhPsyncHoldCols());
+  const view = t.apply(removals);
+  return (
+    <>
+      <QhTableNote t={t} shown={view.length} total={removals.length} noun="removals" />
+      <div className="qh-tablewrap"><table className="qh-atable qh-psync-holdt">
+        <QhTableHead t={t} rows={removals} />
+        <tbody>{view.length === 0 && <QhTableNoMatch t={t} colSpan={t.cols.length} />}{view.map((r, i) => (
+          <tr key={i} data-removal={r.teamId + ':' + r.personId}>
+            <td>{qhPersonName(r.person)}{r.wasLead && <QhPsyncLead />}</td>
+            <td>{r.team}</td>
+            <td>{(r.moveTo || []).length ? r.moveTo.join(', ') : <span className="qh-psync-muted">No other pod</span>}</td>
+          </tr>
+        ))}</tbody>
+      </table></div>
+    </>
+  );
+}
+
+function QhPsyncHistTable({ rows }) {
+  const t = useQhTable(qhPsyncHistCols());
+  const view = t.apply(rows);
+  return (
+    <>
+      <QhTableNote t={t} shown={view.length} total={rows.length} noun="events" />
+      <div className="qh-tablewrap"><table className="qh-atable qh-psync-hist">
+        <QhTableHead t={t} rows={rows} />
+        <tbody>{view.length === 0 && <QhTableNoMatch t={t} colSpan={t.cols.length} />}{view.map(h => (
+          <tr key={h.id} data-action={h.action}>
+            <td className="qh-psync-when" title={h.at}>{qhPsyncWhen(h.at)}</td>
+            <td>{qhPsyncEventText(h)}</td>
+            <td className="qh-psync-by">{qhPsyncActor(h.actor)}</td>
+          </tr>
+        ))}</tbody>
+      </table></div>
+    </>
+  );
+}
+
 function QhPsyncDry({ d }) {
   const slack = d.slack || {};
   const deleted = slack.deleted || [];
@@ -142,12 +225,7 @@ function QhPsyncDry({ d }) {
       {(d.unresolved || []).length > 0 && (
         <details className="qh-psync-unres">
           <summary>{qhPsyncN(d.unresolved.length, 'People member') + ' with no QueryHub account. QueryHub creates no account for them.'}</summary>
-          <div className="qh-tablewrap"><table className="qh-atable">
-            <thead><tr><th>Pod</th><th>Name</th><th>Email</th><th>Why</th></tr></thead>
-            <tbody>{d.unresolved.map((u, i) => (
-              <tr key={i}><td>{u.pod}</td><td>{u.name}</td><td className="qh-mono">{u.email || '—'}</td><td>{u.why}</td></tr>
-            ))}</tbody>
-          </table></div>
+          <QhPsyncUnresTable rows={d.unresolved} />
         </details>
       )}
     </div>
@@ -238,16 +316,7 @@ function AdminPeopleSync({ st }) {
         <div className="qh-mcard qh-psync-card qh-psync-hold">
           <div className="qh-mcard-title">Removals that wait for approval <span className="qh-psync-n">{hold.removals.length}</span></div>
           <div className="qh-psync-text">People no longer lists these people in these pods. A person who leaves a team loses the grants of that team. QueryHub changed nothing yet.</div>
-          <div className="qh-tablewrap"><table className="qh-atable qh-psync-holdt">
-            <thead><tr><th>Person</th><th>Leaves</th><th>Now in</th></tr></thead>
-            <tbody>{hold.removals.map((r, i) => (
-              <tr key={i} data-removal={r.teamId + ':' + r.personId}>
-                <td>{qhPersonName(r.person)}{r.wasLead && <QhPsyncLead />}</td>
-                <td>{r.team}</td>
-                <td>{(r.moveTo || []).length ? r.moveTo.join(', ') : <span className="qh-psync-muted">No other pod</span>}</td>
-              </tr>
-            ))}</tbody>
-          </table></div>
+          <QhPsyncHoldTable removals={hold.removals} />
           {ask === 'approve' ? (
             <InlineConfirm danger busy={busy === 'decide'}
               say={'Remove ' + qhPsyncN(hold.removals.length, 'membership') + ' now? These people lose the grants of these teams.'}
@@ -299,16 +368,7 @@ function AdminPeopleSync({ st }) {
       <div className="qh-mcard qh-psync-card">
         <div className="qh-mcard-title">History</div>
         {!(s.history || []).length ? <div className="qh-psync-state">No sync activity on record.</div> : (
-          <div className="qh-tablewrap"><table className="qh-atable qh-psync-hist">
-            <thead><tr><th>When</th><th>Event</th><th>By</th></tr></thead>
-            <tbody>{s.history.map(h => (
-              <tr key={h.id} data-action={h.action}>
-                <td className="qh-psync-when" title={h.at}>{qhPsyncWhen(h.at)}</td>
-                <td>{qhPsyncEventText(h)}</td>
-                <td className="qh-psync-by">{qhPsyncActor(h.actor)}</td>
-              </tr>
-            ))}</tbody>
-          </table></div>
+          <QhPsyncHistTable rows={s.history} />
         )}
       </div>
     </div>
@@ -316,4 +376,5 @@ function AdminPeopleSync({ st }) {
 }
 
 Object.assign(window, { QH_PSYNC_STALE_H, qhPsyncStale, qhPsyncN, qhPsyncRunLine, qhPsyncDrySummary,
-  qhPsyncEventText, qhPsyncActor, qhPsyncWhen, qhPsyncErrorText, QhPsyncList, QhPsyncLead, QhPsyncDry, AdminPeopleSync });
+  qhPsyncEventText, qhPsyncActor, qhPsyncWhen, qhPsyncErrorText, qhPsyncUnresCols, qhPsyncHoldCols, qhPsyncHistCols,
+  QhPsyncUnresTable, QhPsyncHoldTable, QhPsyncHistTable, QhPsyncList, QhPsyncLead, QhPsyncDry, AdminPeopleSync });

@@ -4150,6 +4150,22 @@ function FleetModal({ tab, connections, onClose, onSubmit, recent }) {
 // A count chip filters the table to its state. The table never hides a failure:
 // the failures list above it always shows all of them.
 const QH_BUNDLE_POLL_MS = 3000;
+// The columns of the item table (the standard table, 2026-12-02). State has no
+// column filter: the count chips above the table are its filter. A function,
+// so that a test can cut it out of this file with FleetRunPage.
+function qhFleetCols() {
+  return [
+    { key: 'position', label: '#', sort: 'number', value: i => i.position, thClass: 'is-num' },
+    { key: 'where', label: 'Connection / database', filter: 'text', sort: 'text',
+      value: i => (i.connectionId || '-') + ' / ' + (i.databaseId || '-') },
+    { key: 'state', label: 'State', sort: 'text', value: i => qhFleetStateInfo(qhFleetStateOf(i)).label },
+    { key: 'rows', label: 'Rows', sort: 'number', thClass: 'is-num',
+      value: i => (qhFleetStateOf(i) === 'ok' && i.rowCount != null ? i.rowCount : null) },
+    { key: 'time', label: 'Time', sort: 'number', value: i => i.runMs, thClass: 'is-num' },
+    { key: 'detail', label: 'Detail', filter: 'text', sort: 'text', value: i => i.detail },
+    { key: 'open', label: '', head: <span className="qh-sr-only">Open</span> },
+  ];
+}
 function FleetRunPage({ bundleId, onOpenItem, onKind }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
@@ -4175,6 +4191,8 @@ function FleetRunPage({ bundleId, onOpenItem, onKind }) {
   const failed = items.filter(i => qhFleetStateOf(i) === 'failed');
   const waitApproval = items.filter(i => qhFleetStateOf(i) === 'waiting' && i.status === 'pending').length;
   const shown = show === 'all' ? items : items.filter(i => qhFleetStateOf(i) === show);
+  const fleetT = useQhTable(qhFleetCols());
+  const rows = fleetT.apply(shown);
   const kind = data && data.kind;
   const title = qhBundleTitle(kind, bundleId);
   const noun = kind === 'fleet' ? 'database' : 'item';
@@ -4236,21 +4254,13 @@ function FleetRunPage({ bundleId, onOpenItem, onKind }) {
             </div>
           )}
           {items.length > 0 && (
+            <><QhTableNote t={fleetT} shown={rows.length} total={shown.length} noun="items" />
             <div className="qh-bpage-wrap">
               <table className="qh-bpage-table">
-                <thead>
-                  <tr>
-                    <th className="is-num">#</th>
-                    <th>Connection / database</th>
-                    <th>State</th>
-                    <th className="is-num">Rows</th>
-                    <th className="is-num">Time</th>
-                    <th>Detail</th>
-                    <th><span className="qh-sr-only">Open</span></th>
-                  </tr>
-                </thead>
+                <QhTableHead t={fleetT} rows={shown} />
                 <tbody>
-                  {shown.map(i => {
+                  {rows.length === 0 && <QhTableNoMatch t={fleetT} colSpan={fleetT.cols.length} />}
+                  {rows.map(i => {
                     const st = qhFleetStateOf(i);
                     const info = qhFleetStateInfo(st);
                     return (
@@ -4267,7 +4277,7 @@ function FleetRunPage({ bundleId, onOpenItem, onKind }) {
                   })}
                 </tbody>
               </table>
-            </div>
+            </div></>
           )}
         </>
       )}
@@ -4319,7 +4329,7 @@ class ErrorBoundary extends React.Component {
   }
 }
 
-Object.assign(window, { App, ErrorBoundary, FleetRunPage, DeleteConfirmModal, QhParamsDialog, qhAppParamTag,qhLoadResHeight, qhResHeightKey, qhSideWidthKey, QH_RES_H_DEFAULT });
+Object.assign(window, { App, ErrorBoundary, FleetRunPage, qhFleetCols, DeleteConfirmModal, QhParamsDialog, qhAppParamTag,qhLoadResHeight, qhResHeightKey, qhSideWidthKey, QH_RES_H_DEFAULT });
 ReactDOM.createRoot(document.getElementById('root')).render(
   <ErrorBoundary><App /></ErrorBoundary>
 );

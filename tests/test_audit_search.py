@@ -202,13 +202,13 @@ def test_the_screen_reads_no_field_the_endpoint_omits():
     whose entire job is that its numbers can be trusted.
     """
     top = set(re.findall(r"\bres\.([A-Za-z]+)", SCREEN))
-    sent = {"rows", "cursor", "matched", "total", "grandTotal", "searchTotal",
-            "facets", "actionTypes", "exclusions"}
+    sent = {"rows", "cursor", "nextOffset", "sort", "matched", "total",
+            "grandTotal", "searchTotal", "facets", "actionTypes", "exclusions"}
     assert not top - sent, sorted(top - sent)
 
     facets = set(re.findall(r"res\.facets\.([A-Za-z]+)", SCREEN))
-    assert not facets - {"categories", "effects", "actorKinds", "outcomes"}, \
-        sorted(facets)
+    assert not facets - {"categories", "effects", "actorKinds", "outcomes",
+                         "actions"}, sorted(facets)
 
     action_types = set(re.findall(r"res\.actionTypes\.([A-Za-z]+)", SCREEN))
     assert not action_types - {"total", "unclassified"}, sorted(action_types)

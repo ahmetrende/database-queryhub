@@ -1243,6 +1243,14 @@ function qhEndState(expiresAt, now) {
 // surname out of a prefix is not. The list is short and deliberate: extending
 // it is cheap, and guessing a name is not.
 const QH_ROLE_PREFIXES = ['dba', 'oncall', 'svc', 'service', 'bot', 'job', 'auto', 'admin', 'sys', 'ops', 'root'];
+// Lower case with no accents, for the picker filters (2026-11-13) and the
+// standard table filters (qh-table.jsx, 2026-12-02). The dotless
+// and the dotted capital i fold to a plain i first, as the server's _fold does.
+function qhFoldText(text) {
+  return String(text == null ? '' : text).replace(/\u0131/g, 'i').replace(/\u0130/g, 'i')
+    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
 function qhPersonName(n) {
   if (typeof n !== 'string') return n;
   const s = n.trim();
@@ -2455,7 +2463,7 @@ function qhWsKeepLive(prev, next, activeId) {
   return (out.length === live.length && out.every((t, i) => t === live[i])) ? live : out;
 }
 
-Object.assign(window, { qhHistoryRunTab, qhPollDelay, QH_POLL_FAST_MS, QH_POLL_SLOW_MS, QH_POLL_MAX_BACKOFF_MS, qhTreeObject,
+Object.assign(window, { qhFoldText, qhHistoryRunTab, qhPollDelay, QH_POLL_FAST_MS, QH_POLL_SLOW_MS, QH_POLL_MAX_BACKOFF_MS, qhTreeObject,
   qhFleetGlob, qhFleetPairs, qhFleetFilter, qhFleetTierRank, qhFleetCovers, qhFleetDefaultOnFailure,
   QH_FLEET_STATES, QH_FLEET_STATE_INFO, qhFleetStateOf, qhFleetStateInfo, qhFleetSummary, qhBundleTitle,
   qhWorkspaceSlim, qhParseWorkspace, qhWsTabRow, qhWsHydrate, qhMergeWorkspace, QH_WS_COPY_SUFFIX,

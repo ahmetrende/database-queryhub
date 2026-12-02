@@ -399,12 +399,8 @@ function PersonPick({ people, value, onChange, resolve, search, autoFocus }) {
   );
 }
 
-// Lower case with no accents, for the picker filters (2026-11-13). The dotless
-// and the dotted capital i fold to a plain i first, as the server's _fold does.
-function qhFoldText(text) {
-  return String(text == null ? '' : text).replace(/\u0131/g, 'i').replace(/\u0130/g, 'i')
-    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-}
+// `qhFoldText` (lower case, no accents) moved to qh-data.jsx on 2026-12-02: the
+// standard table (qh-table.jsx) filters with it too.
 
 // The domain of an email address, for "Outside <domain>".
 function qhMailDomain(email) {
@@ -1346,6 +1342,83 @@ function GraDetail({ st, actor, s, sum, showExpired, canWrite, onEdit, onPage })
   );
 }
 
+// ---------- The columns of the five lists (the standard table, 2026-12-02) ----------
+// One builder per list. A cell that shows a name and a handle filters on both.
+// An end sorts as a date: an end that never comes is empty and sorts last.
+const qhAccTiersSay = (tiers) => ['RO', 'RW', 'DDL'].filter(x => tiers[x]).map(x => x + ' ' + tiers[x]).join(' · ');
+
+// Overview list (grid). A row is { s, sum }.
+function qhAccListCols(tab) {
+  return [
+    { key: 'who', label: tab === 'teams' ? 'Team' : 'Person', filter: 'text', sort: 'text',
+      value: r => r.s.name, text: r => [r.s.name, r.s.handle] },
+    { key: 'reach', label: 'Reach', filter: 'text', sort: 'number',
+      value: r => r.sum.eff.size, text: r => [qhAccTiersSay(r.sum.tiers), r.sum.from] },
+    { key: 'flags', label: 'Flags', filter: 'values', sort: 'number',
+      value: r => r.sum.flags.length || null, text: r => r.sum.flags.map(f => f.text) },
+    { key: 'ends', label: 'Ends', sort: 'date',
+      value: r => (r.sum.nearest !== null ? new Date(r.sum.nearest) : null) },
+  ];
+}
+
+// Grants, By grant table.
+function qhAccGrantCols(people) {
+  const by = (g) => qhPersonName(g.grantedByName || g.grantedBy) || null;
+  return [
+    { key: 'subject', label: 'Subject', filter: 'text', sort: 'text',
+      value: g => grantName(g, people), text: g => [grantName(g, people), g.subject] },
+    { key: 'target', label: 'Target', filter: 'text', sort: 'text', value: g => qhGrantTarget(g) },
+    { key: 'tier', label: 'Tier', filter: 'values', sort: 'text', value: g => g.tier },
+    { key: 'ends', label: 'Ends', sort: 'date', value: g => g.expiresAt || null },
+    { key: 'by', label: 'Granted by', filter: 'text', sort: 'text', value: by, text: g => [by(g), g.grantedBy] },
+    { key: 'actions', label: '' },
+  ];
+}
+
+// Auto-approve, All rows table.
+function qhAccAutoCols() {
+  const scope = (a) => (!a.connectionId ? AUTO_EVERYWHERE : a.connectionId + ' / ' + (autoAllDbs(a.databaseId) ? 'all databases' : a.databaseId));
+  const by = (a) => qhPersonName(a.createdByName || a.createdBy) || null;
+  return [
+    { key: 'subject', label: 'Person or team', filter: 'text', sort: 'text',
+      value: a => qhPersonName(a.userName || a.user), text: a => [qhPersonName(a.userName || a.user), a.user] },
+    { key: 'scope', label: 'Scope', filter: 'text', sort: 'text', value: scope },
+    { key: 'tier', label: 'Tier', filter: 'values', sort: 'text', value: a => a.tier },
+    { key: 'ends', label: 'Ends', sort: 'date', value: a => a.expiresAt || null },
+    { key: 'runs', label: 'Runs', sort: 'number', value: a => (typeof a.runCount === 'number' ? a.runCount : null), text: a => autoRunsSay(a) },
+    { key: 'by', label: 'Granted by', filter: 'text', sort: 'text', value: by, text: a => [by(a), a.createdBy] },
+    { key: 'actions', label: '' },
+  ];
+}
+
+// Admin scopes table.
+function qhAccScopeCols() {
+  const roleSay = (s) => (s.role === 'super' ? 'super-admin' : 'DBA');
+  return [
+    { key: 'admin', label: 'Admin', filter: 'text', sort: 'text', value: s => s.admin },
+    { key: 'role', label: 'Role', filter: 'values', sort: 'text', value: roleSay },
+    { key: 'approve', label: 'Can approve', filter: 'values', sort: 'text',
+      value: s => (s.canApprove || []).join(', '), text: s => s.canApprove || [] },
+    { key: 'conns', label: 'Connections', filter: 'text', sort: 'text',
+      value: s => (s.connections || []).join(', '), text: s => s.connections || [] },
+    { key: 'ends', label: 'Ends', sort: 'date', value: s => s.expiresAt || null },
+    { key: 'actions', label: '' },
+  ];
+}
+
+// People table. `teamsOf(handle)` gives the teams of one person.
+function qhAccPeopleCols(teamsOf, roles, rolesState) {
+  return [
+    { key: 'person', label: 'Person', filter: 'text', sort: 'text', value: p => qhPersonName(p.name) },
+    { key: 'handle', label: 'Handle', filter: 'text', sort: 'text', value: p => p.handle },
+    { key: 'role', label: 'Role', filter: 'values', sort: 'text', value: p => (rolesState === 'ok' ? qhPersonRoleCell(p, roles, rolesState) : null) },
+    { key: 'status', label: 'Status', filter: 'values', sort: 'text', value: p => qhPersonStatus(p) },
+    { key: 'teams', label: 'Teams', filter: 'values', sort: 'text',
+      value: p => teamsOf(p.handle).map(t => t.name).join(', '), text: p => teamsOf(p.handle).map(t => t.name) },
+    { key: 'actions', label: '' },
+  ];
+}
+
 // The list itself: chips, search, People or Teams, one row per subject.
 function GraList({ st, actor, canWrite, fleet, fleetErr, onFleetRetry, onFleetRows, onPage }) {
   const [tab, setTab] = useAcc('people');
@@ -1355,6 +1428,7 @@ function GraList({ st, actor, canWrite, fleet, fleetErr, onFleetRetry, onFleetRo
   const [open, setOpen] = useAcc(null);
   const [editing, setEditing] = useAcc(null);
   const [manage, setManage] = useAcc(false);
+  const listT = useQhTable(qhAccListCols(tab));
   const now = Date.now();
   const rows = graSubjects(st, fleet, tab).map(s => ({ s, sum: graSummary(st, fleet, s, now) }))
     .filter(r => r.sum.lines.length > 0);
@@ -1374,7 +1448,8 @@ function GraList({ st, actor, canWrite, fleet, fleetErr, onFleetRetry, onFleetRo
   const hidden = new Set();
   rows.forEach(r => r.sum.expiredIds.forEach(id => hidden.add(id)));
   const clear = () => { setOn({ active: false, soon: false, write: false, prod: false, auto: false }); setQ(''); };
-  const tiersSay = (tiers) => ['RO', 'RW', 'DDL'].filter(x => tiers[x]).map(x => x + ' ' + tiers[x]).join(' · ');
+  const tiersSay = qhAccTiersSay;
+  const view = listT.apply(shown);
   const loading = st.grantsState === 'loading';
   return (
     <div className="qh-gra">
@@ -1391,16 +1466,15 @@ function GraList({ st, actor, canWrite, fleet, fleetErr, onFleetRetry, onFleetRo
         <div className="qh-seg qh-seg-sm" role="group" aria-label="Show">
           {[['people', 'People'], ['teams', 'Teams']].map(([v, l]) => (
             <button key={v} type="button" aria-pressed={tab === v} className={'qh-seg-opt' + (tab === v ? ' is-active' : '')}
-              onClick={() => { setTab(v); setOpen(null); setEditing(null); }}>{l}</button>
+              onClick={() => { setTab(v); setOpen(null); setEditing(null); listT.clear(); }}>{l}</button>
           ))}
         </div>
         <span className="qh-gra-shown">{graPlural(shown.length, tab === 'teams' ? 'team' : 'person', tab === 'teams' ? 'teams' : 'people')}</span>
       </div>
 
+      <QhTableNote t={listT} shown={view.length} total={shown.length} noun={tab === 'teams' ? 'teams' : 'people'} />
       <div className="qh-gra-table">
-        <div className="qh-gra-head" aria-hidden="true">
-          <span>{tab === 'teams' ? 'Team' : 'Person'}</span><span>Reach</span><span>Flags</span><span>Ends</span>
-        </div>
+        <QhTableHead t={listT} rows={shown} grid headClass="qh-gra-head" filterClass="qh-gra-colfilter" />
         {loading && (
           <div className="qh-gra-skel" role="status">
             <span className="qh-skel-sr">Loading grants</span>
@@ -1410,7 +1484,7 @@ function GraList({ st, actor, canWrite, fleet, fleetErr, onFleetRetry, onFleetRo
         {!loading && st.grantsState === 'error' && (
           <div className="qh-gra-empty">QueryHub could not read the grants. {st.reloadGrants && <button type="button" className="qh-linkbtn" onClick={() => st.reloadGrants()}>Try again</button>}</div>
         )}
-        {!loading && st.grantsState !== 'error' && shown.map(({ s, sum }) => {
+        {!loading && st.grantsState !== 'error' && view.map(({ s, sum }) => {
           const key = s.kind + ':' + s.id;
           const isOpen = open === key;
           return (
@@ -1445,6 +1519,7 @@ function GraList({ st, actor, canWrite, fleet, fleetErr, onFleetRetry, onFleetRo
             </div>
           );
         })}
+        {!loading && st.grantsState !== 'error' && shown.length > 0 && view.length === 0 && <QhTableNoMatch t={listT} grid />}
         {!loading && st.grantsState !== 'error' && shown.length === 0 && (
           <div className="qh-gra-empty">
             {rows.length ? <>No one matches these filters. <button type="button" className="qh-linkbtn" onClick={clear}>Clear filters</button></> : 'No one has access yet.'}
@@ -1486,6 +1561,7 @@ function GrantsView({ st, user }) {
   const [extendId, setExtendId] = useAcc(null);
   const [revokeId, setRevokeId] = useAcc(null);   // the grant whose inline confirm is open
   const [revokeWhy, setRevokeWhy] = useAcc('');     // the optional reason typed in that row
+  const grantT = useQhTable(qhAccGrantCols(st.people));   // the standard table (2026-12-02)
   const c0 = (st.connections || [])[0] || { id: '' };
   const blank = { subjectType: 'user', subject: '', connectionId: c0.id, databases: ['*'], tier: 'RO' };
 
@@ -1572,7 +1648,9 @@ function GrantsView({ st, user }) {
         <>
           {adding && <GrantForm init={blank} actor={actor} st={st} people={st.people} teams={st.teams} onDone={() => setAdding(false)} />}
           {(() => {
-            const rows = st.grants.filter(g => { const t = q.trim().toLowerCase(); if (!t) return true; return (grantName(g, st.people) + ' ' + g.subject + ' ' + g.connectionId + ' ' + qhGrantDbNames(g) + ' ' + g.tier + ' ' + (g.grantedBy || '')).toLowerCase().includes(t); });
+            const base = st.grants.filter(g => { const t = q.trim().toLowerCase(); if (!t) return true; return (grantName(g, st.people) + ' ' + g.subject + ' ' + g.connectionId + ' ' + qhGrantDbNames(g) + ' ' + g.tier + ' ' + (g.grantedBy || '')).toLowerCase().includes(t); });
+            // Column filters and sort run on the flat list. Then the groups form.
+            const rows = grantT.apply(base);
             const keyFn = group === 'subject' ? (g => g.subjectType + ' · ' + g.subject) : group === 'server' ? (g => g.connectionId) : group === 'database' ? (g => qhGrantTarget(g)) : null;
             const grouped = keyFn ? accGroup(rows, keyFn) : [['', rows]];
             function renderRow(g) {
@@ -1607,15 +1685,19 @@ function GrantsView({ st, user }) {
               );
             }
             return (
+              <>
+              <QhTableNote t={grantT} shown={rows.length} total={base.length} noun="grants" />
               <div className="qh-tablewrap">
               <table className="qh-atable qh-acttable">
-                <thead><tr><th>Subject</th><th>Target</th><th>Tier</th><th>Ends</th><th>Granted by</th><th></th></tr></thead>
+                <QhTableHead t={grantT} rows={base} />
                 <tbody>
                   {grouped.map(([k, list]) => <React.Fragment key={k || 'all'}>{k && <tr className="qh-grouphead"><td colSpan={6}>{k}<span className="qh-grouphead-n">{list.length}</span></td></tr>}{list.map(renderRow)}</React.Fragment>)}
-                  {rows.length === 0 && <tr><td colSpan={6} className="qh-conn-empty">No grants match your filter.</td></tr>}
+                  {base.length === 0 && <tr><td colSpan={6} className="qh-conn-empty">No grants match your filter.</td></tr>}
+                  {base.length > 0 && rows.length === 0 && <QhTableNoMatch t={grantT} colSpan={6} />}
                 </tbody>
               </table>
               </div>
+              </>
             );
           })()}
         </>
@@ -1741,6 +1823,8 @@ function AutoView({ st, user }) {
     return (a.user + ' ' + (a.userName || '') + ' ' + a.connectionId + ' ' + (a.databaseId || '') + ' ' + a.tier).toLowerCase().includes(t);
   });
   const subjects = autoSubjects(rows, st.people);
+  const autoT = useQhTable(qhAccAutoCols());   // the standard table (2026-12-02)
+  const flatRows = autoT.apply(rows);
   const [busyId, setBusyId] = useAcc(null);
   const [rowErr, setRowErr] = useAcc(null);
   const [askId, setAskId] = useAcc(null);   // the rule whose pause/resume confirm is open
@@ -1858,11 +1942,13 @@ function AutoView({ st, user }) {
           {subjects.length === 0 && <div className="qh-conn-empty">{q.trim() ? 'No exemption matches your filter.' : 'Nobody is auto-approved. A DBA reviews every query.'}</div>}
         </div>
       ) : (
+      <>
+      <QhTableNote t={autoT} shown={flatRows.length} total={rows.length} noun="exemptions" />
       <div className="qh-tablewrap">
       <table className="qh-atable qh-acttable">
-        <thead><tr><th>Person or team</th><th>Scope</th><th>Tier</th><th>Ends</th><th>Runs</th><th>Granted by</th><th></th></tr></thead>
+        <QhTableHead t={autoT} rows={rows} />
         <tbody>
-          {rows.map(a => {
+          {flatRows.map(a => {
             if (editId === a.id) return <tr key={a.id} className="qh-editrow"><td colSpan={7}><AutoForm init={{ ...a, ttl: 'keep' }} actor={actor} st={st} onDone={() => setEditId(null)} /></td></tr>;
             const rs = autoRuleState(a);
             return (
@@ -1879,9 +1965,11 @@ function AutoView({ st, user }) {
             );
           })}
           {rows.length === 0 && <tr><td colSpan={7} className="qh-conn-empty">No auto-approve grants match your filter.</td></tr>}
+          {rows.length > 0 && flatRows.length === 0 && <QhTableNoMatch t={autoT} colSpan={7} />}
         </tbody>
       </table>
       </div>
+      </>
       )}
     </div>
   );
@@ -2188,7 +2276,10 @@ function ScopesView({ st, user }) {
   });
   const keyFn = group === 'role' ? (s => s.role === 'super' ? 'super-admin' : 'DBA')
     : group === 'connection' ? (s => s.connections.join(', ')) : null;
-  const grouped = keyFn ? accGroup(rows, keyFn) : [['', rows]];
+  // The standard table (2026-12-02): filter and sort the flat list, then group it.
+  const scopeT = useQhTable(qhAccScopeCols());
+  const shownRows = scopeT.apply(rows);
+  const grouped = keyFn ? accGroup(shownRows, keyFn) : [['', shownRows]];
 
   const renderRow = (s) => {
     if (editId === s.id) return (
@@ -2224,9 +2315,10 @@ function ScopesView({ st, user }) {
         <AccSearch q={q} setQ={setQ} placeholder="Filter by admin, role, connection…" />
         <AccGroupBy group={group} setGroup={setGroup} options={[['none', 'None'], ['role', 'Role'], ['connection', 'Connection']]} />
       </div>
+      <QhTableNote t={scopeT} shown={shownRows.length} total={rows.length} noun="admins" />
       <div className="qh-tablewrap">
       <table className="qh-atable qh-acttable">
-        <thead><tr><th>Admin</th><th>Role</th><th>Can approve</th><th>Connections</th><th>Ends</th><th></th></tr></thead>
+        <QhTableHead t={scopeT} rows={rows} />
         <tbody>
           {grouped.map(([k, list]) => (
             <React.Fragment key={k || 'all'}>
@@ -2235,6 +2327,7 @@ function ScopesView({ st, user }) {
             </React.Fragment>
           ))}
           {rows.length === 0 && <tr><td colSpan={6} className="qh-conn-empty">No admins match your filter.</td></tr>}
+          {rows.length > 0 && shownRows.length === 0 && <QhTableNoMatch t={scopeT} colSpan={6} />}
         </tbody>
       </table>
       </div>
@@ -2569,7 +2662,10 @@ function TeamsView({ st, user }) {
   const tRows = teams.filter(t => { const s = q.trim().toLowerCase(); if (!s) return true; return (t.name + ' ' + (t.desc || '') + ' ' + t.members.join(' ')).toLowerCase().includes(s); });
   // The toggle filters only while somebody has no team. Without that, a pressed
   // chip that has gone away could hide every row.
-  const pRows = qhPeopleRows(people, teams, q, noTeam && unassigned.length > 0);
+  const pRowsBase = qhPeopleRows(people, teams, q, noTeam && unassigned.length > 0);
+  // The standard table (2026-12-02). Teams are many values in one cell.
+  const peopleT = useQhTable(qhAccPeopleCols(teamsOf, st.roles, st.rolesState));
+  const pRows = peopleT.apply(pRowsBase);
 
   const startEditPerson = (p) => { setEditPerson(p.handle); setPdraft(teamsOf(p.handle).map(t => t.id)); };
   const togglePdraft = (id) => setPdraft(d => d.includes(id) ? d.filter(x => x !== id) : [...d, id]);
@@ -2648,11 +2744,13 @@ function TeamsView({ st, user }) {
       ) : (
         <>
         <DupAddressPanel />
+        <QhTableNote t={peopleT} shown={pRows.length} total={pRowsBase.length} noun="people" />
         <div className="qh-tablewrap">
         <table className="qh-atable qh-acttable qh-ppltable">
-          <thead><tr><th>Person</th><th>Handle</th><th>Role</th><th>Status</th><th>Teams</th><th></th></tr></thead>
+          <QhTableHead t={peopleT} rows={pRowsBase} />
           <tbody>
-            {pRows.length === 0 && <tr><td colSpan={6} className="qh-team-none">No people match your filter.</td></tr>}
+            {pRowsBase.length === 0 && <tr><td colSpan={6} className="qh-team-none">No people match your filter.</td></tr>}
+            {pRowsBase.length > 0 && pRows.length === 0 && <QhTableNoMatch t={peopleT} colSpan={6} />}
             {pRows.map(p => editPerson === p.handle ? (
               <tr key={p.handle} className="qh-editrow"><td colSpan={6}>
                 <div className="qh-personedit">
@@ -3268,19 +3366,25 @@ function ConnDbCell({ c, open, onToggle }) {
     </div>
   );
 }
-const CONN_DB_COLS = [['name', 'Database'], ['tables', 'Tables'], ['rows', 'Rows (est.)'], ['bytes', 'Size (est.)'], ['syncedAt', 'Catalog synced']];
+// The database grid of one connection (the standard table, 2026-12-02). It
+// opens sorted by name, so a header click on Database only turns the order.
+const CONN_DB_COLS = [
+  { key: 'name', label: 'Database', filter: 'text', sort: 'text', value: d => d.name },
+  { key: 'tables', label: 'Tables', sort: 'number', value: d => d.tables, thClass: 'qh-tright' },
+  { key: 'rows', label: 'Rows (est.)', sort: 'number', value: d => d.rows, thClass: 'qh-tright' },
+  { key: 'bytes', label: 'Size (est.)', sort: 'number', value: d => d.bytes, thClass: 'qh-tright' },
+  { key: 'syncedAt', label: 'Catalog synced', sort: 'date', value: d => d.syncedAt },
+];
 function ConnDbGrid({ c }) {
-  const [sort, setSort] = React.useState({ key: 'name', dir: 'asc' });
-  const dbs = (c.databases || []).slice().sort((a, b) => {
-    const av = a[sort.key], bv = b[sort.key];
-    const r = av == null ? 1 : bv == null ? -1 : (typeof av === 'number' ? av - bv : String(av).localeCompare(String(bv)));
-    return sort.dir === 'asc' ? r : -r;
-  });
-  const by = k => setSort(s => ({ key: k, dir: s.key === k && s.dir === 'asc' ? 'desc' : 'asc' }));
+  const dbT = useQhTable(CONN_DB_COLS, { defaultSort: { key: 'name', dir: 'asc' } });
+  const all = c.databases || [];
+  const dbs = dbT.apply(all);
   return (
     <div className="qh-conn-dbgridwrap"><table className="qh-conn-dbgrid">
-      <thead><tr>{CONN_DB_COLS.map(([k, l]) => <th key={k} className={k === 'name' || k === 'syncedAt' ? '' : 'qh-tright'} aria-sort={sort.key === k ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined} onClick={() => by(k)}>{l}{sort.key === k ? (sort.dir === 'asc' ? ' ↑' : ' ↓') : ''}</th>)}</tr></thead>
-      <tbody>{dbs.map(d => (
+      <QhTableHead t={dbT} rows={all} />
+      <tbody>
+        {dbs.length === 0 && <QhTableNoMatch t={dbT} colSpan={CONN_DB_COLS.length} />}
+        {dbs.map(d => (
         <tr key={d.id}>
           <td className="qh-mono">{d.name}{d.tier && <TierBadge tier={d.tier} sm />}</td>
           <td className="qh-tright">{d.tables == null ? '—' : d.tables}</td>
@@ -3316,6 +3420,31 @@ function connRotation(c) {
 
 // `readOnly` (2026-10-23): the DBA level reads this list but changes nothing.
 // It hides every write control. Test stays: the DBA level may run it.
+// The columns of the connection list (the standard table, 2026-12-02). Each
+// one reads what its cell shows. Status says "in rotation" or "out of
+// rotation" for a replica. The select-all box is the head of the first column.
+function qhAccConnStatus(c) {
+  const rot = connRotation(c);
+  return rot ? (rot.on ? 'in rotation' : 'out of rotation') : (c.enabled ? 'enabled' : 'disabled');
+}
+function qhAccConnCols(readOnly) {
+  const owners = (c) => (c.replicaOf ? [] : (c.owners || []).map(o => o.displayName).filter(Boolean));
+  const cols = [
+    { key: 'name', label: 'Connection', filter: 'text', sort: 'text', thClass: 'qh-cw-name',
+      value: c => c.name, text: c => [c.name, c.host, c.env].filter(Boolean) },
+    { key: 'owner', label: 'Owner', filter: 'values', sort: 'text', thClass: 'qh-cw-owner',
+      value: c => owners(c)[0] || null, text: owners },
+    { key: 'engine', label: 'Engine', filter: 'values', sort: 'text', thClass: 'qh-cw-engine', value: c => c.engine },
+    { key: 'hosting', label: 'Provider', filter: 'values', sort: 'text', thClass: 'qh-cw-prov',
+      value: c => (qhProvider(c) ? qhHosting(c) : 'untagged') },
+    { key: 'enabled', label: 'Status', filter: 'values', sort: 'text', thClass: 'qh-cw-status', value: qhAccConnStatus },
+    { key: 'dbs', label: 'Databases', filter: 'text', sort: 'number', thClass: 'qh-cw-dbs',
+      value: c => (c.databases || []).length || null, text: c => (c.databases || []).map(d => d.name) },
+    { key: 'actions', label: 'Actions', thClass: 'qh-tright' },
+  ];
+  return readOnly ? cols : [{ key: 'sel', label: '', thClass: 'qh-conn-selcol' }].concat(cols);
+}
+
 function ConnectionsView({ st, user, readOnly }) {
   const act = 'dba.' + ((user && user.name) || '').split(' ')[0].toLowerCase();
   const pending = st.endpointReqs.filter(e => e.status === 'submitted');
@@ -3339,8 +3468,10 @@ function ConnectionsView({ st, user, readOnly }) {
   // No default client sort. The server orders by `enabled DESC, alias`, so
   // disabled targets arrive LAST and an alphabetical re-sort here would
   // silently undo that (CODE brief 2026-08-20 §5). A clicked header still
-  // sorts — that is the admin asking, not the client second-guessing.
-  const [sort, setSort] = React.useState({ key: null, dir: 'asc' });
+  // sorts — that is the admin asking, not the client second-guessing. The
+  // standard table (2026-12-02) keeps this: it has no default sort, and the
+  // third click returns to the order of the server.
+  const connT = useQhTable(qhAccConnCols(readOnly));
   const [form, setForm] = React.useState(null);     // {mode, conn} while a modal is open
   const [testing, setTesting] = React.useState(null);
   const [tested, setTested] = React.useState({});   // alias -> last probe result
@@ -3384,7 +3515,6 @@ function ConnectionsView({ st, user, readOnly }) {
     if (!b || !b.username.trim() || !b.password) return;
     runBulk({ ...(b.enable ? { enabled: true } : {}), credentials: { [b.tier]: { username: b.username.trim(), password: b.password } } });
   };
-  const toggleSort = (key) => setSort(s => (s.key === key ? { key, dir: s.dir === 'asc' ? 'desc' : 'asc' } : { key, dir: 'asc' }));
   const refreshSchema = (c) => {
     if (refreshing) return;
     setRefreshing(c.id);
@@ -3493,21 +3623,14 @@ function ConnectionsView({ st, user, readOnly }) {
         </div>
       </div>
       {(() => {
-        const dir = sort.dir === 'asc' ? 1 : -1;
-        const rows0 = allConns
+        const rowsBar = allConns
           .filter(c => envF === 'all' || c.env === envF)
           .filter(c => provF === 'all' || (provF === 'none' ? !qhProvider(c) : qhTags(c).provider === provF))
           .filter(c => healthF === 'all' || connFailing(c))
           .filter(c => { const t = q.trim().toLowerCase(); if (!t) return true; return (c.name + ' ' + c.engine + ' ' + (c.host || '') + ' ' + qhHostingFull(c) + ' ' + (c.databases || []).map(d => d.name).join(' ') + ' ' + (c.owners || []).map(o => o.displayName + ' ' + o.name).join(' ')).toLowerCase().includes(t); })
-          .slice();
-        if (sort.key) rows0.sort((a, b) => {
-          let av, bv;
-          if (sort.key === 'dbs') { av = (a.databases || []).length; bv = (b.databases || []).length; }
-          else if (sort.key === 'owner') { const ow = x => (((x.owners || [])[0] || {}).displayName || 'zzz').toLowerCase(); av = ow(a); bv = ow(b); }
-          else if (sort.key === 'hosting') { av = (qhHosting(a) || 'zzz').toLowerCase(); bv = (qhHosting(b) || 'zzz').toLowerCase(); }
-          else { av = String(a[sort.key]).toLowerCase(); bv = String(b[sort.key]).toLowerCase(); }
-          return av < bv ? -dir : av > bv ? dir : 0;
-        });
+          ;
+        // The column filters and the sort, on the list the bar above keeps.
+        const rows0 = connT.apply(rowsBar);
         // A deleted connection (its instance no longer exists, migration 139)
         // is listed LAST, under its own heading, whatever the sort: it is kept
         // for the record, cannot be enabled, and is never selectable.
@@ -3523,8 +3646,6 @@ function ConnectionsView({ st, user, readOnly }) {
           rows.push(c);
           live.filter(r => r.replicaOf === c.name).forEach(r => rows.push(r));
         });
-        const arrow = (k) => (sort.key === k ? (sort.dir === 'asc' ? ' ↑' : ' ↓') : '');
-        const th = (k, label, cls) => <th className={'qh-sort-th' + (sort.key === k ? ' is-sorted' : '') + (cls || '')} onClick={() => toggleSort(k)}>{label}<span className="qh-sort-arw">{arrow(k)}</span></th>;
         const vis = rows.map(c => c.id);
         const allOn = vis.length > 0 && vis.every(id => sel.indexOf(id) >= 0);
         const someOn = !allOn && vis.some(id => sel.indexOf(id) >= 0);
@@ -3580,9 +3701,11 @@ function ConnectionsView({ st, user, readOnly }) {
               )}
             </div>
           )}
+          <QhTableNote t={connT} shown={rows0.length} total={rowsBar.length} noun="connections" />
           <div className="qh-tablewrap">
           <table className="qh-atable qh-conntable qh-acttable">
-            <thead><tr>{!readOnly && <th className="qh-conn-selcol"><ConnCheck on={allOn} some={someOn} label={allOn ? 'Deselect every connection shown' : 'Select all ' + vis.length + ' connections shown'} onChange={() => { setRefused(null); setSel(xs => allOn ? xs.filter(id => vis.indexOf(id) < 0) : [...new Set(xs.concat(vis))]); }} /></th>}{th('name', 'Connection', ' qh-cw-name')}{th('owner', 'Owner', ' qh-cw-owner')}{th('engine', 'Engine', ' qh-cw-engine')}{th('hosting', 'Provider', ' qh-cw-prov')}{th('enabled', 'Status', ' qh-cw-status')}{th('dbs', 'Databases', ' qh-cw-dbs')}<th className="qh-tright">Actions</th></tr></thead>
+            <QhTableHead t={readOnly ? connT : { ...connT, cols: connT.cols.map(col => (col.key !== 'sel' ? col : { ...col, head:
+              <ConnCheck on={allOn} some={someOn} label={allOn ? 'Deselect every connection shown' : 'Select all ' + vis.length + ' connections shown'} onChange={() => { setRefused(null); setSel(xs => allOn ? xs.filter(id => vis.indexOf(id) < 0) : [...new Set(xs.concat(vis))]); }} /> })) }} rows={rowsBar} />
             <tbody>
               {rows.map(c => {
                 const probe = tested[c.id];
@@ -3676,7 +3799,8 @@ function ConnectionsView({ st, user, readOnly }) {
                   <td className="qh-tright" />
                 </tr>
               ))}
-              {rows.length === 0 && gone.length === 0 && <tr><td colSpan={nCols} className="qh-conn-empty">No connections match your filter.</td></tr>}
+              {rowsBar.length === 0 && <tr><td colSpan={nCols} className="qh-conn-empty">No connections match your filter.</td></tr>}
+              {rowsBar.length > 0 && rows.length === 0 && gone.length === 0 && <QhTableNoMatch t={connT} colSpan={nCols} />}
             </tbody>
           </table>
           </div>
@@ -4059,7 +4183,7 @@ function AddPersonDialog({ st, onClose, onAdded }) {
 // segmented control would be a second grouping idiom on one page.
 // `QH_TIER_WORD` / `qhTierWord` too (2026-10-21): the Roles screen and the
 // access editor say Read, Write and Schema from one table.
-Object.assign(window, { InlineConfirm, qhRoleOfRow, qhRoleOf, qhRoleLabel, qhPersonRoleCell, qhPersonStatus, qhHasNoTeam, qhPeopleRows, qhDupAddrList, DupAddressPanel, QH_PEOPLE_ROLE_RANK, AddPersonDialog, TeamMultiPick, AddpSeg, AddpDbPick, GrantsView, AutoView, ScopesView, TeamsView, ConnectionsView, FleetGrantsBlock, connHealthState, connBannerSay, scopeConnList, ScopeForm, SubjectAccessEditor, subjLabel, grantName, PersonPick, ExpiryPick, ExpiryNote, EndChip, EndPick, expIso, expBad, expForm, DbMultiPick, TierSelect, connLabel, AccGroupBy, qhAutoReach, QH_TIER_WORD, qhTierWord,
+Object.assign(window, { InlineConfirm, qhAccConnCols, qhAccConnStatus, qhAccListCols, qhAccGrantCols, qhAccAutoCols, qhAccScopeCols, qhAccPeopleCols, qhAccTiersSay, qhRoleOfRow, qhRoleOf, qhRoleLabel, qhPersonRoleCell, qhPersonStatus, qhHasNoTeam, qhPeopleRows, qhDupAddrList, DupAddressPanel, QH_PEOPLE_ROLE_RANK, AddPersonDialog, TeamMultiPick, AddpSeg, AddpDbPick, GrantsView, AutoView, ScopesView, TeamsView, ConnectionsView, FleetGrantsBlock, connHealthState, connBannerSay, scopeConnList, ScopeForm, SubjectAccessEditor, subjLabel, grantName, PersonPick, ExpiryPick, ExpiryNote, EndChip, EndPick, expIso, expBad, expForm, DbMultiPick, TierSelect, connLabel, AccGroupBy, qhAutoReach, QH_TIER_WORD, qhTierWord,
   // The end of an auto-approve rule (2026-10-24).
   AUTO_TIER_SAY, autoMaxOf, endPicks, endDefault, endKeepable, expMaxDay, autoEndWhy, autoEndInit,
   // Team <-> company-SSO groups (2026-11-20).

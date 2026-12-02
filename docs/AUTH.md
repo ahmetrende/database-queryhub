@@ -414,13 +414,23 @@ the token window, even if nothing else fires.
 ### 3.1 Admin levels
 
 Every `/api/admin/*` route calls `require_admin(claims, level)` before it
-does anything else. There are three levels:
+does anything else. There are four levels (`LEVELS` in `web/admin.py`). An
+unknown level raises `ValueError`, so a typo fails closed:
 
 | Level | Who passes |
 |---|---|
 | `review` | Any admin: a live `admin` role row. A temporary row and a row with a tier ceiling also pass. |
+| `approve` | Any admin, and also an approver such as a pod lead (`admins.holds_approval_role`). With `access_model_v2` off, there is no approver role, so only an admin passes. |
 | `dba` | A PERMANENT (no end date) and UNSCOPED (all teams, all targets) `admin` role row. A tier ceiling is allowed. A super-admin passes too. A temporary admin and a scoped admin do not pass. An approver-only role does not pass. |
 | `access` | A super-admin only: a permanent and unscoped `admin` role row with no tier ceiling. |
+
+Four routes take the `approve` level: the approval queue
+(`GET /api/admin/queue`) and the three decisions on it
+(`POST /api/admin/queue/{request_id}/decision`,
+`POST /api/admin/queue/batch-approve` and
+`POST /api/admin/queue/bundles/{bundle_id}/decision`). Whoever can approve
+in Slack can approve here. On a decision, `can_approve` still checks the
+tier and the connection of each request.
 
 With `access_model_v2` off, the `dba` rule reads the `admins` table: an
 enabled row with `scope_team_ids` and `scope_target_ids` both NULL. A
@@ -451,8 +461,11 @@ takes the `dba` level, and when one door of the kill switch changes its
 level and the other does not.
 
 A refused caller gets 403 with the code `forbidden`. A caller who is not an
-admin reads "Refused: you need admin access." An admin who is not a DBA
-reads "Refused: you need DBA access."
+admin reads "Refused: you need admin access." On an `approve` route, a
+caller who is not an admin and not an approver reads "Refused: you need
+admin or approver access." An admin who is not a DBA reads "Refused: you
+need DBA access." An admin who is not a super-admin reads "Refused: you
+need super-admin access."
 
 In `GET /api/me`, `admin.role` is `dba` for every admin who is not a
 super-admin, a temporary admin too. That value does not tell if the caller

@@ -87,6 +87,34 @@ function QhSessQuery({ s, notes, open, onToggle }) {
   );
 }
 
+// The columns of the two lists (the standard table, 2026-12-02). Running for
+// sorts by its length, Blocked by by how many sessions block the row. Query
+// filters but does not sort: it is a long text.
+function qhSessCols(at, isPg) {
+  const ms = (s) => { const f = Date.parse(s.queryStarted || ''); return isFinite(f) ? Math.max(0, at - f) : null; };
+  const cols = [
+    { key: 'id', label: 'ID', filter: 'text', sort: 'number', value: s => s.id },
+    { key: 'user', label: 'User', filter: 'values', sort: 'text', value: s => s.user },
+    { key: 'app', label: 'App', filter: 'values', sort: 'text', value: s => s.app },
+    { key: 'state', label: 'State', filter: 'values', sort: 'text', value: s => s.state },
+    { key: 'wait', label: 'Wait', filter: 'values', sort: 'text', value: s => s.wait },
+    { key: 'running', label: 'Running for', sort: 'number', value: ms },
+    { key: 'blockedBy', label: 'Blocked by', filter: 'text', sort: 'number',
+      value: s => (s.blockedBy || []).length || null, text: s => (s.blockedBy || []).map(String) },
+    { key: 'query', label: 'Query', filter: 'text', text: s => (s.queryHidden ? '' : s.query) },
+  ];
+  if (isPg) cols.push({ key: 'actions', label: '' });
+  return cols;
+}
+
+const QH_SESS_LOCK_COLS = [
+  { key: 'id', label: 'Session', filter: 'text', sort: 'number', value: l => l.id },
+  { key: 'type', label: 'Type', filter: 'values', sort: 'text', value: l => l.type },
+  { key: 'mode', label: 'Mode', filter: 'values', sort: 'text', value: l => l.mode },
+  { key: 'granted', label: 'Granted', filter: 'values', sort: 'text', value: l => (l.granted ? 'Yes' : 'No') },
+  { key: 'relation', label: 'Relation', filter: 'text', sort: 'text', value: l => l.relation },
+];
+
 // `onOpenSql({ conn, db, sql })` opens a new editor tab. Without it the button
 // copies the statement instead.
 function AdminSessions({ st, onOpenSql, onToast }) {
@@ -126,6 +154,12 @@ function AdminSessions({ st, onOpenSql, onToast }) {
   const at = data ? (Date.parse(data.fetchedAt || '') || Date.now()) : Date.now();
   const blocked = sessions.filter(s => (s.blockedBy || []).length).length;
   const waiting = locks.filter(l => !l.granted).length;
+  // The standard table (2026-12-02): column filters and sort on both lists.
+  // The search box above stays. The column filters narrow what it keeps.
+  const sesT = useQhTable(qhSessCols(at, isPg));
+  const lockT = useQhTable(QH_SESS_LOCK_COLS);
+  const rows = sesT.apply(shown);
+  const lockRows = lockT.apply(locks);
 
   const terminate = (s) => {
     const sql = qhSessTerminateSql(s.id);
@@ -182,10 +216,12 @@ function AdminSessions({ st, onOpenSql, onToast }) {
         {shown.length === 0 ? (
           <div className="qh-asess-state">{sessions.length ? 'No session matches the filter.' : 'No session on this database.'}</div>
         ) : (
+          <><QhTableNote t={sesT} shown={rows.length} total={shown.length} noun="sessions" />
           <div className="qh-tablewrap"><table className="qh-atable qh-asess-table">
-            <thead><tr><th>ID</th><th>User</th><th>App</th><th>State</th><th>Wait</th><th title="At the time of the read">Running for</th><th>Blocked by</th><th>Query</th>{isPg && <th aria-label="Actions" />}</tr></thead>
+            <QhTableHead t={sesT} rows={shown} />
             <tbody>
-              {shown.map(s => {
+              {rows.length === 0 && <QhTableNoMatch t={sesT} colSpan={sesT.cols.length} />}
+              {rows.map(s => {
                 const by = s.blockedBy || [], blk = s.blocking || [];
                 return (
                   <tr key={s.id} data-session={s.id} className={'qh-asess-row' + (by.length ? ' is-blocked' : '')}>
@@ -206,17 +242,19 @@ function AdminSessions({ st, onOpenSql, onToast }) {
                 );
               })}
             </tbody>
-          </table></div>
+          </table></div></>
         )}
       </div>
 
       <div className="qh-mcard qh-asess-card">
         <div className="qh-mcard-title">Locks</div>
         {locks.length === 0 ? <div className="qh-asess-state">No lock on this database.</div> : (
+          <><QhTableNote t={lockT} shown={lockRows.length} total={locks.length} noun="locks" />
           <div className="qh-tablewrap"><table className="qh-atable qh-asess-locks">
-            <thead><tr><th>Session</th><th>Type</th><th>Mode</th><th>Granted</th><th>Relation</th></tr></thead>
+            <QhTableHead t={lockT} rows={locks} />
             <tbody>
-              {locks.map((l, i) => (
+              {lockRows.length === 0 && <QhTableNoMatch t={lockT} colSpan={lockT.cols.length} />}
+              {lockRows.map((l, i) => (
                 <tr key={i} data-lock-session={l.id}>
                   <td className="qh-mono">{l.id}</td>
                   <td>{l.type || '—'}</td>
@@ -226,7 +264,7 @@ function AdminSessions({ st, onOpenSql, onToast }) {
                 </tr>
               ))}
             </tbody>
-          </table></div>
+          </table></div></>
         )}
       </div>
     </>
@@ -235,5 +273,5 @@ function AdminSessions({ st, onOpenSql, onToast }) {
   return <div className="qh-apad qh-asess">{head}{pickers}{body}</div>;
 }
 
-Object.assign(window, { QH_SESS_ENGINES, qhSessEngine, qhSessConns, qhSessDefaultDb, qhSessRunning, qhSessFilter,
+Object.assign(window, { QH_SESS_ENGINES, QH_SESS_LOCK_COLS, qhSessCols, qhSessEngine, qhSessConns, qhSessDefaultDb, qhSessRunning, qhSessFilter,
   qhSessLocksSorted, qhSessTerminateSql, qhSessErrorText, QhSessQuery, AdminSessions });

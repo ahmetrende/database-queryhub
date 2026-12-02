@@ -137,6 +137,8 @@ function ChannelMix({ label, state }) {
     <div className="qh-mcards">
       <div className="qh-mcard qh-chan">
         <div className="qh-mcard-title">{title}</div>
+        {/* Left out of the standard table on purpose (2026-12-02): five fixed rows
+            and a total row, so a filter or a sort has nothing to work on. */}
         <div className="qh-tablewrap"><table className="qh-atable">
           <thead><tr><th>Channel</th><th>Requests</th><th>Share of requests</th><th>People</th><th>Share of people</th></tr></thead>
           <tbody>
@@ -176,6 +178,81 @@ function ChannelMix({ label, state }) {
         <div className="qh-legend">{chans.map(c => <span key={c.key} className={'lg ' + qhChanClass(c.key)}>{c.label}</span>)}</div>
       </div>
     </div>
+  );
+}
+
+// The columns of the three Metrics lists (the standard table, 2026-12-02).
+function qhInsLowCols() {
+  return [
+    { key: 'user', label: 'User', filter: 'text', sort: 'text', value: r => qhPersonName(r.user) },
+    { key: 'rating', label: 'Rating', filter: 'values', sort: 'number', value: r => r.rating, text: r => (r.rating == null ? '' : r.rating + '★') },
+    { key: 'feedback', label: 'Feedback', filter: 'text', sort: 'text', value: r => r.feedback || '' },
+    { key: 'when', label: 'When', sort: 'date', value: r => r.when || null },
+  ];
+}
+function qhInsImportCols() {
+  return [
+    { key: 'when', label: 'When', sort: 'date', value: r => r.when || null },
+    { key: 'user', label: 'User', filter: 'text', sort: 'text', value: r => qhPersonName(r.user) },
+    { key: 'target', label: 'Target / DB', filter: 'text', sort: 'text', value: r => (r.target || '?') + ' / ' + (r.db || '') },
+    { key: 'table', label: 'Table', filter: 'text', sort: 'text', value: r => (r.table || '') + (r.isNew ? ' (new)' : '') },
+    { key: 'status', label: 'Status', filter: 'values', sort: 'text', value: r => r.status || '' },
+    { key: 'rows', label: 'Rows', sort: 'number', value: r => r.rows },
+    { key: 'bytes', label: 'Size', sort: 'number', value: r => r.bytes },
+  ];
+}
+// One column per key of the first row. A column sorts as numbers when every
+// non-empty value in it is a number.
+function qhInsWhoCols(rows) {
+  const list = rows || [];
+  return Object.keys(list[0] || {}).map(k => {
+    const vals = list.map(r => r[k]).filter(v => v !== null && v !== undefined && v !== '');
+    const num = vals.length > 0 && vals.every(v => typeof v === 'number');
+    return { key: k, label: k, filter: 'text', sort: num ? 'number' : 'text', value: r => (r[k] == null ? '' : (num ? r[k] : String(r[k]))) };
+  });
+}
+
+function QhInsLowTable({ rows }) {
+  const t = useQhTable(qhInsLowCols());
+  const view = t.apply(rows);
+  return (
+    <>
+      <QhTableNote t={t} shown={view.length} total={rows.length} noun="ratings" />
+      <div className="qh-tablewrap"><table className="qh-atable">
+        <QhTableHead t={t} rows={rows} />
+        <tbody>{view.length === 0 && <QhTableNoMatch t={t} colSpan={t.cols.length} />}{view.map((r, i) => <tr key={i}><td><b title={qhIsHandleName(r.user) ? r.user : null}>{qhPersonName(r.user)}</b></td><td>{r.rating}★</td><td>{r.feedback || '—'}</td><td className="qh-muted">{r.when ? qhFmt(r.when) : '—'}</td></tr>)}</tbody></table></div>
+    </>
+  );
+}
+
+// The column filters and the sort run on the whole list. Then the first 20
+// rows show, and a line says how many more exist.
+function QhInsImportsTable({ rows }) {
+  const t = useQhTable(qhInsImportCols());
+  const view = t.apply(rows);
+  const cut = view.slice(0, 20);
+  return (
+    <>
+      <QhTableNote t={t} shown={view.length} total={rows.length} noun="imports" />
+      <div className="qh-tablewrap"><table className="qh-atable">
+        <QhTableHead t={t} rows={rows} />
+        <tbody>{view.length === 0 && <QhTableNoMatch t={t} colSpan={t.cols.length} />}{cut.map(r => <tr key={r.id}><td className="qh-muted">{r.when ? qhFmt(r.when) : '—'}</td><td title={qhIsHandleName(r.user) ? r.user : null}>{qhPersonName(r.user)}</td><td className="qh-mono">{(r.target || '?') + ' / ' + (r.db || '')}</td><td className="qh-mono">{r.table}{r.isNew ? ' (new)' : ''}</td><td className={'qh-csv-st is-' + (r.status || '')}>{r.status}</td><td className="qh-mono">{_fmtNum(r.rows)}</td><td className="qh-mono">{_fmtBytes(r.bytes)}</td></tr>)}</tbody></table></div>
+      {view.length > 20 && <div className="qh-metric-sub" data-imports-cut="1">Showing the first 20 of {view.length} imports.</div>}
+    </>
+  );
+}
+
+function QhInsWhoTable({ rows }) {
+  const cols = qhInsWhoCols(rows);
+  const t = useQhTable(cols);
+  const view = t.apply(rows);
+  return (
+    <>
+      <QhTableNote t={t} shown={view.length} total={rows.length} noun="rows" />
+      <div className="qh-tablewrap"><table className="qh-atable">
+        <QhTableHead t={t} rows={rows} />
+        <tbody>{view.length === 0 && <QhTableNoMatch t={t} colSpan={cols.length} />}{view.map((r, i) => <tr key={i}>{cols.map(c => <td key={c.key} className="qh-mono">{r[c.key] == null ? '' : String(r[c.key])}</td>)}</tr>)}</tbody></table></div>
+    </>
   );
 }
 
@@ -336,8 +413,7 @@ function MetricsView({ st }) {
 
       {low.length > 0 && (
         <div className="qh-mcard"><div className="qh-mcard-title">Low ratings (≤2) with feedback</div>
-          <div className="qh-tablewrap"><table className="qh-atable"><thead><tr><th>User</th><th>Rating</th><th>Feedback</th><th>When</th></tr></thead>
-            <tbody>{low.map((r, i) => <tr key={i}><td><b title={qhIsHandleName(r.user) ? r.user : null}>{qhPersonName(r.user)}</b></td><td>{r.rating}★</td><td>{r.feedback || '—'}</td><td className="qh-muted">{r.when ? qhFmt(r.when) : '—'}</td></tr>)}</tbody></table></div>
+          <QhInsLowTable rows={low} />
         </div>
       )}
 
@@ -351,15 +427,13 @@ function MetricsView({ st }) {
           <Stat k="Success rate" v={csv.successRate != null ? csv.successRate + '%' : '—'} />
         </div>
         {imports.length > 0 && (
-          <div className="qh-tablewrap"><table className="qh-atable"><thead><tr><th>When</th><th>User</th><th>Target / DB</th><th>Table</th><th>Status</th><th>Rows</th><th>Size</th></tr></thead>
-            <tbody>{imports.slice(0, 20).map(r => <tr key={r.id}><td className="qh-muted">{r.when ? qhFmt(r.when) : '—'}</td><td title={qhIsHandleName(r.user) ? r.user : null}>{qhPersonName(r.user)}</td><td className="qh-mono">{(r.target || '?') + ' / ' + (r.db || '')}</td><td className="qh-mono">{r.table}{r.isNew ? ' (new)' : ''}</td><td className={'qh-csv-st is-' + (r.status || '')}>{r.status}</td><td className="qh-mono">{_fmtNum(r.rows)}</td><td className="qh-mono">{_fmtBytes(r.bytes)}</td></tr>)}</tbody></table></div>
+          <QhInsImportsTable rows={imports} />
         )}
       </div>
 
       {who.length > 0 && (
         <div className="qh-mcard"><div className="qh-mcard-title">Who can do what</div>
-          <div className="qh-tablewrap"><table className="qh-atable"><thead><tr>{Object.keys(who[0]).map(k => <th key={k}>{k}</th>)}</tr></thead>
-            <tbody>{who.map((r, i) => <tr key={i}>{Object.keys(who[0]).map(k => <td key={k} className="qh-mono">{r[k] == null ? '' : String(r[k])}</td>)}</tr>)}</tbody></table></div>
+          <QhInsWhoTable rows={who} />
         </div>
       )}
     </div>
@@ -399,4 +473,5 @@ function FeedbackView({ st }) {
 
 // qhDurMs is exported because the audit screen (qh-admin-audit.jsx) formats the
 // same durations and a second copy of the rounding rules would drift.
-Object.assign(window, { MetricsView, FeedbackView, qhDurMs, qhDecisionSec, qhBandLabel, DecisionTime, ChannelMix, qhChanClass });
+Object.assign(window, { MetricsView, FeedbackView, qhDurMs, qhDecisionSec, qhBandLabel, DecisionTime, ChannelMix, qhChanClass,
+  qhInsLowCols, qhInsImportCols, qhInsWhoCols, QhInsLowTable, QhInsImportsTable, QhInsWhoTable });

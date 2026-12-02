@@ -1227,9 +1227,24 @@ function audSearch(p) {
     r.request && r.request.sql, r.request && r.request.id, JSON.stringify(r.detail)]
     .filter(Boolean).join(' ').toLowerCase();
   const searched = term ? base.filter(r => hay(r).includes(term)) : base;
+  // The column filters of the standard table (2026-12-02). Each one reads what
+  // its column shows, as the server's _AUDIT_COL_SQL does.
+  const cols = o.cols || {};
+  const has = (v, t) => String(v == null ? '' : v).toLowerCase().includes(t);
+  const colTest = {
+    action: (r, t) => has(r.action, t) || has(r.action.replace(/_/g, ' '), t),
+    target: (r, t) => !!r.request && has(r.request.connection + '/' + r.request.database, t),
+    details: (r, t) => has(JSON.stringify(r.detail), t) || (!!r.request && (has(r.request.sql, t) || has(r.request.error, t))),
+    who: (r, t) => (r.request
+      ? has(r.request.requester, t) || has(r.request.requesterId, t)
+      : has(r.actor.name, t) || has(r.actor.handle, t) || (r.actor.kind === 'auto' && has('auto-approver', t))),
+    request: (r, t) => !!r.request && has(r.request.id, t),
+  };
+  const colOn = Object.keys(colTest).filter(k => String(cols[k] || '').trim());
   const timed = searched.filter(r => {
     const t = Date.parse(r.time);
-    return (from == null || t >= from) && (to == null || t <= to);
+    return (from == null || t >= from) && (to == null || t <= to)
+      && colOn.every(k => colTest[k](r, String(cols[k]).trim().replace(k === 'request' ? /^#/ : /^$/, '').toLowerCase()));
   });
   // Facets are counted BEFORE the kind/effect/actor filter, so every chip can
   // state the count it would produce.
@@ -1240,17 +1255,41 @@ function audSearch(p) {
     facets.effects[r.effect] = (facets.effects[r.effect] || 0) + 1;
     facets.actorKinds[r.actor.kind] = (facets.actorKinds[r.actor.kind] || 0) + 1;
   });
-  const rows = timed.filter(r => (!cats || cats.includes(r.category))
+  const acts = o.actions && o.actions.length ? o.actions : null;
+  const chips = timed.filter(r => (!cats || cats.includes(r.category))
     && (!effs || effs.includes(r.effect)) && (!actors || actors.includes(r.actor.kind))
     && (!outs || (outs.includes('failed') && r.outcome === 'failed')));
-  const off = o.cursor ? Number(o.cursor) : 0;
+  // The Action column's value list: the other chips apply, the picked actions do not.
+  const actN = {};
+  chips.forEach(r => { actN[r.action] = (actN[r.action] || 0) + 1; });
+  facets.actions = Object.keys(actN).map(a => ({ action: a, label: (MOCK_AUDIT_TRAIL.find(r => r.action === a) || {}).actionLabel || a, n: actN[a] }))
+    .sort((a, b) => a.label.toLowerCase() < b.label.toLowerCase() ? -1 : 1);
+  const picked = acts ? chips.filter(r => acts.includes(r.action)) : chips;
+  // The sort. Time pages by cursor, any other column by offset, as the server does.
+  const sortKey = o.sort || 'time', dir = o.dir === 'asc' ? 1 : -1;
+  const KIND_ORDER = ['requests', 'protection', 'access', 'connections', 'config', 'usage', 'unclassified'];
+  const keyOf = {
+    time: r => Date.parse(r.time), kind: r => KIND_ORDER.indexOf(r.category), action: r => r.action,
+    target: r => (r.request ? (r.request.connection + '/' + r.request.database).toLowerCase() : null),
+    who: r => String(r.request ? (r.request.requester || r.request.requesterId || '') : (r.actor.kind === 'auto' ? 'auto-approver' : (r.actor.name || r.actor.handle || ''))).toLowerCase() || null,
+    request: r => (r.request ? Number(r.request.id) : null),
+  }[sortKey] || (r => Date.parse(r.time));
+  const rows = picked.slice().sort((a, b) => {
+    const x = keyOf(a), y = keyOf(b);
+    if (x == null || y == null) return x == null && y == null ? 0 : (x == null ? 1 : -1);
+    return (x < y ? -1 : x > y ? 1 : 0) * dir || (a.time < b.time ? 1 : -1);
+  });
+  const keyset = sortKey === 'time';
+  const off = keyset ? (o.cursor ? Number(o.cursor) : 0) : (Number(o.offset) || 0);
   const limit = Math.min(Number(o.limit) || 60, 300);
   const seen = {};
   base.forEach(r => { seen[r.action] = r.classified; });
   const names = Object.keys(seen);
   return {
     rows: rows.slice(off, off + limit),
-    cursor: off + limit < rows.length ? String(off + limit) : null,
+    cursor: keyset && off + limit < rows.length ? String(off + limit) : null,
+    nextOffset: !keyset && off + limit < rows.length ? off + limit : null,
+    sort: { key: sortKey, dir: dir === 1 ? 'asc' : 'desc' },
     matched: rows.length,
     searchTotal: timed.length,
     total: base.length,                       // what the screen can see right now

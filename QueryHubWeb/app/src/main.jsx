@@ -21,6 +21,9 @@ import './qh-editor.jsx';
 import './qh-panels.jsx';
 import './qh-home.jsx';
 import './qh-admin-data.jsx';
+// The standard table (2026-12-02): column filters and sort. Before every admin
+// file that draws a list table. It needs the app/src symlink beside it.
+import './qh-table.jsx';
 import './qh-admin-access.jsx';
 // New in the 2026-08-21 (c) round. The prototype loads it from a <script>
 // tag in QueryHub.html; the bundle needs this import as well, or the file
