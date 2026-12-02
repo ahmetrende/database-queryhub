@@ -2164,6 +2164,19 @@ function qhWsTabRow(t) {
 }
 
 // A stored tab as a live tab. A reload (qhLoadWorkspace) and the merge both use it.
+// The number in a tab id of this app's own form ('t12' -> 12), else 0.
+// Another client can save ids such as 'tab-1796249810338-1-ba17e409d7cb2b44'.
+// Taking all the digits of that id gave a number past 2^53. The tab counter
+// then stopped counting, every new tab got the same id, and a click on a new
+// tab opened the old one (2026-12-03). So only the 't<n>' form counts, and
+// only while n is a safe integer.
+function qhTabSeqOf(id) {
+  const m = /^t(\d+)$/.exec(String(id));
+  if (!m) return 0;
+  const n = Number(m[1]);
+  return Number.isSafeInteger(n) ? n : 0;
+}
+
 // A tab saved without the autoName flag gets it from qhNameTabs (legacy rule).
 function qhWsHydrate(t, now) {
   return { id: t.id, kind: t.kind, bundleId: t.bundleId || undefined, name: t.name, sql: t.sql, conn: t.conn, db: t.db, reqId: t.reqId, qid: t.qid,
@@ -2189,7 +2202,7 @@ function qhMergeWorkspace(base, mine, theirs, newId) {
   const theirById = new Map(th.map(t => [t.id, t]));
   const ids = new Set([...mineById.keys(), ...theirById.keys()]);
   let seq = 0;
-  ids.forEach(id => { const n = parseInt(String(id).replace(/\D/g, ''), 10) || 0; if (n > seq) seq = n; });
+  ids.forEach(id => { const n = qhTabSeqOf(id); if (n > seq) seq = n; });
   const nextId = () => {
     let id = typeof newId === 'function' ? newId() : 't' + (++seq);
     while (ids.has(id)) id = typeof newId === 'function' ? newId() : 't' + (++seq);
@@ -2466,7 +2479,7 @@ function qhWsKeepLive(prev, next, activeId) {
 Object.assign(window, { qhFoldText, qhHistoryRunTab, qhPollDelay, QH_POLL_FAST_MS, QH_POLL_SLOW_MS, QH_POLL_MAX_BACKOFF_MS, qhTreeObject,
   qhFleetGlob, qhFleetPairs, qhFleetFilter, qhFleetTierRank, qhFleetCovers, qhFleetDefaultOnFailure,
   QH_FLEET_STATES, QH_FLEET_STATE_INFO, qhFleetStateOf, qhFleetStateInfo, qhFleetSummary, qhBundleTitle,
-  qhWorkspaceSlim, qhParseWorkspace, qhWsTabRow, qhWsHydrate, qhMergeWorkspace, QH_WS_COPY_SUFFIX,
+  qhWorkspaceSlim, qhParseWorkspace, qhWsTabRow, qhWsHydrate, qhTabSeqOf, qhMergeWorkspace, QH_WS_COPY_SUFFIX,
   QH_WS_SYNC_DEBOUNCE_MS, QH_PREFS_POLL_MS, QH_WS_SERVER_KEY, QH_PREFS_SYNC_KEYS, QH_PREFS_MAX_CHARS,
   qhPrefsSnapshot, qhPrefsApply, qhPrefsTweaks, qhWsSyncKey, qhWsIsBlank, qhWsServerBase, qhWsSyncStart, qhWsConflictOf, qhWsSyncStops,
   qhWsContentKey, qhWsAgreedBase, qhWs409Plan, qhWsKeepLive, QH_WS_OWNER_KEY, qhWsOwnerOf, qhWsOwnerPlan, qhWsClaimStorage,

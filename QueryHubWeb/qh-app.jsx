@@ -56,7 +56,7 @@ function qhLoadWorkspace() {
     let maxN = 0;
     // qhWsHydrate (qh-data.jsx) also builds the tabs that the merge takes from
     // another browser tab, so both paths give a tab the same defaults.
-    const tabs = fresh.map(t => { const n = parseInt(String(t.id).replace(/\D/g, '')) || 0; if (n > maxN) maxN = n; return qhWsHydrate(t, now); });
+    const tabs = fresh.map(t => { const n = qhTabSeqOf(t.id); if (n > maxN) maxN = n; return qhWsHydrate(t, now); });
     TAB_SEQ = Math.max(TAB_SEQ, maxN + 1);
     return { tabs, activeId: fresh.some(t => t.id === w.activeId) ? w.activeId : tabs[0].id };
   } catch (e) { return null; }
@@ -566,7 +566,7 @@ function App() {
   const wsNewId = () => 't' + (TAB_SEQ++);
   // Tabs taken from the other browser tab keep their ids. Keep freshTab past them.
   const wsBumpSeq = (list) => list.forEach(t => {
-    const n = parseInt(String(t.id).replace(/\D/g, ''), 10) || 0;
+    const n = qhTabSeqOf(t.id);
     if (n >= TAB_SEQ) TAB_SEQ = n + 1;
   });
   const wsWrite = (list, active) => {
