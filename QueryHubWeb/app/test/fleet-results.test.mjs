@@ -37,6 +37,7 @@ function mount(answers, props = {}) {
       return a instanceof Error ? Promise.reject(a) : Promise.resolve(a);
     },
   };
+  sliceFunction('qh-app.jsx', 'qhFleetCols', w);
   const Page = sliceFunction('qh-app.jsx', 'FleetRunPage', w);
   const opened = [], kinds = [];
   ui.render(ui.React.createElement(Page, { bundleId: '7', onOpenItem: (i) => opened.push(i), onKind: (k) => kinds.push(k), ...props }));
@@ -96,6 +97,38 @@ test('a count chip filters the table, and the failures list stays complete', opt
   assert.equal(bodyRows(ui).length, 1);
   ui.click(btn(ui, 'All'));
   assert.equal(bodyRows(ui).length, 3);
+});
+
+// The standard table (2026-12-02): a column filter narrows what the chips keep,
+// and a header click sorts.
+test('the item table filters by column and sorts from its header', opts, async () => {
+  const ui = mount([FINISHED]);
+  await ui.flush();
+  const box = ui.all('.qh-st-in').find(i => i.getAttribute('aria-label') === 'Filter Connection / database');
+  const set = Object.getOwnPropertyDescriptor(ui.win.HTMLInputElement.prototype, 'value').set;
+  ui.React.act(() => { set.call(box, 'EXAMPLE-2'); box.dispatchEvent(new ui.win.Event('input', { bubbles: true })); });
+  assert.equal(bodyRows(ui).length, 1);
+  assert.match(bodyRows(ui)[0].textContent, /example-2 \/ db2/);
+  assert.match(ui.doc.querySelector('.qh-st-note').textContent, /1 of 3 items pass the column filters/);
+  // A chip that keeps no row of the filter shows the empty row, not an empty table.
+  ui.click(btn(ui, 'OK'));
+  assert.match(ui.doc.querySelector('.qh-st-nomatch').textContent, /No rows pass the column filters/);
+  ui.click(btn(ui, 'All'));
+  ui.click(ui.doc.querySelector('.qh-st-note .qh-linkbtn'));
+  assert.equal(bodyRows(ui).length, 3);
+  // A number sorts largest first, then smallest first, then the order of the screen.
+  const sortBy = (label) => ui.click(ui.all('.qh-st-sort').find(b => b.textContent === label));
+  const order = () => bodyRows(ui).map(r => r.querySelector('td').textContent);
+  sortBy('#');
+  assert.deepEqual(order(), ['3', '2', '1']);
+  sortBy('#');
+  assert.deepEqual(order(), ['1', '2', '3']);
+  // Time is empty on two items: they stay last in both directions.
+  sortBy('Time');
+  assert.deepEqual(order(), ['1', '2', '3']);
+  sortBy('Time');
+  assert.deepEqual(order(), ['1', '2', '3']);
+  assert.equal(ui.doc.querySelector('.qh-st-sort.is-sorted').textContent, 'Time');
 });
 
 test('Open passes the item to the app', opts, async () => {

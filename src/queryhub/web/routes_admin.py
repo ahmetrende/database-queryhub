@@ -7875,6 +7875,21 @@ def _audit_label(action: str) -> str:
     return " ".join(out)
 
 
+class AuditColsIn(BaseModel):
+    """The column filters of the audit log (the standard table, 2026-12-02).
+
+    Each one is a case-insensitive "contains" over what the column shows. An
+    unknown key is refused, so a filter the server does not apply never looks
+    applied on the screen."""
+    action: str | None = Field(None, max_length=200)
+    target: str | None = Field(None, max_length=200)
+    details: str | None = Field(None, max_length=200)
+    who: str | None = Field(None, max_length=200)
+    request: str | None = Field(None, max_length=40)
+
+    model_config = {"extra": "forbid"}
+
+
 class AuditSearchIn(BaseModel):
     q: str | None = None
     categories: list[str] | None = None
@@ -7886,8 +7901,41 @@ class AuditSearchIn(BaseModel):
     include: list[str] | None = None
     cursor: int | None = None
     limit: int = Field(60, ge=1, le=200)
+    # The standard table (2026-12-02): column filters, the action names picked
+    # in the Action column, and the sort. `offset` pages a sort that is not by
+    # time. A time sort keeps the keyset `cursor`.
+    cols: AuditColsIn | None = None
+    actions: list[str] | None = None
+    sort: str | None = None
+    dir: str | None = None
+    offset: int | None = Field(None, ge=0)
 
     model_config = {"populate_by_name": True}
+
+
+#: What each sortable column of the audit log sorts by. The page query joins
+#: the request (`r`), its connection (`ts`) and the roster names of the
+#: requester (`rqn`) and the actor (`acn`). Kind sorts in the order of the
+#: screen's chips, not by the internal name.
+_AUDIT_SORTS = {
+    "time": "s.id",
+    "kind": "array_position(%(kind_order)s::text[], s.category)",
+    "action": "al.action",
+    "target": "lower(ts.alias || COALESCE('/' || r.database_name, ''))",
+    "who": ("lower(COALESCE("
+            "CASE WHEN al.request_id IS NOT NULL "
+            "     THEN COALESCE(rqn.name, r.requester_name, r.requester_slack_id) END, "
+            "CASE WHEN al.actor_slack_id = 'AUTO' THEN 'auto-approver' END, "
+            "al.actor_name, acn.name, al.actor_slack_id, 'system'))"),
+    "request": "al.request_id",
+}
+
+
+def _like_contains(text: str) -> str:
+    """`%text%` with the LIKE wildcards of the text escaped, so a typed `_` or
+    `%` matches itself."""
+    t = text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return "%" + t + "%"
 
 
 # Classification happens once per DISTINCT action name and is joined back, not
@@ -7961,7 +8009,56 @@ def _audit_where(body: AuditSearchIn) -> tuple[str, dict]:
     if body.until:
         where.append("al.created_at <= %(until)s")
         params["until"] = body.until
+    c = body.cols
+    if c is not None:
+        for key, sql in _AUDIT_COL_SQL.items():
+            text = getattr(c, key)
+            if key == "request" and text:
+                text = text.strip().lstrip("#")
+            if text and text.strip():
+                where.append(sql)
+                params["c_" + key] = _like_contains(text)
     return " AND ".join(where), params
+
+
+#: The column filters, one predicate each. They scope the screen like the
+#: search does, so every count on the screen follows them. Each one reads
+#: what its column shows:
+#:
+#: * Action: the action name, also with spaces for underscores, because the
+#:   row shows "Auto approved" for `auto_approved`.
+#: * Target: `connection/database` of the request behind the row.
+#: * Details: the payload, the SQL and the error of the request.
+#: * Who: the requester on a request row, the actor on any other row. The
+#:   names are the roster names the row shows, and the stored snapshots.
+#: * Request: the request number, as text.
+_AUDIT_COL_SQL = {
+    "action": ("(al.action ILIKE %(c_action)s "
+               " OR replace(al.action, '_', ' ') ILIKE %(c_action)s)"),
+    "target": ("al.request_id IN (SELECT rt.id FROM requests rt "
+               "  JOIN target_servers tst ON tst.id = rt.target_server_id "
+               " WHERE tst.alias || COALESCE('/' || rt.database_name, '') "
+               "       ILIKE %(c_target)s)"),
+    "details": ("(al.details::text ILIKE %(c_details)s "
+                " OR al.request_id IN (SELECT rd.id FROM requests rd "
+                "  WHERE rd.query ILIKE %(c_details)s "
+                "     OR rd.error_message ILIKE %(c_details)s))"),
+    "who": ("(CASE WHEN al.request_id IS NOT NULL THEN al.request_id IN ("
+            "  SELECT rw.id FROM requests rw "
+            "    LEFT JOIN requesters rwq ON rwq.slack_user_id = rw.requester_slack_id "
+            "    LEFT JOIN admins rwa ON rwa.slack_user_id = rw.requester_slack_id "
+            "   WHERE rwq.name ILIKE %(c_who)s OR rwa.name ILIKE %(c_who)s "
+            "      OR rw.requester_name ILIKE %(c_who)s "
+            "      OR rw.requester_slack_id ILIKE %(c_who)s) "
+            " ELSE (al.actor_name ILIKE %(c_who)s "
+            "       OR al.actor_slack_id ILIKE %(c_who)s "
+            "       OR al.actor_slack_id IN ("
+            "            SELECT slack_user_id FROM requesters WHERE name ILIKE %(c_who)s "
+            "            UNION SELECT slack_user_id FROM admins WHERE name ILIKE %(c_who)s) "
+            "       OR (al.actor_slack_id = 'AUTO' AND 'auto-approver' ILIKE %(c_who)s) "
+            "       OR (al.actor_slack_id IS NULL AND 'system' ILIKE %(c_who)s)) END)"),
+    "request": "al.request_id::text LIKE %(c_request)s",
+}
 
 
 _AUDIT_INSIGHT_SQL = (
@@ -8065,6 +8162,12 @@ def admin_audit_search(body: AuditSearchIn,
     if bad:
         raise deps._error(400, "bad_request",
                           f"Unknown filter value: {', '.join(sorted(bad))}.")
+    if body.sort is not None and body.sort not in _AUDIT_SORTS:
+        raise deps._error(400, "bad_request", f"Unknown sort column: {body.sort}.")
+    if body.dir is not None and body.dir not in ("asc", "desc"):
+        raise deps._error(400, "bad_request", "The sort direction must be asc or desc.")
+    sort_key = body.sort or "time"
+    sort_dir = body.dir or "desc"
 
     where, params = _audit_where(body)
     cte = _AUDIT_CTE.format(where=where)
@@ -8088,7 +8191,7 @@ def admin_audit_search(body: AuditSearchIn,
             return False
         return True
 
-    def chips_ok(g) -> bool:
+    def chips_ok(g, with_actions: bool = True) -> bool:
         if body.categories and g["category"] not in body.categories:
             return False
         if body.effects and g["effect"] not in body.effects:
@@ -8097,12 +8200,15 @@ def admin_audit_search(body: AuditSearchIn,
             return False
         if body.outcomes and not (g["is_failed"] and "failed" in body.outcomes):
             return False
+        if with_actions and body.actions and g["action"] not in body.actions:
+            return False
         return True
 
     facets_c = {k: 0 for k in _AUDIT_CATEGORIES}
     facets_e = {k: 0 for k in _AUDIT_EFFECTS}
     facets_a = {k: 0 for k in _AUDIT_ACTOR_KINDS}
     facets_o = {k: 0 for k in _AUDIT_OUTCOMES}
+    facets_x: dict[str, int] = {}
     grand_total = matched = total = 0
     hidden = {x["id"]: 0 for x in AUDIT_EXCLUSIONS}
     types: set[str] = set()
@@ -8130,6 +8236,11 @@ def admin_audit_search(body: AuditSearchIn,
             types_unclassified.add(g["action"])
         if chips_ok(g):
             matched += n
+        # The values of the Action column filter: the other chips apply, the
+        # picked actions do not, so the list never offers an action that the
+        # chips already hide and never drops the one just picked.
+        if chips_ok(g, with_actions=False):
+            facets_x[g["action"]] = facets_x.get(g["action"], 0) + n
 
     # The page. Same CTE, the chips applied, keyset on id so a cursor cannot
     # skip or repeat a row when new ones arrive mid-read.
@@ -8150,10 +8261,23 @@ def admin_audit_search(body: AuditSearchIn,
         pp["acts"] = list(body.actorKinds)
     if body.outcomes:
         page_where.append("s.is_failed")
-    if body.cursor:
-        page_where.append("s.id < %(cursor)s")
+    if body.actions:
+        page_where.append("s.action = ANY(%(act_names)s)")
+        pp["act_names"] = list(body.actions)
+    # A time sort pages by keyset on id, as before: a cursor cannot skip or
+    # repeat a row when new ones arrive mid-read. Any other sort pages by
+    # offset, with id as the tie-breaker so the order is total.
+    keyset = sort_key == "time"
+    if keyset and body.cursor:
+        page_where.append("s.id < %(cursor)s" if sort_dir == "desc" else "s.id > %(cursor)s")
         pp["cursor"] = body.cursor
+    order = f"{_AUDIT_SORTS[sort_key]} {sort_dir.upper()} NULLS LAST"
+    if not keyset:
+        order += ", s.id DESC"
+    pp["kind_order"] = list(_AUDIT_CATEGORIES)
     pp["lim"] = body.limit
+    offset = 0 if keyset else (body.offset or 0)
+    pp["off"] = offset
 
     rows = db.fetch_all(
         cte + "SELECT s.id, s.category, s.effect, s.actor_kind, s.is_failed, "
@@ -8189,8 +8313,12 @@ def admin_audit_search(body: AuditSearchIn,
               "   AND g.id = CASE WHEN al.details ->> 'grant_id' ~ '^[0-9]{1,18}$' "
               "                   THEN (al.details ->> 'grant_id')::bigint END "
               "  LEFT JOIN target_servers gts ON gts.id = g.target_server_id "
+              # Roster names for the Who sort. `requesters` is keyed on the
+              # Slack id, so each join adds at most one row.
+              "  LEFT JOIN requesters rqn ON rqn.slack_user_id = r.requester_slack_id "
+              "  LEFT JOIN requesters acn ON acn.slack_user_id = al.actor_slack_id "
               f" WHERE {' AND '.join(page_where)} "
-              " ORDER BY s.id DESC LIMIT %(lim)s", pp)
+              f" ORDER BY {order} LIMIT %(lim)s OFFSET %(off)s", pp)
 
     ids = set()
     for r in rows:
@@ -8202,18 +8330,27 @@ def admin_audit_search(body: AuditSearchIn,
     names = _resolve_slack_names(ids)
 
     out = [_audit_row(r, names) for r in rows]
-    cursor = out[-1]["id"] if len(rows) == body.limit else None
+    full = len(rows) == body.limit
+    cursor = out[-1]["id"] if keyset and full else None
+    next_offset = offset + len(rows) if not keyset and full else None
     search_total = db.fetch_one("SELECT count(*) AS n FROM audit_log")["n"]
 
     return {
         "rows": out,
         "cursor": cursor,
+        "nextOffset": next_offset,
+        "sort": {"key": sort_key, "dir": sort_dir},
         "matched": matched,
         "total": total,
         "grandTotal": grand_total,
         "searchTotal": search_total,
         "facets": {"categories": facets_c, "effects": facets_e,
-                   "actorKinds": facets_a, "outcomes": facets_o},
+                   "actorKinds": facets_a, "outcomes": facets_o,
+                   # The Action column's value list: name, label, count.
+                   "actions": sorted(
+                       ({"action": a, "label": _audit_label(a), "n": n}
+                        for a, n in facets_x.items()),
+                       key=lambda x: x["label"].lower())},
         "actionTypes": {"total": len(types),
                         "unclassified": len(types_unclassified)},
         "exclusions": [

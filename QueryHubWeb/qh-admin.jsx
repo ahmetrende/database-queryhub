@@ -912,17 +912,35 @@ function qhKillWho(v, people) {
   return qhPersonName((p && p.name) || s);
 }
 
-function KillHistory({ rows, onRetry, people }) {
-  if (rows === null) return <div className="qh-kill-hist-state" aria-busy="true">Loading the pauses…</div>;
-  if (rows === 'error') return (
-    <div className="qh-kill-hist-state" role="alert">Could not load the pauses.
-      <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={onRetry}>Try again</button></div>);
-  if (!rows.length) return <div className="qh-kill-hist-state">No pauses on record.</div>;
+// The columns of the pause history (the standard table, 2026-12-02). Lasted
+// sorts by its length in ms. A pause that is still on has no length.
+function qhKillCols(people) {
+  const ms = (p) => {
+    if (!p.endedAt) return null;
+    const a = new Date(p.startedAt || '').getTime(), b = new Date(p.endedAt).getTime();
+    return isNaN(a) || isNaN(b) || b < a ? null : b - a;
+  };
+  return [
+    { key: 'when', label: 'When', sort: 'date', value: p => p.startedAt || null },
+    { key: 'by', label: 'By', filter: 'text', sort: 'text', value: p => (p.by ? qhKillWho(p.by, people) : '') },
+    { key: 'why', label: 'Why', filter: 'text', sort: 'text', value: p => p.message || '' },
+    { key: 'lasted', label: 'Lasted', sort: 'number', value: ms },
+    { key: 'cancelled', label: 'Cancelled', sort: 'number', value: p => (typeof p.cancelledCount === 'number' ? p.cancelledCount : null) },
+  ];
+}
+
+// The table is its own component so that the hook runs on every render, before
+// KillHistory returns early.
+function QhKillTable({ rows, people }) {
+  const t = useQhTable(qhKillCols(people));
+  const view = t.apply(rows);
   return (
-    <div className="qh-tablewrap">
+    <>
+      <QhTableNote t={t} shown={view.length} total={rows.length} noun="pauses" />
+      <div className="qh-tablewrap">
       <table className="qh-atable qh-kill-hist">
-        <thead><tr><th>When</th><th>By</th><th>Why</th><th>Lasted</th><th>Cancelled</th></tr></thead>
-        <tbody>{rows.map((p, i) => {
+        <QhTableHead t={t} rows={rows} />
+        <tbody>{view.length === 0 && <QhTableNoMatch t={t} colSpan={t.cols.length} />}{view.map((p, i) => {
           const c = qhKillCountCell(p.cancelledCount);
           const lasted = p.endedAt ? qhKillLasted(p.startedAt, p.endedAt) : null;
           return (
@@ -938,8 +956,18 @@ function KillHistory({ rows, onRetry, people }) {
           );
         })}</tbody>
       </table>
-    </div>
+      </div>
+    </>
   );
+}
+
+function KillHistory({ rows, onRetry, people }) {
+  if (rows === null) return <div className="qh-kill-hist-state" aria-busy="true">Loading the pauses…</div>;
+  if (rows === 'error') return (
+    <div className="qh-kill-hist-state" role="alert">Could not load the pauses.
+      <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={onRetry}>Try again</button></div>);
+  if (!rows.length) return <div className="qh-kill-hist-state">No pauses on record.</div>;
+  return <QhKillTable rows={rows} people={people} />;
 }
 
 function KillView({ st, user, canWrite }) {
@@ -1107,4 +1135,4 @@ function ApproveStep({ step, bundle, onChange, onCancel }) {
   );
 }
 
-Object.assign(window, { qhDdlTargets, qhDdlTargetsTyped, qhDdlTypeWhy, ApproveStep, AdminPanel, AdminIcons, qhApprovalsHistoryRows, QhApprovalsHistory, qhQueueIsDdl, qhQueueBatchIds, qhQueuePrune, qhQueueBatchNote, qhExpiresIn, qhRequesterHolds, qhFailingConnCount, qhAdminLevel, qhAdminCanOpen, qhAdminLockReason, qhKillLasted, qhKillCancelSay, qhKillWho, KillHistory, qhNoteCheck, qhNoteAdd, QH_NOTE_MIN });
+Object.assign(window, { qhDdlTargets, qhDdlTargetsTyped, qhDdlTypeWhy, ApproveStep, AdminPanel, AdminIcons, qhApprovalsHistoryRows, QhApprovalsHistory, qhQueueIsDdl, qhQueueBatchIds, qhQueuePrune, qhQueueBatchNote, qhExpiresIn, qhRequesterHolds, qhFailingConnCount, qhAdminLevel, qhAdminCanOpen, qhAdminLockReason, qhKillLasted, qhKillCancelSay, qhKillWho, qhKillCols, QhKillTable, KillHistory, qhNoteCheck, qhNoteAdd, QH_NOTE_MIN });

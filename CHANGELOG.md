@@ -39,6 +39,27 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Changed
 
+- **Admin lists filter and sort by column.** Every admin list uses one standard table:
+  `useQhTable` and `QhTableHead` in `QueryHubWeb/qh-table.jsx`. Each column name has a
+  filter box under it.
+  A column with free text gets a text box. A column with fixed values also gets a value
+  list with a row count for each value. A click on a column name sorts. The second click
+  reverses the order, and the third click restores the order of the screen. The table is
+  on the access lists: Grants (Overview and By grant), Auto-approve, Admin scopes and
+  Teams > People. It is on Connections and their database grid, and on Sessions and locks.
+  It is also on the Audit log, the Kill switch history, People sync, Metrics and the batch
+  run page. The search box and the chips of a screen stay. The
+  column filters narrow what they show. On Connections a replica stays under its primary
+  in every sort. `POST /admin/audit/search` accepts `cols`, `actions`, `sort`, `dir` and
+  `offset`, and returns `nextOffset` and the `actions` facet. So the audit log filters and
+  sorts the whole trail on the server. A sort that is not by time pages by offset. The
+  results grid, Channel mix and the masking preview stay as they are. See
+  `docs/DESIGN.md` §3 "The standard table".
+
+  | Before | After |
+  |---|---|
+  | ![The audit log with column names and no filters.](docs/whatsnew/standard-table-before.png) | ![The audit log with a filter under each column name and the Kind value list open.](docs/whatsnew/standard-table-after.png) |
+
 - **Connections show owners in their own column and fold long database lists.** The
   owner teams moved out of the Connection cell into a sortable Owner column. Each team
   shows with its lead below it. A server without an owner shows "No owner" in amber, and a

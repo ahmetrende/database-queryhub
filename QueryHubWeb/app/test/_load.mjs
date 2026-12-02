@@ -19,6 +19,11 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 
 /** Run one prototype source file into `win`, then return it. */
 export function loadInto(win, ...files) {
+  // The standard table (qh-table.jsx, 2026-12-02) is part of the base, as
+  // qh-data.jsx is: the page always loads it, and every list screen uses it.
+  // So a test that loads qh-data.jsx gets it too, right after it.
+  const at = files.indexOf('qh-data.jsx');
+  if (at >= 0 && files.indexOf('qh-table.jsx') < 0) files.splice(at + 1, 0, 'qh-table.jsx');
   for (const f of files) {
     const src = readFileSync(resolve(HERE, '..', 'src', f), 'utf8');
     const code = transformSync(src, {

@@ -151,7 +151,7 @@ function mount(props, api) {
   win.React = React;
   win.ReactDOM = require_('react-dom');
   win.qhApi = api;
-  loadInto(win, 'qh-data.jsx', 'qh-admin-sessions.jsx');
+  loadInto(win, 'qh-data.jsx', 'qh-table.jsx', 'qh-admin-sessions.jsx');
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   React.act(() => root.render(React.createElement(win.AdminSessions, props)));
   const doc = win.document;
@@ -217,6 +217,35 @@ test('PostgreSQL: four rows, blocked tint, blocker chip, hidden query, lock orde
   m.click(m.all('button').find(b => b.textContent === 'Refresh'));
   await m.flush();
   assert.equal(calls.length, 2, 'Refresh reads again');
+});
+
+// The standard table (2026-12-02): both lists filter by column and sort from
+// the header. The search box above stays and the column filters narrow it.
+test('the sessions and locks lists filter by column and sort from the header', opts, async () => {
+  const m = mount({ st: { connections: CONNS }, onOpenSql: () => {} }, apiFor([]));
+  await m.pick('pg-main');
+  const ids = () => m.all('tr.qh-asess-row').map(r => r.getAttribute('data-session'));
+  const sortBy = (table, label) => m.click(m.all(table + ' .qh-st-sort').find(b => b.textContent === label));
+  // Running for: the longest first. A session with no query start goes last.
+  sortBy('table.qh-asess-table', 'Running for');
+  assert.deepEqual(ids(), ['4187', '4211', '4302', '4350']);
+  sortBy('table.qh-asess-table', 'Running for');
+  assert.deepEqual(ids(), ['4302', '4211', '4187', '4350']);
+  sortBy('table.qh-asess-table', 'Running for');
+  assert.deepEqual(ids(), ['4211', '4187', '4302', '4350'], 'the third click restores the order of the read');
+  // The Query column reads the text, case aside. A hidden query is no text.
+  m.type('table.qh-asess-table input[aria-label="Filter Query"]', 'GROUP BY');
+  assert.deepEqual(ids(), ['4302']);
+  assert.match(m.doc.querySelector('.qh-st-note').textContent, /1 of 4 sessions pass the column filters/);
+  m.type('input[aria-label="Filter sessions"]', 'etl');
+  assert.match(m.doc.querySelector('.qh-st-nomatch').textContent, /No rows pass the column filters/);
+  m.type('input[aria-label="Filter sessions"]', '');
+  m.type('table.qh-asess-table input[aria-label="Filter Query"]', '');
+  assert.equal(ids().length, 4);
+  // Locks: Granted is a list of values, and the Session column sorts as a number.
+  sortBy('table.qh-asess-locks', 'Session');
+  assert.deepEqual(m.all('table.qh-asess-locks tbody tr').map(r => r.getAttribute('data-lock-session')),
+    ['4211', '4187', '4187']);
 });
 
 test('SQL Server: no terminate button', opts, async () => {

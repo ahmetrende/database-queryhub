@@ -180,6 +180,48 @@ function qhAuditDownload(rows) {
 }
 
 function audTime(iso) { return new Date(iso).toLocaleTimeString('en-GB', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
+// The day of a row, for a list sorted by another column: it has no day headers.
+function audDate(iso) {
+  const d = new Date(iso), t = new Date();
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: d.getFullYear() === t.getFullYear() ? undefined : '2-digit' });
+}
+
+// ---------- The columns (the standard table, 2026-12-02) ----------
+// Every filter and every sort runs on the server: the list is paged, so a
+// filter over the loaded rows would hide rows that were never loaded. Kind
+// shares its state with the Kind chips. Time has no column filter: the range
+// buttons are the time filter. Details does not sort: it is a summary.
+function qhAuditCols(facetsC, actionFacets) {
+  return [
+    { key: 'time', label: 'Time', sort: 'date' },
+    { key: 'kind', label: 'Kind', filter: 'values', sort: 'text',
+      options: QH_AUD_CAT_ORDER.filter(k => (facetsC[k] || 0) > 0).map(k => ({ value: k, label: QH_AUD_CATS[k].label, n: facetsC[k] })) },
+    { key: 'action', label: 'Action', filter: 'values', sort: 'text',
+      options: (actionFacets || []).map(a => ({ value: a.action, label: a.label, n: a.n })) },
+    { key: 'target', label: 'Target', filter: 'text', sort: 'text' },
+    { key: 'details', label: 'Details', filter: 'text' },
+    { key: 'who', label: 'Who', filter: 'text', sort: 'text' },
+    { key: 'request', label: 'Request', filter: 'text', sort: 'number', thClass: 'qh-audreq' },
+  ];
+}
+// The kinds the Kind filter keeps: the typed text matches the kind's name, and
+// a picked kind is one of them. Null when the filter is off.
+function qhAuditKinds(f) {
+  if (!qhTableFilterOn(f)) return null;
+  const term = qhFoldText(String(f.text || '').trim());
+  const picked = f.picked || [];
+  return QH_AUD_CAT_ORDER.filter(k => (!term || qhFoldText(QH_AUD_CATS[k].label).indexOf(term) >= 0)
+    && (!picked.length || picked.indexOf(k) >= 0));
+}
+// The text filters as the API takes them. Empty boxes are left out.
+function qhAuditColText(filters) {
+  const out = {};
+  ['action', 'target', 'details', 'who', 'request'].forEach(k => {
+    const v = String((filters[k] && filters[k].text) || '').trim();
+    if (v) out[k] = v;
+  });
+  return out;
+}
 
 // The actor, in three shapes. Rendering a person for a machine action states
 // something untrue, so the machine kinds are named as what they are rather than
@@ -387,7 +429,6 @@ function AuditInsight() {
 function AuditView({ st }) {
   const [q, setQ] = useAud('');
   const [term, setTerm] = useAud('');
-  const [cats, setCats] = useAud([]);
   const [effs, setEffs] = useAud([]);
   const [acts, setActs] = useAud([]);
   const [outs, setOuts] = useAud([]);
@@ -399,6 +440,24 @@ function AuditView({ st }) {
   const [sel, setSel] = useAud(null);
   const [err, setErr] = useAud(false);
   const reqRef = useAudRef(0);
+  // The table. The column list needs the counts of the last answer, so the
+  // hook is built first and gets the columns again on every render.
+  const facetsC0 = (res && res.facets.categories) || {};
+  const t = useQhTable(qhAuditCols(facetsC0, res && res.facets.actions), { server: true, defaultSort: { key: 'time', dir: 'desc' } });
+  const kindF = t.filters.kind;
+  const cats = (kindF && kindF.picked) || [];
+  const setCats = (v) => t.setPicked('kind', v);
+  const kinds = qhAuditKinds(kindF);
+  const kindNone = !!kinds && kinds.length === 0;
+  const actsPicked = (t.filters.action && t.filters.action.picked) || [];
+  // The text boxes wait for typing to stop, as the search does. A pick or a
+  // sort applies at once.
+  const colNow = JSON.stringify(qhAuditColText(t.filters));
+  const [colText, setColText] = useAud('{}');
+  useAudEf(() => { const h = setTimeout(() => setColText(colNow), 260); return () => clearTimeout(h); }, [colNow]);
+  const colOn = colText !== '{}';
+  const sortKey = (t.sort && t.sort.key) || 'time';
+  const sortDir = (t.sort && t.sort.dir) || 'desc';
 
   // The search is server-side over the whole table (actor, requester, target,
   // database, action, SQL and payload), so it is debounced and it OWNS the
@@ -408,7 +467,11 @@ function AuditView({ st }) {
 
   const params = () => ({
     q: term || undefined,
-    categories: cats.length ? cats : undefined,
+    categories: kinds && kinds.length ? kinds : undefined,
+    cols: colOn ? JSON.parse(colText) : undefined,
+    actions: actsPicked.length ? actsPicked : undefined,
+    sort: sortKey === 'time' && sortDir === 'desc' ? undefined : sortKey,
+    dir: sortKey === 'time' && sortDir === 'desc' ? undefined : sortDir,
     effects: effs.length ? effs : undefined,
     actorKinds: acts.length ? acts : undefined,
     outcomes: outs.length ? outs : undefined,
@@ -419,17 +482,22 @@ function AuditView({ st }) {
 
   useAudEf(() => {
     const id = ++reqRef.current;
+    // A Kind text that names no kind keeps no row. The server has no word for
+    // "no kind", so the screen says it without a call.
+    if (kindNone) { setRows([]); setBusy(false); setErr(false); return; }
     setBusy(true); setErr(false);
     window.qhApi.adminAuditSearch(params())
       .then(r => { if (id !== reqRef.current) return; setRes(r); setRows(r.rows || []); setBusy(false); })
       .catch(() => { if (id !== reqRef.current) return; setErr(true); setBusy(false); });
-  }, [term, cats.join(','), effs.join(','), acts.join(','), outs.join(','), days, include.join(',')]);
+  }, [term, (kinds || []).join(','), kindNone, effs.join(','), acts.join(','), outs.join(','), days, include.join(','),
+      colText, actsPicked.join(','), sortKey, sortDir]);
 
+  const hasMore = !!res && !kindNone && (res.cursor != null || res.nextOffset != null);
   const more = () => {
-    if (!res || !res.cursor || busy) return;
+    if (!hasMore || busy) return;
     const id = reqRef.current;
     setBusy(true);
-    window.qhApi.adminAuditSearch({ ...params(), cursor: res.cursor })
+    window.qhApi.adminAuditSearch({ ...params(), ...(res.nextOffset != null ? { offset: res.nextOffset } : { cursor: res.cursor }) })
       .then(r => { if (id !== reqRef.current) return; setRes(r); setRows(x => x.concat(r.rows || [])); setBusy(false); })
       .catch(() => setBusy(false));
   };
@@ -437,6 +505,23 @@ function AuditView({ st }) {
   // Up and Down walk the list and open each row in the rail, Escape closes it.
   // Reading an audit trail is mostly "next, next, next" and a mouse is slow at it.
   const listRef = useAudRef(null);
+  // The day headers stick under the header block, at --aud-head-h. The height
+  // of the block changes with the theme (58px or 64px). So the
+  // list measures it, and the CSS value is only the start value.
+  const headRef = useAudRef(null);
+  useAudEf(() => {
+    const head = headRef.current, list = listRef.current;
+    if (!head || !list) return undefined;
+    const put = () => {
+      const h = Math.round(head.getBoundingClientRect().height);
+      if (h > 0) list.style.setProperty('--aud-head-h', h + 'px');   // 0 = not laid out yet
+    };
+    put();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(put);
+    ro.observe(head);
+    return () => ro.disconnect();
+  }, []);
   const onListKey = (e) => {
     if (e.key === 'Escape' && sel) { setSel(null); return; }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
@@ -451,14 +536,14 @@ function AuditView({ st }) {
     if (hit) setSel(hit);
   };
   const toggle = (arr, set, v) => set(arr.includes(v) ? arr.filter(x => x !== v) : arr.concat([v]));
-  const filtered = cats.length > 0 || effs.length > 0 || acts.length > 0 || outs.length > 0;
+  const filtered = !!kinds || effs.length > 0 || acts.length > 0 || outs.length > 0 || actsPicked.length > 0;
   const facetsC = (res && res.facets.categories) || {};
   const facetsE = (res && res.facets.effects) || {};
   const facetsA = (res && res.facets.actorKinds) || {};
   const facetsO = (res && res.facets.outcomes) || {};
   const excl = (res && res.exclusions) || [];
   const hiddenNow = excl.filter(x => !x.included);
-  const clearAll = () => { setCats([]); setEffs([]); setActs([]); setOuts([]); setQ(''); setTerm(''); setDays(0); };
+  const clearAll = () => { t.clear(); setColText('{}'); setEffs([]); setActs([]); setOuts([]); setQ(''); setTerm(''); setDays(0); };
   // Computed from the facets rather than hardcoded to the auto-approver: if the
   // shape of the fleet changes and jobs become the majority, the sentence
   // follows the data instead of asserting last quarter's fact.
@@ -472,13 +557,14 @@ function AuditView({ st }) {
   // Day headers give the list a spine. Most sessions are somebody looking for
   // one event, and "which day am I in" is the orientation a flat 8,000-row list
   // never provides.
+  const byTime = sortKey === 'time';
   const grouped = [];
   // Deliberately NOT counted per day: the number would be "how many of this day
   // I have loaded so far", which is not a fact about the day. The scope line
   // owns the counting, and a half-true number is what this round removes.
   rows.forEach(r => {
-    const k = audDayKey(r.time);
-    if (!grouped.length || grouped[grouped.length - 1].k !== k) grouped.push({ k, label: audDayLabel(r.time), rows: [] });
+    const k = byTime ? audDayKey(r.time) : 'all';
+    if (!grouped.length || grouped[grouped.length - 1].k !== k) grouped.push({ k, label: byTime ? audDayLabel(r.time) : null, rows: [] });
     grouped[grouped.length - 1].rows.push(r);
   });
 
@@ -596,17 +682,17 @@ function AuditView({ st }) {
       {res && (
         <div className="qh-audscope">
           <div className="qh-audscope-l">
-            <span className="qh-audscope-n">{audNum(res.matched)}</span>
+            <span className="qh-audscope-n">{audNum(kindNone ? 0 : res.matched)}</span>
             <span>
-              {filtered || term
-                ? <>of <b>{audNum(res.total)}</b> rows{term && <> matching “{term}”</>}{filtered && <> in the selected slice</>}</>
+              {filtered || term || colOn
+                ? <>of <b>{audNum(res.total)}</b> rows{term && <> matching “{term}”</>}{colOn && <> that pass the column filters</>}{filtered && <> in the selected slice</>}</>
                 : hiddenNow.length
                   ? <>of <b>{audNum(res.grandTotal)}</b> rows</>
                   : <>rows — everything the trail holds</>}
               {' · '}{res.actionTypes.total} action types
               {res.actionTypes.unclassified > 0 && <>, <b>{res.actionTypes.unclassified}</b> of them with no category yet</>}
             </span>
-            {(filtered || term || days) ? <button className="qh-linkbtn" onClick={clearAll}>Clear</button> : null}
+            {(filtered || term || days || colOn) ? <button className="qh-linkbtn" onClick={clearAll}>Clear</button> : null}
           </div>
           {/* The declared exclusions, as a LIST rather than a sentence each: a
               third one will arrive, and the line has to stay honest without
@@ -642,7 +728,7 @@ function AuditView({ st }) {
           Volume is not a reason to hide an authorisation event. It is a reason
           to state it and make the split one click — which also turns the
           monotonous default list into the most useful sentence on the screen. */}
-      {res && !filtered && !term && machineShare && (
+      {res && !filtered && !term && !colOn && machineShare && (
         <div className="qh-audfinding">
           <span><b>{machineShare.pct}%</b> of this — {audNum(machineShare.rows)} rows — {machineShare.kind === 'auto'
             ? <>was approved by the <b>auto-approver</b>, with nobody looking.</>
@@ -654,8 +740,10 @@ function AuditView({ st }) {
 
       <div className="qh-audsplit">
         <div className="qh-audlist" ref={listRef} onKeyDown={onListKey}>
-          <div className="qh-audhead" aria-hidden="true">
-            <span>Time</span><span>Kind</span><span>Action</span><span>Target</span><span>Details</span><span>Who</span><span className="qh-audreq">Request</span>
+          {/* The standard table header (2026-12-02): labels that sort, then the
+              column filters. One sticky block, so the day headers stick under it. */}
+          <div className="qh-audthead" ref={headRef}>
+            <QhTableHead t={t} rows={rows} grid headClass="qh-audhead" filterClass="qh-audfilt" />
           </div>
           {err && <div className="qh-aempty"><div>Could not load the trail.</div><button className="qh-btn qh-btn-sm" onClick={() => setDays(d => d)}>Retry</button></div>}
           {/* A search that matches nothing and a filter that matches nothing are
@@ -669,7 +757,14 @@ function AuditView({ st }) {
               <button className="qh-btn qh-btn-sm" onClick={() => { setQ(''); setTerm(''); }}>Clear the search</button>
             </div>
           )}
-          {!err && !busy && rows.length === 0 && !term && (
+          {!err && !busy && rows.length === 0 && !term && (colOn || kindNone || actsPicked.length > 0) && (
+            <div className="qh-aempty">
+              <div>No rows pass the column filters{days ? ' in the last ' + days + ' days' : ''}.</div>
+              <div className="qh-audhint">The filters read every row on the server, not only the rows on the screen.</div>
+              <button className="qh-btn qh-btn-sm" onClick={() => { t.clear(); setColText('{}'); }}>Clear the column filters</button>
+            </div>
+          )}
+          {!err && !busy && rows.length === 0 && !term && !(colOn || kindNone || actsPicked.length > 0) && (
             <div className="qh-aempty">
               {/* For failures, zero is the good answer, so it is said that way. */}
               <div>{outs.includes('failed') ? 'No failed requests' : 'No rows of this kind'}{days ? ' in the last ' + days + ' days' : ''}.</div>
@@ -679,13 +774,13 @@ function AuditView({ st }) {
           )}
           {grouped.map(g => (
             <div key={g.k} className="qh-audday">
-              <div className="qh-audday-h">{g.label}</div>
+              {g.label && <div className="qh-audday-h">{g.label}</div>}
               {g.rows.map(r => (
                 <button key={r.id} data-id={r.id}
                         aria-current={sel && sel.id === r.id ? 'true' : undefined}
                         className={'qh-audrow' + (sel && sel.id === r.id ? ' is-sel' : '') + (r.outcome === 'failed' ? ' is-failed' : '')}
                         onClick={() => setSel(r)}>
-                  <span className="qh-audtime">{audTime(r.time)}</span>
+                  <span className="qh-audtime">{audTime(r.time)}{!byTime && <span className="qh-auddate">{audDate(r.time)}</span>}</span>
                   <span className={'qh-audcat is-' + r.category} title={QH_AUD_CATS[r.category].hint}>{QH_AUD_CATS[r.category].label}</span>
                   <span className="qh-audlabel">
                     {r.actionLabel || r.action}
@@ -714,10 +809,10 @@ function AuditView({ st }) {
             </div>
           ))}
           {busy && <div className="qh-audbusy">Loading…</div>}
-          {!busy && res && res.cursor && (
+          {!busy && hasMore && (
             <button className="qh-btn qh-btn-sm qh-audmore" onClick={more}>Load more · {audNum(res.matched - rows.length)} left</button>
           )}
-          {!busy && res && !res.cursor && rows.length > 0 && (
+          {!busy && res && !hasMore && rows.length > 0 && (
             <div className="qh-audend">End of the trail for this filter — all {audNum(rows.length)} rows shown.</div>
           )}
         </div>
@@ -727,4 +822,4 @@ function AuditView({ st }) {
   );
 }
 
-Object.assign(window, { qhAuditCsv, qhAuditCsvName, qhAuditDownload, AuditView, AudDetail, AuditInsight, audInsightLine,QH_AUD_CATS, QH_AUD_EFFECTS, QH_AUD_ACTORS, QH_AUD_OUTCOMES });
+Object.assign(window, { qhAuditCsv, qhAuditCsvName, qhAuditDownload, AuditView, AudDetail, AuditInsight, audInsightLine, qhAuditCols, qhAuditKinds, qhAuditColText, QH_AUD_CATS, QH_AUD_EFFECTS, QH_AUD_ACTORS, QH_AUD_OUTCOMES });

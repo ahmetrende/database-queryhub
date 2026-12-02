@@ -1627,12 +1627,23 @@
      container, so the sticky column and day headers never stuck. Clip keeps the
      rounded corners and leaves the page as the scroller. The container type lets
      the row drop its Details column when the list is narrow (the rail holds it). */
-  .qh-audlist { --aud-cols: 66px 104px minmax(150px, 240px) minmax(110px, 200px) minmax(0, 1fr) 150px 60px;
+  .qh-audlist { --aud-cols: 66px 104px minmax(150px, 240px) minmax(110px, 200px) minmax(0, 1fr) 150px 64px;
     min-width: 0; border: 1px solid var(--stroke-light); border-radius: var(--r-md); overflow: clip; background: var(--bg-white); container-type: inline-size; }
   /* Column names, so the middle of the row says what it is. Sticky above the day
      headers. Decoration for sighted readers only: the rows are buttons. */
-  .qh-audhead { position: sticky; top: 0; z-index: 3; display: grid; grid-template-columns: var(--aud-cols); gap: 12px; padding: 7px 14px; background: var(--bg-white); border-bottom: 1px solid var(--stroke-medium); font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--fg-tertiary); }
-  .qh-audday-h { position: sticky; top: 28px; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 6px 14px; background: var(--bg-light); border-bottom: 1px solid var(--stroke-light); font-size: 11px; font-weight: 700; color: var(--fg-secondary); }
+  /* The header and the column filters stick as one block (the standard table,
+     2026-12-02). --aud-head-h is its height, so the day headers stick under it.
+     62px is the start value: AuditView measures the block and sets the real one. */
+  .qh-audlist { --aud-head-h: 62px; }
+  .qh-audthead { position: sticky; top: 0; z-index: 3; background: var(--bg-white); border-bottom: 1px solid var(--stroke-medium); }
+  .qh-audhead { display: grid; grid-template-columns: var(--aud-cols); gap: 12px; padding: 7px 14px 4px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--fg-tertiary); }
+  .qh-audfilt { display: grid; grid-template-columns: var(--aud-cols); gap: 12px; padding: 0 14px 7px; }
+  /* The grid sets each column width. Request is 60px to 64px wide: with a
+     smaller side padding, the word Filter stays whole in its box. */
+  .qh-audfilt .qh-st-in { padding: 0 6px; }
+  .qh-audfilt .qh-st-fcell > .qh-st-in { min-width: 0; }
+  .qh-auddate { display: block; font-size: 10px; color: var(--fg-tertiary); }
+  .qh-audday-h { position: sticky; top: var(--aud-head-h); z-index: 2; display: flex; align-items: center; gap: 8px; padding: 6px 14px; background: var(--bg-light); border-bottom: 1px solid var(--stroke-light); font-size: 11px; font-weight: 700; color: var(--fg-secondary); }
   .qh-audday-n { color: var(--fg-tertiary); font-weight: 500; font-variant-numeric: tabular-nums; }
   .qh-audrow { display: grid; grid-template-columns: var(--aud-cols); gap: 12px; align-items: baseline; width: 100%; padding: 8px 14px; background: none; border: 0; border-bottom: 1px solid var(--stroke-light); font: inherit; text-align: left; cursor: pointer; }
   .qh-audrow:hover { background: var(--adaptive-light); }
@@ -1708,8 +1719,8 @@
   .qh-audimmutable { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--stroke-light); font-size: 11px; color: var(--fg-tertiary); }
   /* A narrow list loses its Details column: the rail holds the same facts. */
   @container (max-width: 880px) {
-    .qh-audrow, .qh-audhead { grid-template-columns: 62px 96px minmax(160px, 1fr) minmax(80px, 130px) minmax(80px, 120px) 52px; }
-    .qh-audsum, .qh-audhead span:nth-child(5) { display: none; }
+    .qh-audrow, .qh-audhead, .qh-audfilt { grid-template-columns: 62px 96px minmax(160px, 1fr) minmax(80px, 130px) minmax(80px, 120px) 60px; }
+    .qh-audsum, .qh-audhead > :nth-child(5), .qh-audfilt > :nth-child(5) { display: none; }
     /* A failed row keeps its error, on a second line: the error is why the row is here. */
     .qh-audrow.is-failed .qh-audsum.is-error { display: block; grid-column: 3 / -1; grid-row: 2; }
   }
@@ -1925,8 +1936,10 @@
   .qh-gra-bar { display: flex; align-items: center; gap: 12px; }
   .qh-gra-shown { font-size: 12px; color: var(--fg-tertiary); }
   .qh-gra-table { background: var(--bg-white); border: 1px solid var(--stroke-medium); border-radius: var(--r-sm); overflow: hidden; }
-  .qh-gra-head, .qh-gra-rowbtn { display: grid; grid-template-columns: minmax(160px, 1.2fr) minmax(200px, 1.6fr) minmax(140px, 1fr) 96px; gap: 12px; align-items: start; }
-  .qh-gra-head { padding: 8px 14px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--fg-tertiary); background: var(--bg-light); border-bottom: 1px solid var(--stroke-medium); }
+  .qh-gra-head, .qh-gra-colfilter, .qh-gra-rowbtn { display: grid; grid-template-columns: minmax(160px, 1.2fr) minmax(200px, 1.6fr) minmax(140px, 1fr) 96px; gap: 12px; align-items: start; }
+  /* The standard table (2026-12-02): the labels sort, and the filter row under them shares the grid. */
+  .qh-gra-head { padding: 8px 14px 4px; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--fg-tertiary); background: var(--bg-light); }
+  .qh-gra-colfilter { padding: 0 14px 8px; background: var(--bg-light); border-bottom: 1px solid var(--stroke-medium); }
   .qh-gra-row + .qh-gra-row { border-top: 1px solid var(--stroke-light); }
   .qh-gra-rowbtn { width: 100%; padding: 10px 14px; font-family: inherit; text-align: left; color: var(--fg-primary); background: transparent; border: 0; cursor: pointer; }
   .qh-gra-rowbtn:hover, .qh-gra-row.is-open .qh-gra-rowbtn { background: var(--adaptive-light); }
@@ -1961,7 +1974,7 @@
   .qh-gra-foot { font-size: 12.5px; color: var(--fg-tertiary); }
   .qh-gra-bulkbtn { margin-left: auto; }
   @media (max-width: 760px) {
-    .qh-gra-head { display: none; }
+    .qh-gra-head, .qh-gra-colfilter { display: none; }
     .qh-gra-rowbtn { grid-template-columns: 1fr; gap: 6px; }
     .qh-gra-filters .qh-search { margin-left: 0; min-width: 0; flex: 1 1 100%; }
   }
@@ -2114,10 +2127,44 @@
   .qh-tagrow .qh-seg { flex: 1; }
   .qh-tagrow-k { width: 60px; flex-shrink: 0; font-family: var(--qh-mono); font-size: 11.5px; color: var(--fg-tertiary); }
   .qh-tagnew { margin-top: 7px; font-size: 11.5px; line-height: 1.45; color: var(--fg-warning); text-wrap: pretty; }
-  .qh-sort-th { cursor: pointer; user-select: none; white-space: nowrap; }
-  .qh-sort-th:hover { color: var(--fg-secondary); }
-  .qh-sort-th.is-sorted { color: var(--fg-accent); }
-  .qh-sort-arw { font-size: 10px; }
+  /* ---------- The standard table (2026-12-02, qh-table.jsx) ----------
+     One header row of labels that sort, one row of column filters. Every list
+     table uses it (docs/DESIGN.md "The standard table"). Tokens only, so the
+     dark theme needs no partner rules. */
+  .qh-st-sort { display: inline-flex; align-items: center; gap: 4px; padding: 0; background: none; border: 0; border-radius: var(--r-2xs); font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; cursor: pointer; white-space: nowrap; text-align: left; }
+  .qh-st-sort:hover { color: var(--fg-secondary); }
+  .qh-st-sort.is-sorted { color: var(--fg-accent); }
+  .qh-st-sort:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--brand-adaptive-medium); }
+  .qh-st-idle { display: inline-flex; opacity: 0; }
+  .qh-st-sort:hover .qh-st-idle, .qh-st-sort:focus-visible .qh-st-idle { opacity: 0.7; }
+  .qh-atable .qh-st-hr > th { border-bottom: 0; padding-bottom: 4px; }
+  .qh-atable .qh-st-fr > td { padding: 0 12px 8px; border-bottom: 1px solid var(--stroke-medium); vertical-align: top; font-weight: 400; }
+  .qh-st-fcell { min-width: 0; }
+  .qh-st-in { width: 100%; min-width: 0; box-sizing: border-box; height: 26px; padding: 0 8px; background: var(--bg-white); border: 1px solid var(--stroke-medium); border-radius: var(--r-xs); font-family: inherit; font-size: 12px; font-weight: 400; letter-spacing: normal; text-transform: none; color: var(--fg-primary); outline: none; }
+  .qh-st-in::placeholder { color: var(--fg-tertiary); }
+  .qh-st-in:focus { border-color: var(--stroke-accent); box-shadow: 0 0 0 2px var(--brand-adaptive-medium); }
+  /* A floor for the filter boxes: on a narrow screen the table scrolls sideways
+     instead of squeezing a box until no text fits in it. */
+  .qh-st-fcell > .qh-st-in { min-width: 56px; }
+  .qh-st-combo { display: flex; min-width: 84px; }
+  .qh-st-combo .qh-st-in { flex: 1; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+  .qh-st-combo.is-picked .qh-st-in::placeholder { color: var(--fg-accent); }
+  .qh-st-open { display: inline-flex; align-items: center; gap: 3px; flex: none; height: 26px; padding: 0 6px; background: var(--bg-light); border: 1px solid var(--stroke-medium); border-left: 0; border-radius: 0 var(--r-xs) var(--r-xs) 0; font-family: inherit; color: var(--fg-secondary); cursor: pointer; }
+  .qh-st-open:hover { background: var(--adaptive-light); }
+  .qh-st-open:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--brand-adaptive-medium); }
+  .qh-st-combo.is-picked .qh-st-open { color: var(--fg-accent); background: var(--brand-adaptive-light); }
+  .qh-st-n { font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .qh-st-pop { position: fixed; z-index: 1000; max-width: 360px; max-height: 300px; overflow-y: auto; padding: 4px; display: flex; flex-direction: column; background: var(--bg-white); border: 1px solid var(--stroke-medium); border-radius: var(--r-md); box-shadow: var(--shadow-medium); }
+  .qh-st-pop.is-up { transform: translateY(-100%); }
+  .qh-st-opt { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: var(--r-sm); font-size: 12.5px; font-weight: 400; color: var(--fg-primary); cursor: pointer; }
+  .qh-st-opt:hover { background: var(--adaptive-light); }
+  .qh-st-opt input { margin: 0; accent-color: var(--brand-green); }
+  .qh-st-optl { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .qh-st-optn { color: var(--fg-tertiary); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .qh-st-none { padding: 8px 10px; font-size: 12px; color: var(--fg-tertiary); }
+  .qh-st-foot { margin-top: 4px; padding: 6px 8px 4px; border-top: 1px solid var(--stroke-light); }
+  .qh-st-note { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; margin: 0 0 8px; font-size: 12px; color: var(--fg-secondary); }
+  .qh-st-nomatch { padding: 18px 12px; text-align: center; font-size: 12.5px; color: var(--fg-tertiary); }
   .qh-conntable td { vertical-align: middle; }
   .qh-conn-namecell { display: flex; align-items: center; gap: 8px; font-size: 13px; }
   .qh-conn-namecell b { font-weight: 600; color: var(--fg-primary); }
@@ -2693,7 +2740,7 @@
   .qh-conntable .qh-conn-dbgrid td { overflow: visible; }
   .qh-conn-dbgrid th { text-transform: none; letter-spacing: 0; color: var(--fg-secondary); background: var(--bg-light); }
   .qh-conn-dbgrid td .qh-tier { margin-left: 6px; }
-  .qh-conn-dbgrid th { position: sticky; top: 0; text-align: left; font-weight: 500; font-size: 11.5px; padding: 4px 10px; border: 1px solid var(--stroke-light); cursor: pointer; white-space: nowrap; user-select: none; }
+  .qh-conn-dbgrid th { position: sticky; top: 0; text-align: left; font-weight: 500; font-size: 11.5px; padding: 4px 10px; border: 1px solid var(--stroke-light); white-space: nowrap; }
   .qh-conn-dbgrid td { padding: 3px 10px; border: 1px solid var(--stroke-light); white-space: nowrap; }
   .qh-conn-dbgrid th.qh-tright, .qh-conn-dbgrid td.qh-tright { text-align: right; font-variant-numeric: tabular-nums; }
   .qh-owner-list { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 12px; }
