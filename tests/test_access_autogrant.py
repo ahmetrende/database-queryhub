@@ -64,6 +64,8 @@ class FakeConn:
         return self
 
     def fetchone(self):
+        if "FROM requesters" in self.executed[-1][0]:
+            return getattr(self, "requester", {"enabled": True})
         return self._fetches.pop(0)
 
     def sql_containing(self, fragment):

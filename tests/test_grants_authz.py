@@ -88,6 +88,9 @@ class _Cur:
     def fetchone(self):
         return {"inserted": True, "mode": "ro", "allowed_databases": None}
 
+    def fetchall(self):
+        return []                              # nobody is disabled here
+
 
 class _Txn:
     def __init__(self, cur):

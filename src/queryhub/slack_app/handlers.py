@@ -3945,6 +3945,16 @@ def handle_grant_submission(ack: Ack, body: dict, client: WebClient) -> None:
             grants.check_waiver_end(auto_tier, expires_at)
         except auto_approve_limits.EndRefused as e:
             errors[admin_grant.B_ENDS] = e.message
+    if grantees and admin_grant.B_USER not in errors:
+        # A grant never enables anyone. Said beside the user picker, before
+        # any write. `grants.grant` checks again under a row lock.
+        off = grants.find_disabled_people(list(grantees))
+        if off:
+            who = ", ".join(f"<@{p['principal']}>" for p in off)
+            errors[admin_grant.B_USER] = (
+                f"{who} is disabled. Enable the person first, then grant "
+                "access." if len(off) == 1 else
+                f"{who} are disabled. Enable them first, then grant access.")
     if errors:
         ack({"response_action": "errors", "errors": errors})
         return
@@ -3964,6 +3974,7 @@ def handle_grant_submission(ack: Ack, body: dict, client: WebClient) -> None:
     # one transaction, so a failure never leaves one without the other.
     granted: list[str] = []
     failed: list[str] = []
+    refused: list[str] = []
     waived: list[dict] = []
     for grantee in grantees:
         try:
@@ -3987,6 +3998,11 @@ def handle_grant_submission(ack: Ack, body: dict, client: WebClient) -> None:
                                   expires_at=expires_at)
             granted.append(f"<@{grantee}>"
                            + (" (whitelisted)" if whitelisted else ""))
+        except grants.PersonDisabled:
+            # Backstop for a person disabled after the modal check. A grant
+            # never enables anyone.
+            log.info("grant: refused for %s, the person is disabled", grantee)
+            refused.append(f"<@{grantee}>")
         except Exception:
             log.exception("grant: failed for %s", grantee)
             failed.append(f"<@{grantee}>")
@@ -3999,6 +4015,9 @@ def handle_grant_submission(ack: Ack, body: dict, client: WebClient) -> None:
            else ":x: The bot wrote no grant.")
     if auto_tier and granted:
         msg += "\n" + _grant_waiver_summary(auto_tier, waived)
+    if refused:
+        msg += (f"\n:no_entry: Not granted, the person is disabled: "
+                f"{', '.join(refused)}. Enable the person first.")
     if failed:
         msg += f"\n:warning: The grant failed for {', '.join(failed)}. See the bot logs."
     notifications.dm_requester(client, user["id"], msg)

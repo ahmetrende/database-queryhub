@@ -379,6 +379,56 @@ def _write_waivers(cur, *, plan: list[dict], tier: str, granter_id: str,
     return {"tier": tier, "written": written, "skipped": skipped}
 
 
+class PersonDisabled(Exception):
+    """A grant was asked for a disabled person. A grant never enables anyone.
+
+    `people` is a list of {"principal", "name"}. `message` is the text for a
+    user: it names the people and says what to do."""
+
+    def __init__(self, people: list[dict]):
+        self.people = people
+        names = [p.get("name") or p["principal"] for p in people]
+        if len(names) == 1:
+            self.message = ("This person is disabled. Enable the person "
+                            "first, then grant access.")
+        else:
+            self.message = (f"These people are disabled: {', '.join(names)}. "
+                            "Enable them first, then grant access.")
+        super().__init__(self.message)
+
+
+def disabled_people(cur, principal_ids: list[str], lock: bool = True) -> list[dict]:
+    """The disabled people among `principal_ids`, as {"principal", "name"}.
+
+    Disabled means a `requesters` row with enabled = FALSE, and the person is
+    not an admin (the rule of `service_writes.person_state`). A person with no
+    row is new and is not listed. With `lock` the rows are locked, so a
+    concurrent disable waits for the caller's transaction."""
+    ids = list(dict.fromkeys(principal_ids))
+    if not ids:
+        return []
+    cur.execute(
+        "SELECT slack_user_id, name FROM requesters "
+        " WHERE slack_user_id = ANY(%s) AND NOT enabled "
+        " ORDER BY slack_user_id" + (" FOR UPDATE" if lock else ""),
+        (ids,))
+    rows = cur.fetchall() or []
+    if not rows:
+        return []
+    from . import admins   # lazy: admins imports this module's neighbours
+    return [{"principal": r["slack_user_id"], "name": r.get("name")}
+            for r in rows if not admins.is_admin(r["slack_user_id"])]
+
+
+def find_disabled_people(principal_ids: list[str]) -> list[dict]:
+    """Read-only `disabled_people` in its own transaction, with no row lock.
+
+    For a pre-check that runs before the grant itself, for example the Slack
+    modal. The grant still checks again, under a lock."""
+    with db.transaction() as cur:
+        return disabled_people(cur, principal_ids, lock=False)
+
+
 def grant(
     *,
     granter_id: str,
@@ -393,11 +443,15 @@ def grant(
     expires_at=None,
     auto_approve_tier: str | None = None,
 ) -> dict:
-    """Whitelist (upsert enabled requester) + upsert the user_target_grants
-    row + audit, in one transaction. `grantee_profile` carries name / email
-    / tz pulled from Slack so a freshly-whitelisted user gets a complete
-    row. `databases` None/empty = all databases on the target. Returns a
-    summary dict.
+    """Whitelist a NEW person (create an enabled requester row) + upsert the
+    user_target_grants row + audit, in one transaction. `grantee_profile`
+    carries name / email / tz pulled from Slack so a freshly-whitelisted user
+    gets a complete row. `databases` None/empty = all databases on the
+    target. Returns a summary dict.
+
+    A grant never enables anyone. It raises PersonDisabled, before anything is
+    written, when the grantee is a disabled person (a disabled requester who
+    is not an admin). Only the People screen "Enable" turns a person on.
 
     When `notify` (default), the grantee gets a DM that they were granted
     access — so ANY grant path (a script, a one-off, the Slack modal)
@@ -489,7 +543,8 @@ def grant_in(cur, *, granter_id: str, granter_name: str | None, grantee_id: str,
 
     `granter_id` is the person who decided: the row's `granted_by`. The audit
     actor is `audit_actor_id` when it is set, for example `svc:<name>`.
-    Returns (the grant row, whitelisted_now)."""
+    Returns (the grant row, whitelisted_now). Raises PersonDisabled when the
+    grantee is disabled: a grant never enables a person."""
     if target_id in control_plane_target_ids():
         raise PermissionError(
             "This target is the bot's own control-plane database; granting "
@@ -516,7 +571,15 @@ def _write_grant(cur, *, granter_id, granter_name, grantee_id, grantee_profile,
     intended. `grant()` keeps its own transaction for the single case.
 
     `audit_extra` is merged into the audit row's details. The audit actor is
-    the granter unless `audit_actor_id` names another one."""
+    the granter unless `audit_actor_id` names another one.
+
+    A grant never enables a person. Raises PersonDisabled, before any write,
+    when the grantee is disabled. A person with no `requesters` row is new:
+    the grant creates the row, enabled. Only the People screen "Enable"
+    turns a disabled person back on."""
+    off = disabled_people(cur, [grantee_id])
+    if off:
+        raise PersonDisabled(off)
     name = grantee_profile.get("name")
     email = grantee_profile.get("email")
     tz = grantee_profile.get("tz")
@@ -528,8 +591,7 @@ def _write_grant(cur, *, granter_id, granter_name, grantee_id, grantee_profile,
         "   bypass_team_grants) "
         "VALUES (%s, %s, %s, TRUE, NOW(), %s, %s, FALSE) "
         "ON CONFLICT (slack_user_id) DO UPDATE "
-        "  SET enabled = TRUE, "
-        "      email = COALESCE(requesters.email, EXCLUDED.email), "
+        "  SET email = COALESCE(requesters.email, EXCLUDED.email), "
         "      name  = COALESCE(requesters.name,  EXCLUDED.name), "
         "      tz    = COALESCE(requesters.tz,    EXCLUDED.tz) "
         "RETURNING (xmax = 0) AS inserted",
@@ -597,6 +659,10 @@ def grant_many(
     `auto_approve` outcome, since what already covers one person says nothing
     about the next.
 
+    Raises PersonDisabled, before any grant is written, when one or more of
+    the grantees are disabled. The error names all of them. A grant never
+    enables a person.
+
     `grantees` is (principal_id, profile) pairs. Notifications are sent AFTER
     the commit, one DM per grantee, and a failure to notify never rolls a
     written grant back — the access exists whether or not Slack was reachable.
@@ -616,6 +682,11 @@ def grant_many(
     results: list[dict] = []
     with db.transaction() as cur:
         cur.execute("SET LOCAL app.auth_dm_suppress = 'on'")
+        # One check for everyone, before any write: a refusal names all the
+        # disabled people at once, and nothing is written.
+        off = disabled_people(cur, [gid for gid, _profile in grantees])
+        if off:
+            raise PersonDisabled(off)
         for gid, profile in grantees:
             plan = plans.get(gid)
             row, whitelisted_now = _write_grant(

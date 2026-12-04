@@ -286,7 +286,8 @@ def _auto_grant(cur, row: dict, decided_by_slack_id: str,
          "expires_at": datetime | None}     # "expires_at" only when applied
 
     Conservative by design (see module docstring). An unknown target is
-    skipped. An active grant at a different tier is skipped: the code never
+    skipped. A disabled person is skipped too (reason `person_disabled`).
+    An active grant at a different tier is skipped: the code never
     upgrades or downgrades one silently. A same-tier grant gets the databases
     merged (None = all absorbs) and keeps its end date. A revoked or lapsed
     grant is replaced by a fresh one that ends at `end`. `end` is the answer of
@@ -312,15 +313,29 @@ def _auto_grant(cur, row: dict, decided_by_slack_id: str,
     tier = requested_tier_of(row)
     new_dbs = [row["database_name"]] if row.get("database_name") else None
 
-    # Whitelist safety net: a grant is useless without an enabled requesters
-    # row. Requesters are normally already whitelisted (both surfaces gate on
-    # it), so this is a no-op upsert that never downgrades existing fields.
+    # A disabled person gets no grant. A grant never enables anyone: only the
+    # People screen "Enable" does. Refused as a REASON, like control_plane, so
+    # the request stays decidable. The row lock makes a concurrent disable wait.
+    # An admin counts as enabled, the rule of `service_writes.person_state`.
+    res = cur.execute(
+        "SELECT enabled FROM requesters WHERE slack_user_id = %s FOR UPDATE",
+        (uid,))
+    person = res.fetchone()
+    if person is not None and not person["enabled"]:
+        from . import admins
+        if not admins.is_admin(uid):
+            return {"applied": False, "reason": "person_disabled",
+                    "mode": None, "databases": None}
+
+    # Whitelist safety net for a NEW person: a grant is useless without a
+    # requesters row. Requesters are normally already whitelisted (both
+    # surfaces gate on it), so this is a no-op upsert that never downgrades
+    # existing fields and never enables a row.
     cur.execute(
         "INSERT INTO requesters (slack_user_id, name, enabled, added_by) "
         "VALUES (%s, %s, TRUE, %s) "
         "ON CONFLICT (slack_user_id) DO UPDATE "
-        "  SET enabled = TRUE, "
-        "      name = COALESCE(requesters.name, EXCLUDED.name)",
+        "  SET name = COALESCE(requesters.name, EXCLUDED.name)",
         (uid, row.get("requester_name"), decided_by_slack_id),
     )
 
