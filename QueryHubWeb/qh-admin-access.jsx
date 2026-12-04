@@ -2254,12 +2254,14 @@ function ScopeForm({ init, actor, st, onDone }) {
       {f.role !== 'super' && <><span className="qh-rolefield-l">Ends</span>
         <EndPick f={f} onChange={p => setF(x => ({ ...x, ...p }))} none keep={!!init.expiresAt} label="Scope end date" /></>}
       <span title={why || undefined}><button className="qh-btn qh-btn-primary qh-btn-sm" disabled={!!why} onClick={save}>{editing ? 'Save' : 'Add'}</button></span>
-      {editing && <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={onDone}>Cancel</button>}
+      <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={onDone}>Cancel</button>
       {say && <div className="qh-exp-note">{say}</div>}
       {f.role !== 'super' && f.ttl === 'keep' && init.expiresAt && <div className="qh-exp-note">The scope keeps its end: {qhFmt(init.expiresAt)}.</div>}
     </div>
   );
 }
+
+const QH_SCOPE_FORM_OPEN = 'Save or cancel the open form first.';
 
 function ScopesView({ st, user }) {
   const actor = 'dba.' + user.name.split(' ')[0].toLowerCase();
@@ -2269,6 +2271,9 @@ function ScopesView({ st, user }) {
   const [group, setGroup] = useAcc('none');
   const [removeId, setRemoveId] = useAcc(null);   // the scope whose remove confirm is open
   const blank = { admin: '', role: 'dba', canApprove: ['RO'], connections: '*' };
+  // One form at a time: while a form is open, Edit and Add admin wait. A second
+  // form used to replace the open one and drop what the admin typed in it.
+  const formOpen = adding || editId != null;
 
   const rows = st.scopes.filter(s => {
     const t = q.trim().toLowerCase(); if (!t) return true;
@@ -2293,7 +2298,9 @@ function ScopesView({ st, user }) {
         <td><div className="qh-tierrow">{s.canApprove.map(t => <TierBadge key={t} tier={t} sm />)}</div></td>
         <td className="qh-mono">{s.connections.join(', ')}</td>
         <td><EndChip iso={s.expiresAt} none="Permanent" /></td>
-        <td className="qh-tright"><div className="qh-rowacts"><button className="qh-rowbtn" onClick={() => { setEditId(s.id); setAdding(false); }}><AIcon.edit />Edit</button>{st.scopes.length > 1 && <button className="qh-revoke" onClick={() => setRemoveId(x => (x === s.id ? null : s.id))}>Remove</button>}</div></td>
+        <td className="qh-tright"><div className="qh-rowacts">{formOpen
+          ? <span title={QH_SCOPE_FORM_OPEN}><button className="qh-rowbtn" disabled><AIcon.edit />Edit</button></span>
+          : <button className="qh-rowbtn" onClick={() => setEditId(s.id)}><AIcon.edit />Edit</button>}{st.scopes.length > 1 && <button className="qh-revoke" onClick={() => setRemoveId(x => (x === s.id ? null : s.id))}>Remove</button>}</div></td>
       </tr>
       {removeId === s.id && <tr className="qh-editrow qh-revokerow"><td colSpan={6}>
         <InlineConfirm say={'Remove the admin scope of ' + s.admin + '? ' + s.admin + ' then cannot approve queries on ' + s.connections.join(', ') + '. You cannot undo this.'}
@@ -2308,7 +2315,9 @@ function ScopesView({ st, user }) {
     <div className="qh-apad">
       <div className="qh-aview-head">
         <div><div className="qh-aview-title">Admin scopes</div><div className="qh-aview-sub">Which admins may approve which tiers, on which connections. Edit any admin's reach.</div></div>
-        <button className="qh-btn qh-btn-primary qh-btn-sm" onClick={() => { setAdding(a => !a); setEditId(null); }}><AIcon.plus />Add admin</button>
+        {editId != null
+          ? <span title={QH_SCOPE_FORM_OPEN}><button className="qh-btn qh-btn-primary qh-btn-sm" disabled><AIcon.plus />Add admin</button></span>
+          : <button className="qh-btn qh-btn-primary qh-btn-sm" onClick={() => setAdding(a => !a)}><AIcon.plus />Add admin</button>}
       </div>
       {adding && <ScopeForm init={blank} actor={actor} st={st} onDone={() => setAdding(false)} />}
       <div className="qh-conn-controls">

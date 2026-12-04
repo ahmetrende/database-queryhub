@@ -2229,8 +2229,11 @@ function qhBlockerRanges(sql, blockers) {
 const QH_FROM_END = new Set(['WHERE', 'GROUP', 'HAVING', 'ORDER', 'LIMIT', 'OFFSET', 'FETCH', 'FOR',
   'WINDOW', 'UNION', 'INTERSECT', 'EXCEPT', 'RETURNING', 'OPTION', 'QUALIFY', 'SETTINGS', 'FORMAT',
   'PREWHERE', 'SAMPLE', 'FINAL']);
+// The ClickHouse join words (ANY, ALL, ASOF, SEMI, ANTI, GLOBAL, ARRAY, PASTE)
+// are here too: without them `users any left join` reads `any` as the alias.
 const QH_NOT_NAME = new Set([...QH_FROM_END, 'ON', 'USING', 'JOIN', 'INNER', 'LEFT', 'RIGHT', 'FULL',
-  'CROSS', 'NATURAL', 'OUTER', 'LATERAL', 'TABLESAMPLE', 'WITH', 'AS', 'SELECT', 'FROM', 'APPLY', 'ONLY']);
+  'CROSS', 'NATURAL', 'OUTER', 'LATERAL', 'TABLESAMPLE', 'WITH', 'AS', 'SELECT', 'FROM', 'APPLY', 'ONLY',
+  'ANY', 'ALL', 'ASOF', 'SEMI', 'ANTI', 'GLOBAL', 'ARRAY', 'PASTE']);
 // Clause words a select-list star cannot be behind, walking back to its SELECT.
 const QH_STAR_STOP = new Set(['FROM', 'WHERE', 'GROUP', 'HAVING', 'ORDER', 'LIMIT', 'OFFSET', 'UNION',
   'INTERSECT', 'EXCEPT', 'INTO', 'VALUES', 'SET', 'ON', 'USING', 'JOIN', 'RETURNING', 'WINDOW']);
@@ -2679,19 +2682,22 @@ function qhFromUnquote(t) {
 // { parts: [], alias, sub: { a, b }, cols }: its body is S[a] .. S[b - 1] and
 // `cols` holds the names of `x (c1, c2)`, else null. Every other caller needs
 // null for a subquery, so it stays off for them.
+// A SELECT at depth D starts the next statement (T-SQL needs no `;`), so the
+// search and the list stop there: `SELECT 1 SELECT a FROM t` gives the first
+// SELECT no FROM list.
 function qhReadFromList(S, depth, from, D, loose, subs) {
   let f = -1;
   for (let i = from; i < S.length; i++) {
     if (depth[i] < D) break;
     if (depth[i] > D || S[i].k !== 'word') continue;
     if (S[i].u === 'FROM') { f = i; break; }
-    if (QH_FROM_END.has(S[i].u)) break;
+    if (QH_FROM_END.has(S[i].u) || S[i].u === 'SELECT') break;
   }
   if (f < 0) return null;
   const F = [];
   for (let i = f + 1; i < S.length; i++) {
     if (depth[i] < D) break;
-    if (depth[i] === D && S[i].k === 'word' && QH_FROM_END.has(S[i].u)) break;
+    if (depth[i] === D && S[i].k === 'word' && (QH_FROM_END.has(S[i].u) || S[i].u === 'SELECT')) break;
     F.push({ t: S[i], d: depth[i] - D, x: i });
   }
 
@@ -4883,6 +4889,51 @@ function qhObjectNameAt(sql, caret, engineId) {
   return text.slice(toks[a].s, toks[b].e);
 }
 
+// Functions whose first argument is a date part or a unit, not a column:
+// `extract(year from x)`, T-SQL `DATEADD(day, 1, x)`, `TIMESTAMPDIFF(day, a, b)`.
+const QH_UNIT_FIRST = new Set(['EXTRACT', 'DATEADD', 'DATEDIFF', 'DATEDIFF_BIG', 'DATEPART', 'DATENAME',
+  'DATETRUNC', 'DATE_BUCKET', 'DATE_ADD', 'DATE_SUB', 'DATE_DIFF', 'TIMESTAMPADD', 'TIMESTAMPDIFF']);
+// MySQL takes a value first in these: `DATE_ADD(x, INTERVAL 1 DAY)`, `DATEDIFF(a, b)`.
+const QH_VALUE_FIRST_MYSQL = new Set(['DATE_ADD', 'DATE_SUB', 'DATEDIFF']);
+// T-SQL takes a type first in these: `CONVERT(date, x)`. MySQL takes the value first.
+const QH_TYPE_FIRST_MSSQL = new Set(['CONVERT', 'TRY_CONVERT']);
+// The words before the SELECT of the second and later branches of a set operation.
+const QH_SET_OP = new Set(['UNION', 'INTERSECT', 'EXCEPT', 'MINUS', 'ALL', 'DISTINCT']);
+// The clauses after the last branch of a set operation. They use its output names.
+const QH_SET_TAIL = new Set(['ORDER', 'LIMIT', 'OFFSET', 'FETCH']);
+// Words that start the next statement of a batch. T-SQL needs no `;` between two.
+const QH_NEXT_STATEMENT = new Set(['UPDATE', 'DELETE', 'INSERT', 'MERGE', 'EXEC', 'EXECUTE', 'DECLARE', 'SET', 'BEGIN']);
+
+// True when token j, at the depth of a query block, ends the block. The names
+// after it are not the block's: the next branch of a set operation, a clause of
+// the statement around the SELECT (`ON CONFLICT`, `RETURNING`, MySQL
+// `ON DUPLICATE KEY UPDATE`), or the next statement of a T-SQL batch.
+function qhEndsBlock(S, j, engineId) {
+  const t = S[j];
+  if (!t || t.k !== 'word') return false;
+  if (t.u === 'UNION' || t.u === 'INTERSECT' || t.u === 'EXCEPT' || t.u === 'RETURNING' || QH_NEXT_STATEMENT.has(t.u)) return true;
+  const next = S[j + 1];
+  if (t.u === 'ON') return !!next && (next.u === 'CONFLICT' || next.u === 'DUPLICATE');
+  if (t.u === 'GO') return engineId === 'mssql';
+  // `IF(a, b, c)` is a function in MySQL and ClickHouse. In T-SQL IF starts a statement.
+  if (t.u === 'IF') return engineId === 'mssql' || !next || next.v !== '(';
+  return false;
+}
+
+// True when the name at j follows a bracket or a number that is no select item:
+// `DISTINCT ON (a) a`, T-SQL `TOP 10 a` and `TOP (10) a`. The name is then a
+// column, not the implicit alias of the item before it.
+function qhAfterSelectModifier(S, depth, j) {
+  const prev = S[j - 1];
+  if (prev && prev.k === 'num') return !!S[j - 2] && S[j - 2].u === 'TOP';
+  if (!prev || prev.v !== ')') return false;
+  let open = j - 2;
+  while (open >= 0 && !(S[open].v === '(' && depth[open] === depth[j - 1])) open--;
+  if (open < 0) return false;
+  const a = S[open - 1], b = S[open - 2];
+  return !!a && (a.u === 'TOP' || (a.u === 'ON' && !!b && b.u === 'DISTINCT'));
+}
+
 // Qualify the names of every SELECT of the text, or of the statements that
 // touch the range [a, b] (Devart F4). For each query block whose FROM list
 // reads exactly:
@@ -4893,8 +4944,12 @@ function qhObjectNameAt(sql, caret, engineId) {
 // catalog does not have) qualifies no column: a bare name could be from it.
 // It skips these names: a function, a name after AS or `::`, a variable,
 // a typed literal, an output alias, a name after another name (an implicit
-// alias), and a name already qualified. Returns { edits, tables, columns,
-// twice }.
+// alias), and a name already qualified. A date part or a type argument
+// (`extract(year from x)`, `DATEADD(day, ...)`, T-SQL `CONVERT(date, x)`), a
+// T-SQL `alias = expr` item and the ORDER BY of a set operation stay too.
+// A block ends where qhEndsBlock says, and at the next SELECT of its depth:
+// a SELECT with no FROM never reads the FROM of a later statement.
+// Returns { edits, tables, columns, twice }.
 function qhQualifyNames(sql, schema, engineId, range) {
   const text = String(sql || '');
   const sch = schema || {};
@@ -4905,6 +4960,7 @@ function qhQualifyNames(sql, schema, engineId, range) {
   const quote = (n) => (typeof qhQuoteIdentFor === 'function' ? qhQuoteIdentFor(n, engineId) : qhQuoteIdent(n));
   const isName = (t) => !!t && (t.k === 'qid' || (t.k === 'word' && !kw.has(t.u) && !QH_NOT_NAME.has(t.u)));
   const inRange = (t) => !range || (t.s >= range[0] && t.e <= range[1]);
+  const tableAt = new Set();   // the offsets of the tables that got their schema
   let k = 0;
   while (k < toks.length) {
     const { S, depth } = qhStmtSlice(toks, k);
@@ -4925,18 +4981,23 @@ function qhQualifyNames(sql, schema, engineId, range) {
     starts.forEach((i, n) => { for (let j = i; j < ends[n]; j++) owner[j] = n; });
     starts.forEach((i, n) => {
       const D = depth[i];
-      const refs = qhReadFromList(S, depth, i + 1, D, false);
+      // The block ends at the next SELECT of its depth or where qhEndsBlock says.
+      let end = i + 1;
+      while (end < ends[n] && !(depth[end] === D && S[end].k === 'word'
+        && (S[end].u === 'SELECT' || qhEndsBlock(S, end, engineId)))) end++;
+      const refs = qhReadFromList(S.slice(0, end), depth.slice(0, end), i + 1, D, false);
       if (!refs || !refs.length) return;
       const skip = new Set();
       refs.forEach(r => { r.parts.forEach(t => skip.add(t)); if (r.alias) skip.add(r.alias); });
-      // (a) the schema before a bare table.
+      // (a) the schema before a bare table, once per table.
       refs.forEach(r => {
         if (r.parts.length !== 1) return;
         const t = r.parts[0], nm = qhFromUnquote(t);
-        if (ctes.has(nm.toLowerCase()) || !inRange(t)) return;
+        if (ctes.has(nm.toLowerCase()) || !inRange(t) || tableAt.has(t.s)) return;
         const q = qhLookupCi(sch.qualify, nm, t.k === 'qid');
         if (typeof q !== 'string' || q.indexOf('.') < 0) return;
         edits.push({ start: t.s, end: t.s, text: quote(q.slice(0, q.indexOf('.'))) + '.' });
+        tableAt.add(t.s);
         tables++;
       });
       // (b) the relation before a bare column.
@@ -4946,16 +5007,37 @@ function qhQualifyNames(sql, schema, engineId, range) {
       const lower = cols.map(c => new Set(c.map(x => String(x).toLowerCase())));
       const label = (r) => (r.alias || r.parts[r.parts.length - 1]).v;
       const outNames = new Set();
-      for (let j = i + 1; j < ends[n]; j++) {
+      // The second or later branch of a set operation: its span also holds the
+      // ORDER BY of the whole set, which reads the output names.
+      const lead = S[i - 1];
+      const setBranch = !!lead && lead.k === 'word' && QH_SET_OP.has(lead.u);
+      let pastFrom = false;
+      for (let j = i + 1; j < end; j++) {
         if (owner[j] !== n) continue;
         const t = S[j];
+        if (depth[j] === D && t.k === 'word') {
+          if (t.u === 'FROM') pastFrom = true;
+          if (setBranch && QH_SET_TAIL.has(t.u)) break;
+        }
         if (!isName(t) || skip.has(t)) continue;
         const prev = S[j - 1], next = S[j + 1];
         const nm = qhFromUnquote(t).toLowerCase();
-        if (prev && (prev.u === 'AS' || isName(prev) || prev.v === ')' || prev.k === 'num' || prev.k === 'str')) {
+        if (prev && (prev.u === 'AS' || isName(prev) || prev.v === ')' || prev.k === 'num' || prev.k === 'str')
+          && !qhAfterSelectModifier(S, depth, j)) {
           if (depth[j] === D) outNames.add(nm);
           continue;
         }
+        // T-SQL `SELECT total = SUM(x)`: `total` is the output name of the item.
+        if (engineId === 'mssql' && !pastFrom && depth[j] === D && next && next.v === '=' && prev
+          && (prev.v === ',' || (prev.k === 'word' && (prev.u === 'SELECT' || prev.u === 'DISTINCT' || prev.u === 'ALL')))) {
+          outNames.add(nm);
+          continue;
+        }
+        // The first argument of `extract(year from x)`, `DATEADD(day, ...)`, T-SQL `CONVERT(date, x)`.
+        const fn = S[j - 2];
+        if (prev && prev.v === '(' && fn && fn.k === 'word'
+          && ((QH_UNIT_FIRST.has(fn.u) && !(engineId === 'mysql' && QH_VALUE_FIRST_MYSQL.has(fn.u)))
+            || (engineId === 'mssql' && QH_TYPE_FIRST_MSSQL.has(fn.u)))) continue;
         // `x.`, `.x`, `x(`, `::x`, `@x`, `:x`, `$x`, and a typed literal `DATE '...'`.
         if ((prev && ['.', ':', '@', '$'].includes(prev.v)) || (next && (next.v === '.' || next.v === '(' || next.k === 'str'))) continue;
         if (nm === 'true' || nm === 'false' || outNames.has(nm) || !inRange(t)) continue;
@@ -5607,7 +5689,7 @@ function SqlEditor({ value, onChange, fontSize, wrap, blankStop, onRun, onRunSel
     const se = atVar ? null : sh(qhStarExpansion(vt, vc, sch, engineId, look ? look.peek : null));
     if (se && se.kind === 'ready') {
       const p = posAt(ta, se.start);
-      setAc({ items: [{ text: se.text, label: 'Expand * → ' + se.count + ' columns', type: 'expand' }], idx: 0, top: p.top, lineTop: p.lineTop, left: p.left, start: se.start, end: se.end });
+      setAc({ items: [{ text: se.text, label: 'Expand * → ' + qhCount(se.count, 'column'), type: 'expand' }], idx: 0, top: p.top, lineTop: p.lineTop, left: p.left, start: se.start, end: se.end });
       return;
     }
     if (se && se.kind === 'lookup' && look && !afterLookup) {
@@ -6828,8 +6910,10 @@ function EditorTabs({ tabs, activeId, onSelect, onClose, onNew, wrap, onToggleWr
       const r = e.currentTarget.getBoundingClientRect();
       x = r.left; y = r.bottom;
     }
-    setMenu({ x: Math.min(x, window.innerWidth - 200), y, id });
+    // qhUseFloatMenu moves the menu onto the screen.
+    setMenu({ x, y, id });
   };
+  const menuRef = qhUseFloatMenu(menu, setMenu, () => setMenu(null));
   // The tab strip is a tablist with a roving tabindex: only the active tab is
   // in the Tab order. The arrow keys, Home and End select a tab and move focus
   // to it. Delete closes the focused tab, F2 renames it, Enter and Space select it.
@@ -6951,7 +7035,7 @@ function EditorTabs({ tabs, activeId, onSelect, onClose, onNew, wrap, onToggleWr
         return (
           <>
             <div className="qh-ctx-backdrop" onClick={close} onContextMenu={(e) => { e.preventDefault(); close(); }} />
-            <div className="qh-ctxmenu" style={{ left: menu.x, top: menu.y }}>
+            <div className="qh-ctxmenu" ref={menuRef} style={{ left: menu.x, top: menu.y }}>
               <div className="qh-ctx-title">{mt.name}</div>
               {!mt.kind && <>
               <button onClick={() => beginRename(mt)}>{QH_TAB_ICN.rename}Rename…<span className="qh-ctx-kbd">F2</span></button>

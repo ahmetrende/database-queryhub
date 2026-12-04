@@ -250,6 +250,16 @@ function qhResCopyAs(kind, columns, rows, types) {
     };
     return [cols.map(field).join(',')].concat(data.map((r) => cols.map((_, i) => field(r[i])).join(','))).join('\n');
   }
+  if (kind === 'tsv') {
+    // A value with a tab, a line break or a quote is quoted, so that it pastes
+    // into one cell. The IdP copy uses the same rule (copyFormats.tsvField).
+    const field = (v) => {
+      if (isNull(v)) return '';
+      const s = String(v);
+      return /[\t\r\n"]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    return [cols.map(field).join('\t')].concat(data.map((r) => cols.map((_, i) => field(r[i])).join('\t'))).join('\n');
+  }
   if (kind === 'json') {
     // A name that repeats (two `id` columns of a join) gets _2, _3 ...
     const used = new Map();

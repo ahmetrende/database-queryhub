@@ -2524,8 +2524,14 @@ const qhApi = {
     return { history: typeof n === 'number' ? all.slice(0, Math.max(1, Math.min(n, 200))) : all };
   }),
   saveSnippet: (b) => mockDelay(() => {
-    const row = { id: mockId('srv'), name: b.name, connectionId: b.connectionId, databaseId: b.databaseId, sql: b.sql };
-    MOCK.savedSrv = [row, ...MOCK.savedSrv.filter(s => !(s.name === row.name && s.connectionId === row.connectionId && s.databaseId === row.databaseId))];
+    // No name: the server names it after the start of the SQL (mapping.saved_entry).
+    // The server keeps one row per SQL, connection and database, and a repeat
+    // with no name keeps the old name (favorites.add).
+    const sql = String(b.sql || '').trim();
+    const same = MOCK.savedSrv.find(s => s.sql === sql && s.connectionId === b.connectionId && s.databaseId === b.databaseId);
+    const name = (b.name || '').trim() || (same && same.name) || (sql.slice(0, 40) + (sql.length > 40 ? '…' : ''));
+    const row = { id: same ? same.id : mockId('srv'), name, connectionId: b.connectionId, databaseId: b.databaseId, sql };
+    MOCK.savedSrv = [row, ...MOCK.savedSrv.filter(s => s.id !== row.id && !(s.name === row.name && s.connectionId === row.connectionId && s.databaseId === row.databaseId))];
     return row;
   }),
   deleteSnippet: (id) => mockDelay(() => { MOCK.savedSrv = MOCK.savedSrv.filter(s => s.id !== id); return null; }),
@@ -2722,7 +2728,9 @@ const qhApi = {
     if (!rec) return mockFail('Unknown request.', 404, 'not_found');
     // The server always sends both: `outcome` null and `expiresAt` null unless set
     // (the dev routes send no `expiresAt` today, so the card shows no countdown).
-    return { outcome: null, expiresAt: null, ...statusOf(rec) };
+    // MOCK of mapping.classification_of: the server classifies the stored SQL.
+    const cls = window.qhClassify ? window.qhClassify(rec.sql || '') : { statements: [], multi: false };
+    return { outcome: null, expiresAt: null, classification: { tier: rec.tier || cls.tier, statements: cls.statements, multi: cls.multi }, ...statusOf(rec) };
   }, 110),
   result: (id, statement) => mockDelay(() => {
     const rec = MOCK.requests[id];
@@ -2924,12 +2932,15 @@ const qhApi = {
     const me = mockUser(), s = mockSession() || {};
     if (!me || !(me.role === 'super' || (me.role === 'dba' && s.isDba !== false))) return mockFail('Refused: you need DBA access.', 403, 'forbidden');
     const who = me.handle || me.name;
+    // The reason is sticky, as on the server: an empty or blank reason keeps
+    // the stored one, and a resume keeps it too.
+    const reason = String(b.message || '').trim() || ADMIN.kill.message || '';
     if (b.enabled) {
-      ADMIN.killHistory.unshift({ startedAt: isoNow(), by: who, message: b.message || 'Paused from the web app.', endedAt: null, endedBy: null, cancelledCount: 2 });
+      ADMIN.killHistory.unshift({ startedAt: isoNow(), by: who, message: reason || 'Paused from the web app.', endedAt: null, endedBy: null, cancelledCount: 2 });
     } else {
       ADMIN.killHistory.forEach(p => { if (!p.endedAt) { p.endedAt = isoNow(); p.endedBy = who; } });
     }
-    ADMIN.kill = { enabled: !!b.enabled, message: b.enabled ? (b.message || '') : '', by: b.enabled ? who : null, at: b.enabled ? isoNow() : null };
+    ADMIN.kill = { enabled: !!b.enabled, message: reason, by: b.enabled ? who : null, at: b.enabled ? isoNow() : null };
     mockAudit(b.enabled ? 'Engaged kill switch — all execution paused' : 'Released kill switch', 'global · fleet-wide', b.enabled ? 'reject' : 'approve');
     return { enabled: !!b.enabled, message: ADMIN.kill.message, cancelledCount: b.enabled ? 2 : 0 };
   }, 220),

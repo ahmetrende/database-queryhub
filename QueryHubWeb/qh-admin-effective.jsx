@@ -230,12 +230,33 @@ function effSelfSentence(ap) {
 }
 
 // ---------- A person ----------
+// The chips above "Can query": every row, or the rows of one tier. A DDL row
+// shows under All only, as in the IdP view.
+const EFF_TIER_FILTERS = [['all', 'All'], ['RW', 'Read/write'], ['RO', 'Read-only']];
+
+// "How access adds up" (ADM-061). The day counts are the server's settings:
+// `access_grant_default_days` and `auto_approve_max_days` (90 until they load).
+function effHowText(st) {
+  const grantDays = (st && st.accessDefaultDays) || 90;
+  const autoDays = (st && st.autoMaxDays) || 90;
+  return 'Access comes from team grants and from an own grant. An access-request approval ends after ' + grantDays
+    + ' days, unless the approver picks another end or no end. An auto-approve rule lets read-only or read/write queries skip the DBA for '
+    + autoDays + ' days or less. It never covers schema changes.';
+}
+
 function EffPerson({ st, subject, onOpenTeam }) {
   const [eff, setEff] = useEff(null);
   const [failed, setFailed] = useEff(false);
+  // The tier chips above "Can query" (ADM-061, IdP parity): all, RW or RO
+  // rows. A new person starts at all. `asOf` is when the answer arrived.
+  const [tierF, setTierF] = useEff('all');
+  const [asOf, setAsOf] = useEff('');
   const load = React.useCallback(() => {
-    setFailed(false); setEff(null);
-    st.effectiveAccess(subject.id).then(setEff).catch(() => setFailed(true));
+    setFailed(false); setEff(null); setTierF('all');
+    st.effectiveAccess(subject.id).then((d) => {
+      setEff(d);
+      setAsOf(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    }).catch(() => setFailed(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subject.id]);
   React.useEffect(() => { load(); }, [load]);
@@ -259,6 +280,8 @@ function EffPerson({ st, subject, onOpenTeam }) {
   const nOff = new Set(access.filter(t => t.enabled === false).map(t => t.connectionId)).size;
   const blocked = (eff && eff.blocked) || [];
   const soon = rows.concat(autos).filter(t => t.expiresAt && (new Date(t.expiresAt) - Date.now()) / 86400000 <= 14 && new Date(t.expiresAt) > Date.now()).length;
+  const tierCount = (f) => rows.filter(t => f === 'all' || t.tier === f).length;
+  const shownRows = rows.filter(t => tierF === 'all' || t.tier === tierF);
 
   return (
     <div className="qh-eff-body">
@@ -283,6 +306,9 @@ function EffPerson({ st, subject, onOpenTeam }) {
       {failed && <EffFailed who={name} onRetry={load} />}
       {eff && (
         <>
+          <div className="qh-eff-how" role="note">
+            <b>How access adds up.</b> {effHowText(st)}
+          </div>
           {/* One line a reader can stop at. Counts only — the names are below. */}
           <div className="qh-eff-sum">
             {bypassAll ? 'Reaches every connection as an admin' : nConn ? 'Can query ' + nConn + ' connection' + (nConn === 1 ? '' : 's') : 'Can query nothing'}
@@ -293,14 +319,28 @@ function EffPerson({ st, subject, onOpenTeam }) {
           </div>
 
           <EffSection title="Can query" sub="Their own grant on a server wins over every team grant on that server. When it ends, it still wins, as no access. An admin needs neither.">
+            {!bypassAll && access.length > 0 && (
+              <div className="qh-eff-tiers">
+                <div className="qh-chips" role="group" aria-label="Show rows of one tier">
+                  {EFF_TIER_FILTERS.map(([f, label]) => (
+                    <button key={f} type="button" className={'qh-chip' + (tierF === f ? ' is-active' : '')}
+                      aria-pressed={tierF === f ? 'true' : 'false'} onClick={() => setTierF(f)}>
+                      {label}<span className="qh-chipn">{tierCount(f)}</span>
+                    </button>
+                  ))}
+                </div>
+                {asOf && <span className="qh-eff-asof">As of {asOf} today</span>}
+              </div>
+            )}
             {access.length === 0 && autos.length === 0 && !ap && !blocked.length && <EffNone />}
             {access.length === 0 && (autos.length > 0 || ap || blocked.length > 0) && <div className="qh-eff-empty">No grant on any connection.</div>}
             {bypassAll
               ? <div className="qh-eff-row"><div className="qh-eff-row-main"><span className="qh-eff-conn">Every connection</span><span className="qh-eff-dbs"><EffDbs all /></span><TierBadge tier="DDL" sm /><span className="qh-eff-src is-admin">Admin bypass</span><span className="qh-eff-ends is-open">While admin</span></div>
                   <div className="qh-eff-notes"><div className="qh-eff-note">No grant is consulted for a super-admin, so none is listed. Their own grants, if any, change nothing.</div></div></div>
               : <div className="qh-eff-list">
-                  {rows.map(t => <EffAccessRow key={t.key || t.connectionId + ':' + t.source + ':' + t.tier} t={t} notes={effRowNotes(st, eff, t)} />)}
-                  {blocked.map(b => <EffBlockedRow key={b.connectionId + ':' + (b.databases || ['*']).join(',')} b={b} />)}
+                  {shownRows.map(t => <EffAccessRow key={t.key || t.connectionId + ':' + t.source + ':' + t.tier} t={t} notes={effRowNotes(st, eff, t)} />)}
+                  {tierF !== 'all' && shownRows.length === 0 && <div className="qh-eff-empty">No row at this tier.</div>}
+                  {tierF === 'all' && blocked.map(b => <EffBlockedRow key={b.connectionId + ':' + (b.databases || ['*']).join(',')} b={b} />)}
                 </div>}
           </EffSection>
 
@@ -440,7 +480,7 @@ function effHashPerson() {
   if (!m) return '';
   try { return decodeURIComponent(m[1]); } catch (e) { return ''; }
 }
-Object.assign(window, { effHashPerson });
+Object.assign(window, { effHashPerson, effHowText });
 function EffectiveAccessView({ st, user }) {
   const full = !!(user && user.role === 'super');
   const [kind, setKind] = useEff('person');

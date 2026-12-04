@@ -632,12 +632,14 @@ function ApprovalsView({ st, user, role }) {
   // Keyboard: J next, K previous, A approve and run, D deny, C request changes.
   // Ignored while focus is in a field or a dialog is open. The handler is kept
   // in a ref so the listener binds once and always sees the current card.
+  // A held key (OS key repeat) is ignored too: after a decision the next card
+  // takes the same key, so a repeat would decide cards nobody looked at.
   const order = groups.reduce((a, g) => a.concat(g.solo ? [g.solo] : g.rows), []);
   const keyRef = React.useRef(null);
   keyRef.current = (e) => {
     // History lists decided requests: no key may decide the pending one behind it.
     if (showHist) return;
-    if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.repeat) return;
     const t = e.target || {};
     const tag = String(t.tagName || '').toUpperCase();
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable) return;
@@ -667,6 +669,8 @@ function ApprovalsView({ st, user, role }) {
   };
 
   return (
+    <>
+    <QhQueueKillBar st={st} user={user} canWrite={qhAdminLevel(user) !== 'admin'} />
     <div className="qh-aqueue">
       <div className="qh-aqueue-list">
         <div className="qh-aview-head">
@@ -688,7 +692,7 @@ function ApprovalsView({ st, user, role }) {
               <label className="qh-qcheck qh-batchbar-all">
                 <input type="checkbox" checked={allChecked} disabled={!allIds.length}
                        onChange={() => setChecked(allChecked ? [] : allIds)}
-                       aria-label={allChecked ? 'Deselect all requests' : 'Select all ' + allIds.length + ' requests shown'} />
+                       aria-label={allChecked ? 'Deselect all requests' : 'Select all ' + qhCount(allIds.length, 'request') + ' shown'} />
                 <span className={'qh-qcheck-box' + (someChecked ? ' is-some' : '')}>{QCHK}</span>
               </label>
               <span>{live.length ? live.length + ' selected' : 'Select all ' + allIds.length}</span>
@@ -858,11 +862,14 @@ function ApprovalsView({ st, user, role }) {
               <div className="qh-flex1" />
               {cur.escalate && <span className="qh-escalate-tag"><AdminIcons.ddl />Escalated · DDL</span>}
             </div>
-            <div className="qh-adetail-keys" aria-hidden="true">Keys: <kbd>J</kbd> next · <kbd>K</kbd> previous · <kbd>A</kbd> approve and run · <kbd>D</kbd> deny · <kbd>C</kbd> request changes</div>
+            {/* The row lists only the keys that work now. While the kill
+                switch is on, A does nothing (see `act`), so A is not listed. */}
+            <div className="qh-adetail-keys" aria-hidden="true">Keys: <kbd>J</kbd> next · <kbd>K</kbd> previous · {!killOn && <><kbd>A</kbd> approve and run · </>}<kbd>D</kbd> deny · <kbd>C</kbd> request changes</div>
           </>
         )}
       </div>
     </div>
+    </>
   );
 }
 
@@ -974,6 +981,10 @@ function KillView({ st, user, canWrite }) {
   const k = st.killSwitch;
   const actor = 'dba.' + user.name.split(' ')[0].toLowerCase();
   const [msg, setMsg] = React.useState('');
+  // The reason is sticky on the server: POST /admin/kill with an empty reason
+  // keeps the stored one, and developers then see an old reason for a new
+  // pause. So the box starts with the stored reason, and an edit replaces it.
+  React.useEffect(() => { if (!k.enabled) setMsg(k.message || ''); }, [k.enabled, k.message]);
   const [busy, setBusy] = React.useState(false);
   const [said, setSaid] = React.useState(null);     // the sentence after a switch to ON
   // null = loading, 'error' = the read failed, [] = no pause on record.
@@ -1025,6 +1036,98 @@ function KillView({ st, user, canWrite }) {
       <div className="qh-kill-hist-h">Past pauses</div>
       <KillHistory rows={hist} onRetry={loadHist} people={st.people} />
     </div>
+  );
+}
+
+// ---------- Kill switch on the approval queue (2026-12-04) ----------
+// The person who most needs to know that execution is paused is the person who
+// is about to approve. So the queue shows the switch at its top, as the IdP
+// panel does.
+//   * On: the red banner with who, when and why. A DBA or a super-admin gets
+//     "Resume queries". Resume asks once more in a row: the button is near the
+//     approve buttons, and a stray click starts the whole fleet again.
+//   * Off: one quiet line with "Pause all queries…" for a DBA or a super-admin.
+//     An admin below that level cannot pause, so the line is not shown.
+//   * The pause dialog starts with the stored reason, because the server keeps
+//     it when the reason is empty (see KillView).
+// The Kill switch screen keeps the full view: the hint and the past pauses.
+function QhQueueKillBar({ st, user, canWrite }) {
+  const k = st.killSwitch;
+  const [ask, setAsk] = React.useState(null);       // null | 'pause' | 'resume'
+  const [msg, setMsg] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [said, setSaid] = React.useState(null);     // the sentence after a switch to ON
+  const lock = React.useRef(false);                 // two clicks in one tick send one request
+  if (!k) return null;
+  const actor = user && user.name ? 'dba.' + user.name.split(' ')[0].toLowerCase() : 'dba';
+  const flip = (on, reason) => {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true); setSaid(null);
+    const done = (r) => {
+      lock.current = false;
+      setBusy(false);
+      if (!r) return;                               // refused: toggleKill toasted why, the dialog stays
+      setAsk(null);
+      if (on) setSaid(qhKillCancelSay(r.cancelledCount));
+    };
+    Promise.resolve().then(() => st.toggleKill(on, actor, reason)).then(done, () => done(null));
+  };
+  const openPause = () => { setMsg(k.message || ''); setAsk('pause'); };
+  const closePause = () => { if (!busy) setAsk(null); };
+  const by = k.by ? qhPersonName(k.by) : null;
+  return (
+    <>
+      {k.enabled ? (
+        <div className="qh-kill-banner is-paused qh-kill-qbar" role="status">
+          <span className="qh-kill-banner-dot" aria-hidden="true" />
+          <span className="qh-kill-banner-t">Queries are paused</span>
+          <span className="qh-kill-banner-d">{(by ? 'Paused by ' + by : 'Paused') + (k.at ? ' · ' + qhAgo(k.at) : '') + (k.message ? ' · Reason: ' + k.message : ' · No reason given')}</span>
+          <span className="qh-flex1" />
+          {canWrite
+            ? (ask !== 'resume' && <button className="qh-btn qh-btn-ghost qh-btn-sm qh-kill-qresume" disabled={busy} onClick={() => setAsk('resume')}>Resume queries</button>)
+            : <span className="qh-kill-ro">Only a DBA or a super-admin can resume it</span>}
+        </div>
+      ) : canWrite ? (
+        <div className="qh-kill-qline">
+          <span>Kill switch is off. Queries and approvals run normally.</span>
+          <button className="qh-btn qh-btn-danger qh-btn-sm qh-kill-qpause" onClick={openPause}>Pause all queries…</button>
+        </div>
+      ) : null}
+      {k.enabled && ask === 'resume' && (
+        <div className="qh-kill-qconfirm">
+          <InlineConfirm say="Resume queries? People can submit and approve queries again on every server."
+            cancelLabel="Keep paused" confirmLabel="Resume queries" busy={busy}
+            onCancel={() => setAsk(null)} onConfirm={() => flip(false)} />
+        </div>
+      )}
+      {k.enabled && said && <div className="qh-kill-said qh-kill-qsaid" role="status">{said}</div>}
+      {!k.enabled && ask === 'pause' && (
+        <QhModal onClose={closePause}>
+          <div className="qh-modal-head">
+            <div>
+              <div className="qh-modal-title">Pause all queries</div>
+              <div className="qh-modal-sub">QueryHub stops new queries on every server and cancels the running reads. Writes and schema changes continue. You can still deny a request or ask for changes.</div>
+            </div>
+            <button className="qh-icon-btn" onClick={closePause} disabled={busy} aria-label="Close">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+          <div className="qh-modal-body">
+            <label className="qh-field">
+              <span className="qh-field-lbl">Reason for developers (optional)</span>
+              <textarea className="qh-input qh-kill-qreason" rows={3} value={msg} disabled={busy}
+                        onChange={(e) => setMsg(e.target.value)} placeholder="For example, an incident number" />
+            </label>
+            <div className="qh-kill-qsticky">If you leave this box empty, QueryHub keeps the reason that it has now.</div>
+          </div>
+          <div className="qh-modal-foot">
+            <button className="qh-btn qh-btn-ghost" onClick={closePause} disabled={busy}>Cancel</button>
+            <button className="qh-btn qh-btn-danger" onClick={() => flip(true, msg)} disabled={busy}>{busy ? <span className="qh-spin" /> : 'Pause all queries'}</button>
+          </div>
+        </QhModal>
+      )}
+    </>
   );
 }
 
@@ -1135,4 +1238,4 @@ function ApproveStep({ step, bundle, onChange, onCancel }) {
   );
 }
 
-Object.assign(window, { qhDdlTargets, qhDdlTargetsTyped, qhDdlTypeWhy, ApproveStep, AdminPanel, AdminIcons, qhApprovalsHistoryRows, QhApprovalsHistory, qhQueueIsDdl, qhQueueBatchIds, qhQueuePrune, qhQueueBatchNote, qhExpiresIn, qhRequesterHolds, qhFailingConnCount, qhAdminLevel, qhAdminCanOpen, qhAdminLockReason, qhKillLasted, qhKillCancelSay, qhKillWho, qhKillCols, QhKillTable, KillHistory, qhNoteCheck, qhNoteAdd, QH_NOTE_MIN });
+Object.assign(window, { qhDdlTargets, qhDdlTargetsTyped, qhDdlTypeWhy, ApproveStep, AdminPanel, AdminIcons, qhApprovalsHistoryRows, QhApprovalsHistory, qhQueueIsDdl, qhQueueBatchIds, qhQueuePrune, qhQueueBatchNote, qhExpiresIn, qhRequesterHolds, qhFailingConnCount, qhAdminLevel, qhAdminCanOpen, qhAdminLockReason, qhKillLasted, qhKillCancelSay, qhKillWho, qhKillCols, QhKillTable, KillHistory, QhQueueKillBar, qhNoteCheck, qhNoteAdd, QH_NOTE_MIN });

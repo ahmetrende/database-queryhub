@@ -70,6 +70,136 @@ function StatusPill({ status, awaitingDba, outcome }) {
   );
 }
 
+// ---------- Hover labels (2026-12-02) ----------
+// Every hover text in QueryHub opens after the same pause and looks the same.
+// Before, a plain `title` waited about a second for the browser's tooltip, and
+// the app's own pills (tree rows, icon tabs, [data-kbd]) opened at once.
+// Now each one waits QH_HOVER_TIP_MS:
+//   * every `title` shows as the app's dark label (qhInstallHoverTips, below),
+//   * the tree's row label (SchemaTree) uses the same constant,
+//   * the CSS pills wait `--qh-tip-delay` in QueryHub.html. Keep the two equal.
+// The IdP panel uses the same delay and the same mechanism (HoverTips).
+const QH_HOVER_TIP_MS = 300;
+
+/**
+ * Show every `title` in the document as the app's own label after
+ * QH_HOVER_TIP_MS, instead of the browser's tooltip. A pointer that rests on an
+ * element shows it, and so does keyboard focus. Leaving the element hides it.
+ * A press, a scroll and Escape hide it until the pointer leaves. Listens on the
+ * document, so portals and dialogs need nothing. Returns a function that
+ * removes the listeners.
+ *
+ * While its label is pending or shown, an element keeps its text in
+ * `data-qh-title` and an empty `title`, so the browser draws no second tooltip.
+ * The empty `title` stays on purpose: React then writes a new text, or removes
+ * the attribute, as a change that the MutationObserver sees.
+ */
+function qhInstallHoverTips(doc) {
+  if (doc.__qhHoverTips) return doc.__qhHoverTips;
+  const HELD = 'data-qh-title';
+  const win = doc.defaultView;
+  let owner = null;
+  let timer = 0;
+  let watcher = null;
+  let card = null;
+  const textOf = (el) => el.getAttribute('title') || el.getAttribute(HELD) || '';
+  const hold = (el) => {
+    const t = el.getAttribute('title');
+    if (t) { el.setAttribute(HELD, t); el.setAttribute('title', ''); }
+  };
+  // Give the text back, unless React removed the title or wrote a new one meanwhile.
+  const restore = (el) => {
+    const held = el.getAttribute(HELD);
+    el.removeAttribute(HELD);
+    if (held !== null && el.getAttribute('title') === '') el.setAttribute('title', held);
+  };
+  // A press, a scroll or Escape hides the label. The element keeps its text held
+  // until the pointer leaves: a `title` given back under a resting pointer
+  // brings the browser's tooltip a second later.
+  const dismiss = () => {
+    win.clearTimeout(timer);
+    if (card) { card.remove(); card = null; }
+  };
+  const release = () => {
+    dismiss();
+    if (watcher) { watcher.disconnect(); watcher = null; }
+    const el = owner;
+    owner = null;
+    if (el) restore(el);
+  };
+  const draw = (el) => {
+    if (owner !== el || !el.isConnected) return;
+    const text = textOf(el);
+    if (!text) return;
+    const lines = text.split('\n');
+    // A shortcut button with a title shows both in one label. The CSS hides
+    // its own [data-kbd] pill while the title is held.
+    const kbd = el.getAttribute('data-kbd');
+    if (kbd) lines.push(kbd);
+    if (!card) {
+      card = doc.createElement('div');
+      card.className = 'qh-tip qh-tip-ui';
+      card.setAttribute('role', 'tooltip');
+      doc.body.appendChild(card);
+    }
+    card.textContent = '';
+    lines.forEach((ln, i) => {
+      const row = doc.createElement('div');
+      if (lines.length > 1) row.className = i === 0 ? 'qh-tip-t' : 'qh-tip-s';
+      row.textContent = ln;
+      card.appendChild(row);
+    });
+    // Below the element, or above it when there is no room below. Always inside the window.
+    const r = el.getBoundingClientRect();
+    const c = card.getBoundingClientRect();
+    const x = Math.max(8, Math.min(r.left, win.innerWidth - c.width - 8));
+    const below = r.bottom + 6;
+    const y = below + c.height > win.innerHeight - 8 ? Math.max(8, r.top - 6 - c.height) : below;
+    card.style.left = x + 'px';
+    card.style.top = y + 'px';
+  };
+  const focusVisible = (el) => { try { return el.matches(':focus-visible'); } catch (e) { return false; } };
+  const begin = (target, byKeyboard) => {
+    const el = target && target.closest ? target.closest('[title], [' + HELD + ']') : null;
+    if (el && el === owner) return;
+    // Focus from a click shows nothing and leaves the label under the pointer alone.
+    if (byKeyboard && (!el || !focusVisible(el))) return;
+    release();
+    // An iframe's title names the frame for a screen reader. It is not a hover text.
+    if (!el || el.tagName === 'IFRAME' || !textOf(el)) return;
+    owner = el;
+    hold(el);
+    watcher = new win.MutationObserver(() => {
+      const t = el.getAttribute('title');
+      if (t === null) { el.removeAttribute(HELD); release(); }
+      else if (t !== '') { hold(el); if (card) draw(el); }
+    });
+    watcher.observe(el, { attributes: true, attributeFilter: ['title'] });
+    timer = win.setTimeout(() => draw(el), QH_HOVER_TIP_MS);
+  };
+  const on = [
+    ['mouseover', (e) => begin(e.target, false)],
+    ['mouseout', (e) => { if (owner && e.relatedTarget && owner.contains(e.relatedTarget)) return; release(); }],
+    ['mousedown', dismiss],
+    ['focusin', (e) => begin(e.target, true)],
+    ['focusout', (e) => { if (owner && owner.contains(e.target)) release(); }],
+    ['keydown', (e) => { if (e.key === 'Escape') dismiss(); }],
+  ];
+  on.forEach(([type, fn]) => doc.addEventListener(type, fn, true));
+  // A label for something that has scrolled away points at nothing.
+  win.addEventListener('scroll', dismiss, true);
+  win.addEventListener('wheel', dismiss, { passive: true });
+  const uninstall = () => {
+    release();
+    on.forEach(([type, fn]) => doc.removeEventListener(type, fn, true));
+    win.removeEventListener('scroll', dismiss, true);
+    win.removeEventListener('wheel', dismiss);
+    delete doc.__qhHoverTips;
+  };
+  doc.__qhHoverTips = uninstall;
+  return uninstall;
+}
+
 // ---------- Schema tree (SSMS-like: server → db → tables → columns/indexes) ----------
 const TICN = {
   cloud: () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M17.4 19a4.4 4.4 0 00.6-8.76A6 6 0 006.3 11.1 3.95 3.95 0 006.6 19z"/></svg>,
@@ -285,7 +415,9 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
   const [menu, setMenu] = React.useState(null);
   // `multiSel` is the multi-selection when the clicked row is part of it and it
   // has 2 or more items: the menu then shows the "N tables" group.
-  const openMenu = (e, c, db, table, multiSel) => { e.preventDefault(); hideTip(); const p = qhMenuPoint(e); setMenu({ x: Math.min(p.x, window.innerWidth - 224), y: Math.min(p.y, window.innerHeight - (multiSel ? 360 : 220)), c, db, table, multi: multiSel || null }); };
+  // The menu opens at the pointer. qhUseFloatMenu moves it onto the screen.
+  const openMenu = (e, c, db, table, multiSel) => { e.preventDefault(); hideTip(); const p = qhMenuPoint(e); setMenu({ x: p.x, y: p.y, c, db, table, multi: multiSel || null }); };
+  const menuRef = qhUseFloatMenu(menu, setMenu, () => setMenu(null));
   const newQ = (c, db) => { if (onNewQuery) onNewQuery(c, db); };
 
   // ----- multi-selection of tables and views (P2.10) -----
@@ -343,6 +475,10 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
     const row = e.target.closest && e.target.closest('.qh-tr');
     const text = row && row.getAttribute('data-tip');
     if (!row || !text) { hideTip(); return; }
+    // A part of the row with its own title (the end date, the disabled icon)
+    // shows that title through the hover layer. One label at a time.
+    const own = e.target.closest('[title], [data-qh-title]');
+    if (own && row.contains(own)) { hideTip(); return; }
     if (tipFor.current === row) return;
     tipFor.current = row;
     clearTimeout(tipTimer.current);
@@ -355,8 +491,9 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
       const box = row.closest && row.closest('.qh-side-body');
       const bx = box ? box.getBoundingClientRect() : null;
       setTip({ text, x: (bx ? bx.right : r.right) + 8, y: Math.max(8, r.top - 2) });
-    }, 480);   // was 260: fast enough to feel like a label, slow enough that
-               // dragging the pointer down the tree does not fire a train of them
+    }, QH_HOVER_TIP_MS);   // the delay of every hover text (2026-12-02). It was 260,
+                           // then 480 so that a pointer dragged down the tree did
+                           // not fire a train of labels. Watch for that at 300.
   };
   // A pill anchored to a row that has since scrolled away points at nothing.
   React.useEffect(() => {
@@ -407,7 +544,7 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
   const deleteFolder = (id) => setOrg(o => ({ ...o, folders: o.folders.filter(f => f.id !== id) }));
   const gOpen = (k) => open[k] !== false;
   const gTog = (k) => setOpen(o => ({ ...o, [k]: !(o[k] !== false) }));
-  const openConnMenu = (e, c) => { e.preventDefault(); hideTip(); const p = qhMenuPoint(e); setMenu({ x: Math.min(p.x, window.innerWidth - 236), y: Math.min(p.y, window.innerHeight - 320), conn: c }); };
+  const openConnMenu = (e, c) => { e.preventDefault(); hideTip(); const p = qhMenuPoint(e); setMenu({ x: p.x, y: p.y, conn: c }); };
   const onDropZone = (zone, id) => { if (zone === 'fav') { if (!isFav(id)) toggleFav(id); } else if (zone === 'all') { moveToFolder(id, null); if (isFav(id)) toggleFav(id); } else { moveToFolder(id, zone); } };
   // The database view files DATABASES, not servers — same gestures, own keys
   // (`connId/dbId`), so favouriting `analytics` on prod-main does not drag
@@ -514,7 +651,7 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
           <TreeRow depth={base + 2} expandable open={isOpen(tid)} onToggle={() => tog(tid)} icon={isView ? TICN.view() : TICN.table()} label={tsch + '.' + tb} title={qhCommentTitle(tsch + '.' + tb, td && td.comment)} drag={qq(tb, tsch)} nodeId={tid}
             multi={inMulti} onClick={(e) => relClick(e, mit, mOrder, tid)}
             onDbl={() => onOpenTable(c, db, tb)} onCtx={(e) => openMenu(e, c, db, tb, inMulti && multi.sel.length >= 2 ? multi.sel : null)}
-            right={<>{approx != null && <span className="qh-tr-rows" title={approx.toLocaleString() + ' rows (est.)'}>{qhFmtRows(approx)}</span>}<button className="qh-tr-run" title="Open SELECT" onClick={(e) => { e.stopPropagation(); onOpenTable(c, db, tb); }}>{TICN.run()}</button></>} />
+            right={<>{approx != null && <span className="qh-tr-rows" title={qhCount(approx, 'row') + ' (est.)'}>{qhFmtRows(approx)}</span>}<button className="qh-tr-run" title="Open SELECT" onClick={(e) => { e.stopPropagation(); onOpenTable(c, db, tb); }}>{TICN.run()}</button></>} />
           {isOpen(tid) && (
             <>
               <TreeRow depth={base + 3} expandable open={isOpen(tid + '/c')} onToggle={() => tog(tid + '/c')} muted drag={qhQuoteList(cols.map(cc => cc.name))} icon={TICN.folder(isOpen(tid + '/c'))} label="Columns" right={<span className="qh-tr-count">{loaded ? cols.length : '…'}</span>} />
@@ -772,7 +909,7 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
       {menu && (
         <>
           <div className="qh-ctx-backdrop" onClick={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
-          <div className={'qh-ctxmenu' + (menu.table ? ' qh-ctxmenu-wide' : '')} style={{ left: menu.x, top: menu.y }}>
+          <div className={'qh-ctxmenu' + (menu.table ? ' qh-ctxmenu-wide' : '')} ref={menuRef} style={{ left: menu.x, top: menu.y }}>
             {menu.table ? (
               <>
                 <div className="qh-ctx-title">{menu.table}</div>
@@ -2182,7 +2319,7 @@ function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDb
                   <div className={'qh-export-menu' + (expPos.up ? ' is-up' : '')}
                        style={expPos.max ? { maxHeight: expPos.max } : undefined}>
                     <button onClick={() => { setExp(false); onExport('csv'); }}>Download CSV (.csv)</button>
-                    <button onClick={() => { setExp(false); onExport('xlsx'); }}>Download Excel (.xls)</button>
+                    <button onClick={() => { setExp(false); onExport('xlsx'); }}>Download Excel (.xlsx)</button>
                     <button onClick={() => { setExp(false); onExport('csv-bom'); }}
                             title="A byte order mark makes Excel show accented letters right">Download CSV for Excel (.csv)</button>
                     <button onClick={() => { setExp(false); onExport('json'); }}>Download JSON (.json)</button>
@@ -2500,10 +2637,13 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
       setSel(new Set([keyOf(ri, ci)])); setColSel(new Set());
       setAnchor({ r: ri, c: ci }); setCursor({ r: ri, c: ci });
     }
-    // The menu holds the "Generate script as" group since 2026-11-10, so it
-    // needs more room below the pointer. It scrolls when the window is short.
-    setGmenu({ x: Math.min(e.clientX, window.innerWidth - 230), y: Math.max(8, Math.min(e.clientY, window.innerHeight - 380)), r: ri, c: ci });
+    // The menu opens at the pointer. qhUseFloatMenu then moves it until all of
+    // it is on the screen. It scrolls when the window is shorter than the menu.
+    setGmenu({ x: e.clientX, y: e.clientY, r: ri, c: ci });
   };
+  // Escape closes the menu and gives the keys back to the grid.
+  const gmenuRef = qhUseFloatMenu(gmenu, setGmenu, () => { setGmenu(null); focusGrid(); });
+  qhUseEscapeClose(!!peek, () => setPeek(null));
   const menuCopy = (withHeaders) => {
     const text = selectionClipboardText(withHeaders);
     setGmenu(null);
@@ -2534,6 +2674,28 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
     qhCopyText(text).then(ok => onToast && onToast(ok
       ? 'Copied ' + n.toLocaleString() + ' row' + (n === 1 ? '' : 's') + ' as ' + label + '.'
       : 'Could not copy — the browser blocked clipboard access.'));
+  };
+  // Copy all rows (USR-050, IdP parity): every row of the sorted and filtered
+  // view, up to 5,000, with a header line. It does not look at the selection.
+  const menuCopyAll = (kind) => {
+    setGmenu(null);
+    const CAP = 5000;
+    const n = Math.min(total, CAP);
+    const src = result.slice(0, n);
+    const text = qhResCopyAs(kind, cols, src.map(r => cols.map(c => r[c])), colTypeMap());
+    qhCopyText(text).then(ok => onToast && onToast(ok
+      ? 'Copied ' + qhCount(n, 'row') + (total > CAP ? ' (first 5,000)' : '') + ' as ' + kind.toUpperCase() + '.'
+      : 'Could not copy — the browser blocked clipboard access.'));
+  };
+  // Distinct values (USR-050): the column under the pointer, or the one
+  // selected column. The Group panel opens with only that column, so it lists
+  // each value with its row count.
+  const menuCol = gmenu ? (gmenu.c != null ? gmenu.c : (colSel.size === 1 ? [...colSel][0] : null)) : null;
+  const menuDistinct = () => {
+    const c = cols[menuCol];
+    setGmenu(null);
+    if (c == null) return;
+    setGrpCols([c]); setGrpNum(''); setGrpOpen(true);
   };
   // Copy column names (Devart J4): the selected columns, the columns of the
   // selected cells, or every column. With types: one `name type` per line.
@@ -3128,7 +3290,7 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
       {gmenu && (
         <>
           <div className="qh-ctx-backdrop" onClick={() => setGmenu(null)} onContextMenu={(e) => { e.preventDefault(); setGmenu(null); }} />
-          <div className="qh-ctxmenu" style={{ left: gmenu.x, top: gmenu.y }}>
+          <div className="qh-ctxmenu" ref={gmenuRef} style={{ left: gmenu.x, top: gmenu.y }}>
             <button onClick={() => menuCopy(false)}>Copy</button>
             <button onClick={() => menuCopy(true)}>Copy with headers</button>
             <div className="qh-ctx-head" role="presentation">Copy as</div>
@@ -3137,6 +3299,8 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
                 <button key={k} className="qh-ctx-chip" onClick={() => menuCopyAs(k, label)}>{label}</button>
               ))}
             </div>
+            <button onClick={() => menuCopyAll('csv')}>Copy all rows as CSV</button>
+            <button onClick={() => menuCopyAll('tsv')}>Copy all rows as TSV</button>
             <button onClick={() => menuCopyNames(false)}>Copy column names</button>
             <button onClick={() => menuCopyNames(true)}>Copy column names and types</button>
             {rel && (
@@ -3169,6 +3333,7 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
               </>
             )}
             <div className="qh-ctx-sep" />
+            {menuCol != null && <button onClick={menuDistinct}>Distinct values…</button>}
             <button onClick={() => { if (gmenu.c != null) { setColSel(new Set([gmenu.c])); setSel(new Set()); } setGmenu(null); }}>Select column</button>
             <button onClick={() => { selectAll(); setGmenu(null); }}>Select all</button>
             <div className="qh-ctx-sep" />
@@ -3216,7 +3381,7 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
       )}
       {sumInfo && (
         <div className="qh-res-sum" role="status">
-          <span>{sumInfo.n.toLocaleString()} cells</span>
+          <span>{qhCount(sumInfo.n, 'cell')}</span>
           {sumInfo.agg.count > 0 && <span>Distinct {sumInfo.agg.distinct.toLocaleString()}</span>}
           {sumInfo.agg.numeric === 0 && sumInfo.agg.tmin != null && (
             <span className="qh-res-sum-text">Min {resShort(sumInfo.agg.tmin)} · Max {resShort(sumInfo.agg.tmax)}</span>
@@ -3230,7 +3395,7 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
         <div className="qh-pager-left">
           <span className="qh-pager-rows">{from.toLocaleString()}–{to.toLocaleString()} of {total.toLocaleString()}</span>
           {(sel.size > 0 || colSel.size > 0)
-            ? <span className="qh-pager-sel">· {colSel.size ? colSel.size + ' column' + (colSel.size > 1 ? 's' : '') + ' (all rows)' : sel.size.toLocaleString() + ' cells'} selected — ⌘/Ctrl+C to copy</span>
+            ? <span className="qh-pager-sel">· {colSel.size ? colSel.size + ' column' + (colSel.size > 1 ? 's' : '') + ' (all rows)' : qhCount(sel.size, 'cell')} selected — ⌘/Ctrl+C to copy</span>
             : <span className="qh-pager-sel">· drag a column edge to resize · double-click a cell for the full value</span>}
         </div>
         <div className="qh-pager-right">
@@ -3393,4 +3558,4 @@ function qhGripKeyWidth(key, width, startWidth) {
   return null;
 }
 
-Object.assign(window, { qhCommentTitle, qhResultColTitle, qhTreeKeyTarget, qhMenuPoint, qhTreeRovingFix, qhReqSentState,qhReqFailState, qhColumnKind, qhIsNumCell, qhFitColWidth, qhGripKeyWidth, qhClampColW, Sidebar, qhTreeTableId, SnippetsPanel, qhSnippetGroups, QH_SNIP_ENGINES, MessagesView, ProblemsView, QH_PROBLEM_LEVEL, StepsList, ResultsPanel, ResultsView, PendingCard, EndedCard, TierBadge, StatusPill, DBIcons, RequestAccessModal, RequestAutoApproveModal, OriginBadge, RanOnBadge, qhRanOnLine, qhSchedRunOnLine, qhReplicaHealth, qhLagText, qhConnIdentity, QH_REQ_REASON_MIN });
+Object.assign(window, { QH_HOVER_TIP_MS, qhInstallHoverTips, qhCommentTitle, qhResultColTitle, qhTreeKeyTarget, qhMenuPoint, qhTreeRovingFix, qhReqSentState,qhReqFailState, qhColumnKind, qhIsNumCell, qhFitColWidth, qhGripKeyWidth, qhClampColW, Sidebar, qhTreeTableId, SnippetsPanel, qhSnippetGroups, QH_SNIP_ENGINES, MessagesView, ProblemsView, QH_PROBLEM_LEVEL, StepsList, ResultsPanel, ResultsView, PendingCard, EndedCard, TierBadge, StatusPill, DBIcons, RequestAccessModal, RequestAutoApproveModal, OriginBadge, RanOnBadge, qhRanOnLine, qhSchedRunOnLine, qhReplicaHealth, qhLagText, qhConnIdentity, QH_REQ_REASON_MIN });

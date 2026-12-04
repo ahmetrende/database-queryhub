@@ -158,3 +158,11 @@ test('the menu shows the "N tables" group only with 2 or more selected', opts, (
   t.ui.click(t.ui.all('.qh-ctxmenu button').find(b => b.textContent.includes('SELECT with JOINs')));
   assert.deepEqual(t.calls.newQuery, ['pg1/shop']);
 });
+
+test('Escape closes the tree menu (2026-12-04, G-03)', opts, () => {
+  const t = mountTree();
+  t.mouse(t.row('users'), 'contextmenu');
+  assert.ok(t.ui.doc.querySelector('.qh-ctxmenu'), 'the menu is open');
+  t.ui.key(t.ui.doc.body, 'Escape');
+  assert.equal(t.ui.doc.querySelector('.qh-ctxmenu'), null);
+});

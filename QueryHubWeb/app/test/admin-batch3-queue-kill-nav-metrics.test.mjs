@@ -112,7 +112,7 @@ function mount(url, props, extraWin) {
   const all = (sel) => [...doc.querySelectorAll(sel)];
   const flush = () => React.act(() => new Promise(r => setTimeout(r, 0)));
   const click = (el) => React.act(() => el.dispatchEvent(new win.MouseEvent('click', { bubbles: true })));
-  const key = (k, target) => React.act(() => (target || doc).dispatchEvent(new win.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })));
+  const key = (k, target, more) => React.act(() => (target || doc).dispatchEvent(new win.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...more })));
   return { win, doc, all, flush, click, key, render, act: (fn) => React.act(fn) };
 }
 
@@ -190,6 +190,17 @@ test('keys are ignored in a field and while a dialog is open', opts, () => {
   ui.doc.body.appendChild(dlg);
   ui.key('j');
   assert.equal(name(ui), 'Jordan Ray', 'an open dialog blocks the keys');
+});
+
+test('a held key does nothing: only a fresh press decides', opts, () => {
+  const decided = [];
+  const ui = mount(URL_('approvals'), { st: baseSt({ decide: (...a) => decided.push(a) }), user: DBA, modeEntry: null });
+  ui.key('a', null, { repeat: true });
+  ui.key('j', null, { repeat: true });
+  assert.equal(decided.length, 0, 'a key repeat must not approve the next card');
+  assert.equal(name(ui), 'Jordan Ray', 'a key repeat moves nothing');
+  ui.key('a');
+  assert.deepEqual(decided.map(d => [d[0], d[1]]), [['q1', 'approve']]);
 });
 
 test('kill switch: banner and buttons for running and paused', opts, () => {

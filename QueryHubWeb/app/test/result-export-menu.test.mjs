@@ -95,7 +95,7 @@ test('the Export menu lists the four new shapes and each one calls onExport with
   ui.click(ui.doc.querySelector('.qh-export > button'));
   const items = ui.all('.qh-export-menu button');
   assert.deepEqual(items.map(b => b.textContent), [
-    'Download CSV (.csv)', 'Download Excel (.xls)', 'Download CSV for Excel (.csv)', 'Download JSON (.json)',
+    'Download CSV (.csv)', 'Download Excel (.xlsx)', 'Download CSV for Excel (.csv)', 'Download JSON (.json)',
     'Download Markdown table (.md)', 'Download SQL INSERT (.sql)', 'Copy all as CSV', 'Copy all as TSV']);
   for (const label of ['Download CSV for Excel (.csv)', 'Download JSON (.json)', 'Download Markdown table (.md)', 'Download SQL INSERT (.sql)']) {
     if (!ui.doc.querySelector('.qh-export-menu')) ui.click(ui.doc.querySelector('.qh-export > button'));

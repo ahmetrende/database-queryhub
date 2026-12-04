@@ -321,10 +321,14 @@ function AdminPeopleSync({ st }) {
             <InlineConfirm danger busy={busy === 'decide'}
               say={'Remove ' + qhPsyncN(hold.removals.length, 'membership') + ' now? These people lose the grants of these teams.'}
               confirmLabel="Remove" cancelLabel="Keep" onConfirm={() => decide(true)} onCancel={() => setAsk(null)} />
+          ) : ask === 'reject' ? (
+            <InlineConfirm busy={busy === 'decide'}
+              say={'Reject the removal of ' + qhPsyncN(hold.removals.length, 'membership') + '? The memberships stay until the list changes.'}
+              confirmLabel="Reject" cancelLabel="Cancel" onConfirm={() => decide(false)} onCancel={() => setAsk(null)} />
           ) : (
             <div className="qh-psync-actions">
               <button type="button" className="qh-btn qh-btn-primary qh-btn-sm" disabled={!!busy} onClick={() => setAsk('approve')}>Approve removals</button>
-              <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" disabled={!!busy} onClick={() => decide(false)}>Reject</button>
+              <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" disabled={!!busy} onClick={() => setAsk('reject')}>Reject</button>
             </div>
           )}
           <div className="qh-psync-foot">
