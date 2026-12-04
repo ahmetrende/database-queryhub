@@ -2234,6 +2234,20 @@ const QH_FROM_END = new Set(['WHERE', 'GROUP', 'HAVING', 'ORDER', 'LIMIT', 'OFFS
 const QH_NOT_NAME = new Set([...QH_FROM_END, 'ON', 'USING', 'JOIN', 'INNER', 'LEFT', 'RIGHT', 'FULL',
   'CROSS', 'NATURAL', 'OUTER', 'LATERAL', 'TABLESAMPLE', 'WITH', 'AS', 'SELECT', 'FROM', 'APPLY', 'ONLY',
   'ANY', 'ALL', 'ASOF', 'SEMI', 'ANTI', 'GLOBAL', 'ARRAY', 'PASTE']);
+// The words that end a FROM list in one dialect. A word of another dialect is
+// a plain name there: `FROM orders settings JOIN b` on PostgreSQL has the
+// alias `settings`, and the list goes on to the JOIN. An unknown engine gets the
+// whole set, as before.
+const QH_FROM_END_COMMON = ['WHERE', 'GROUP', 'HAVING', 'ORDER', 'FOR', 'WINDOW', 'UNION', 'INTERSECT', 'EXCEPT'];
+const QH_FROM_END_PG = new Set([...QH_FROM_END_COMMON, 'LIMIT', 'OFFSET', 'FETCH', 'RETURNING']);
+const QH_FROM_END_MSSQL = new Set([...QH_FROM_END_COMMON, 'OFFSET', 'FETCH', 'OPTION']);
+// The words of QH_NOT_NAME that are no clause word of any dialect.
+const QH_NOT_NAME_REST = new Set([...QH_NOT_NAME].filter(w => !QH_FROM_END.has(w)));
+function qhFromEndFor(engineId) {
+  if (engineId === 'postgres') return QH_FROM_END_PG;
+  if (engineId === 'mssql') return QH_FROM_END_MSSQL;
+  return QH_FROM_END;
+}
 // Clause words a select-list star cannot be behind, walking back to its SELECT.
 const QH_STAR_STOP = new Set(['FROM', 'WHERE', 'GROUP', 'HAVING', 'ORDER', 'LIMIT', 'OFFSET', 'UNION',
   'INTERSECT', 'EXCEPT', 'INTO', 'VALUES', 'SET', 'ON', 'USING', 'JOIN', 'RETURNING', 'WINDOW']);
@@ -2685,25 +2699,30 @@ function qhFromUnquote(t) {
 // A SELECT at depth D starts the next statement (T-SQL needs no `;`), so the
 // search and the list stop there: `SELECT 1 SELECT a FROM t` gives the first
 // SELECT no FROM list.
-function qhReadFromList(S, depth, from, D, loose, subs) {
+// `engineId` (optional, last) picks the dialect's clause words (qhFromEndFor).
+// A clause word of another dialect is then a name, so it can be an alias.
+// Without it every dialect's clause words end the list, as before.
+function qhReadFromList(S, depth, from, D, loose, subs, engineId) {
+  const FE = engineId ? qhFromEndFor(engineId) : QH_FROM_END;
+  const isNm = (t) => !!t && (t.k === 'qid' || (t.k === 'word' && !FE.has(t.u) && !QH_NOT_NAME_REST.has(t.u)));
   let f = -1;
   for (let i = from; i < S.length; i++) {
     if (depth[i] < D) break;
     if (depth[i] > D || S[i].k !== 'word') continue;
     if (S[i].u === 'FROM') { f = i; break; }
-    if (QH_FROM_END.has(S[i].u) || S[i].u === 'SELECT') break;
+    if (FE.has(S[i].u) || S[i].u === 'SELECT') break;
   }
   if (f < 0) return null;
   const F = [];
   for (let i = f + 1; i < S.length; i++) {
     if (depth[i] < D) break;
-    if (depth[i] === D && S[i].k === 'word' && (QH_FROM_END.has(S[i].u) || S[i].u === 'SELECT')) break;
+    if (depth[i] === D && S[i].k === 'word' && (FE.has(S[i].u) || S[i].u === 'SELECT')) break;
     F.push({ t: S[i], d: depth[i] - D, x: i });
   }
 
   const top = (j) => F[j] && F[j].d === 0;
   const word = (j, ...us) => top(j) && F[j].t.k === 'word' && us.includes(F[j].t.u);
-  const name = (j) => top(j) && qhFromIsName(F[j].t);
+  const name = (j) => top(j) && isNm(F[j].t);
   // The length of a join keyword run at j: 0 when there is none, -1 for a join
   // whose columns cannot be listed exactly (NATURAL, APPLY).
   const joinLen = (j) => {
@@ -2741,7 +2760,7 @@ function qhReadFromList(S, depth, from, D, loose, subs) {
     if (alias && top(i) && F[i].t.v === '(') {
       cols = [];
       i++;
-      while (i < F.length && !(top(i) && F[i].t.v === ')')) { if (F[i].d === 1 && qhFromIsName(F[i].t)) cols.push(F[i].t); i++; }
+      while (i < F.length && !(top(i) && F[i].t.v === ')')) { if (F[i].d === 1 && isNm(F[i].t)) cols.push(F[i].t); i++; }
       i++;
     }
     return { parts: [], alias, sub: { a, b }, cols };
@@ -4816,25 +4835,47 @@ function qhAliasAt(sql, caret) {
   if (k < 0) return null;
   const { S, depth } = qhStmtSlice(toks, k);
   const want = qhFromUnquote(toks[k]).toLowerCase();
+  // Every definition of the name, with the run of tokens it covers: the tokens
+  // of its query block, that is the ones at its depth or deeper that touch each
+  // other. Another block may define the same name for another table. That
+  // block is a scope of its own.
   const defs = [], taken = new Set();
   S.forEach((t, i) => {
     if (t.k !== 'word' || t.u !== 'FROM') return;
-    (qhReadFromList(S, depth, i, depth[i], true, true) || []).forEach(r => {
+    const D = depth[i];
+    (qhReadFromList(S, depth, i, D, true, true) || []).forEach(r => {
       if (r.parts && r.parts.length) taken.add(qhFromUnquote(r.parts[r.parts.length - 1]).toLowerCase());
       if (!r.alias) return;
       const n = qhFromUnquote(r.alias).toLowerCase();
-      if (n === want) { if (!defs.includes(r.alias)) defs.push(r.alias); } else taken.add(n);
+      if (n !== want) { taken.add(n); return; }
+      if (defs.some(d => d.tok === r.alias)) return;
+      let a = i, b = i;
+      while (a > 0 && depth[a - 1] >= D) a--;
+      while (b < S.length && depth[b] >= D) b++;
+      defs.push({ tok: r.alias, D, a, b });
     });
   });
-  const uses = S.filter((t, i) => isName(t) && qhFromUnquote(t).toLowerCase() === want &&
-    S[i + 1] && S[i + 1].v === '.' && !(S[i - 1] && S[i - 1].v === '.'));
   const here = toks[k];
-  if (!defs.includes(here) && !uses.includes(here)) return null;
-  if (!defs.length) return null;
-  if (defs.length > 1) return { error: 'The alias ' + defs[0].v + ' is defined twice in this statement. Rename it by hand.' };
+  const p = S.indexOf(here);
+  // The scope: the block of the definition at the caret, or the innermost
+  // block around the caret that defines the name.
+  let scope = defs.find(d => d.tok === here) || null;
+  if (!scope) {
+    defs.forEach(d => { if (p >= d.a && p < d.b && (!scope || d.D > scope.D)) scope = d; });
+  }
+  if (!scope) return null;
+  const mine = defs.filter(d => d.a === scope.a && d.b === scope.b && d.D === scope.D);
+  // A deeper block of this scope that defines the name too owns its tokens.
+  const shadows = defs.filter(d => d.D > scope.D && d.a >= scope.a && d.b <= scope.b);
+  const uses = S.filter((t, i) => i >= scope.a && i < scope.b && isName(t) && qhFromUnquote(t).toLowerCase() === want &&
+    S[i + 1] && S[i + 1].v === '.' && !(S[i - 1] && S[i - 1].v === '.') &&
+    !shadows.some(d => i >= d.a && i < d.b));
+  if (!mine.some(d => d.tok === here) && !uses.includes(here)) return null;
+  if (mine.length > 1) return { error: 'The alias ' + mine[0].tok.v + ' is defined twice in this statement. Rename it by hand.' };
   taken.delete(want);
-  const places = [defs[0], ...uses].sort((x, y) => x.s - y.s).map(t => ({ s: t.s, e: t.e }));
-  return { name: defs[0].v, places, taken, def: { s: defs[0].s, e: defs[0].e } };
+  const def = mine[0].tok;
+  const places = [def, ...uses].sort((x, y) => x.s - y.s).map(t => ({ s: t.s, e: t.e }));
+  return { name: def.v, places, taken, def: { s: def.s, e: def.e } };
 }
 
 // The edits that rename the alias at the caret to `newName`, as
@@ -7161,7 +7202,7 @@ function EditorTabs({ tabs, activeId, onSelect, onClose, onNew, wrap, onToggleWr
 Object.assign(window, { SqlEditor, EditorTabs, qhCodeView, qhVariablesAt, QH_AC_TYPE_LABEL, FormatOptions, QH_FMT_ROWS, QH_FMT_SAMPLE, QH_EDITOR_HINT, qhLint, qhListAddsNothing, QH_LINT_RULES, qhHighlight, qhBuildSuggest, qhSuggestContext, QH_REDACTED_LIT, qhRedactedAt,
   QH_SNIPPETS, QH_SNIPPET_CURSOR, QH_DRAG_BLOCK, qhSnippetsFor, qhSnippetText, qhInsertBlock, QH_KEYWORDS, qhSnippetPreview, qhSnippetFormError, QH_SNIP_KEY_RE, qhAliasAt, qhRenameAlias, qhQualifyNames, qhObjectNameAt, qhDefinitionAt,
   qhTextDiff, qhEditKind, qhUndoDoc, qhUndoRecord, qhUndoSeal, qhUndoStep, qhUndoForget,
-  qhSqlTokens, qhStarExpansion, qhBlockerRanges, qhFromIsName, qhFromUnquote, qhReadFromList, qhRefLookup,
+  qhSqlTokens, qhStarExpansion, qhBlockerRanges, qhFromIsName, qhFromUnquote, qhReadFromList, qhFromEndFor, qhRefLookup,
   qhClTokOpen, qhColumnList, qhStopsAfterEdit, qhStatementTemplate, qhTemplateItem, qhTplParams, qhCteDefs, qhCteNamesAt, qhSelectOutCols, qhRelCols, qhInsertColsSlot, qhColItem, qhOutName, qhAcStep, qhStatementAt, qhBlankLineCuts, qhStatementAtBlank, qhAliasColumns, qhTabIsProd,
   qhJoinSuggestions, qhJoinOnSuggestions, qhJoinPairs, qhJoinAlias, qhJoinScript, qhEachSelectScript, qhTreeMultiPick,
   QH_KW_PHRASES, QH_KW_ENGINE, qhKeywordsFor, qhKwPhrasesFor, qhKwPhraseFits, qhEngineIdReadOnly,

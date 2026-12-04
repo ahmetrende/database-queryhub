@@ -1719,7 +1719,9 @@ function qhHistoryRunTab(h, s) {
   const db = st.databaseId || r.db || null;
   return { name: sql.slice(0, 24) || ('Request ' + qid), autoName: false, sql, conn, db, connState: r.state || null,
     qid, reqId: qid, status: st.status || r.status || null, submittedAt: st.submittedAt || st.createdAt || r.createdAt || null,
-    ranSql: sql || null, ranDb: db, ranConn: conn };
+    ranSql: sql || null, ranDb: db, ranConn: conn,
+    // The schema the run used. The tab keeps it so a resubmit and a related-rows tab carry it.
+    schema: st.defaultSchema || r.defaultSchema || null, ranSchema: st.defaultSchema || r.defaultSchema || null };
 }
 
 // How long a run took, short: '850 ms', '1.2 s', '2 min 5 s'. Null gives ''.
@@ -1794,26 +1796,59 @@ function qhPendingRequests(tabs, history) {
     const id = String(t.qid);
     if (seen.has(id)) return;
     seen.add(id);
-    out.push({ id, tabId: t.id, title: t.name || qhSqlStart(t.sql), sql: t.sql || '', conn: t.conn, db: t.db, since: t.submittedAt || null });
+    // A tab edited after the submit still lists what was submitted.
+    const sub = qhSubmittedOf(t);
+    out.push({ id, tabId: t.id, title: t.name || qhSqlStart(sub.sql), sql: sub.sql, conn: sub.conn, db: sub.db, schema: sub.schema, since: t.submittedAt || null });
   });
   (history || []).forEach(h => {
     if (!h || h.status !== 'pending') return;
     const id = String(h.id);
     if (seen.has(id)) return;
     seen.add(id);
-    out.push({ id, tabId: null, title: qhSqlStart(h.sql), sql: h.sql || '', conn: h.conn, db: h.db, since: h.createdAt || null });
+    out.push({ id, tabId: null, title: qhSqlStart(h.sql), sql: h.sql || '', conn: h.conn, db: h.db, schema: h.defaultSchema || null, since: h.createdAt || null });
   });
   const when = (p) => { const n = p.since ? new Date(p.since).getTime() : NaN; return isNaN(n) ? Infinity : n; };
   return out.sort((a, b) => when(a) - when(b));
 }
 
+// The SQL, target and schema that were SUBMITTED, not what the editor holds now.
+// A tab that ran something keeps them in ranSql, ranConn, ranDb and ranSchema.
+// The target is taken as one set: a ran connection never mixes with the
+// editor's database. A history row has no ran fields and uses its own.
+function qhSubmittedOf(src) {
+  const s = src || {};
+  if (s.ranSql != null && s.ranSql !== '' && s.ranConn) {
+    return { sql: s.ranSql, conn: s.ranConn, db: s.ranDb || null, schema: s.ranSchema || null };
+  }
+  return { sql: s.sql || '', conn: s.conn || null, db: s.db || null, schema: s.ranSchema || s.defaultSchema || s.schema || null };
+}
 // A new tab with the SAME SQL and target as a request that a DBA sent back. Only
 // client state: nothing is sent. The tab is picked (not `unpicked`), so a click in
 // the tree never rebinds it.
 function qhResubmitOver(src) {
   // No `autoName` here on purpose: qhNameTabs decides it from the name, so a
   // name a person gave survives and an automatic one follows the target.
-  return { name: (src && src.name) || qhSqlStart(src && src.sql, 24), sql: (src && src.sql) || '', conn: src && src.conn, db: src && src.db, unpicked: false };
+  const sub = qhSubmittedOf(src);
+  return { name: (src && src.name) || qhSqlStart(sub.sql, 24), sql: sub.sql, conn: sub.conn, db: sub.db, schema: sub.schema, unpicked: false };
+}
+
+// The target a result belongs to: where it ran, else the tab's own target. A
+// new tab that continues from a result (related rows) must use this one.
+function qhResultTarget(tab) {
+  const t = tab || {};
+  if (t.ranConn) return { conn: t.ranConn, db: t.ranDb || null, schema: t.ranSchema || null };
+  return { conn: t.conn || null, db: t.db || null, schema: t.schema || null };
+}
+
+// The target of a tab as one comparable value (connection, database, schema).
+function qhTargetKey(t) {
+  const x = t || {};
+  return JSON.stringify([x.conn || null, x.db || null, x.schema || null]);
+}
+// What the fleet window shows: the tab, its target, its schema and its SQL.
+function qhFleetTabKey(t) {
+  const x = t || {};
+  return JSON.stringify([x.id || null, qhTargetKey(x), x.sql || '']);
 }
 
 // What a bell item opens. The server builds the notification id from the subject
@@ -2558,7 +2593,7 @@ Object.assign(window, { qhFoldText, qhHistoryRunTab, qhPollDelay, QH_POLL_FAST_M
   QH_NEW_QUERY, qhTabNoTarget, qhTabBaseName, qhTabNameNumber, qhTabIsAuto, qhAutoTabName, qhNameTabs,
   QH_OUTCOMES, qhOutcomeInfo, qhOutcomeMessages, QH_TIER_WORDS, qhClassifiedLine, qhCount, qhHistoryRow, qhHistoryKind, QH_HIST_FILTERS, qhHistoryFilter, qhSqlStart,
   qhDurationLabel, qhCsvCell, QH_HIST_CSV_COLS, qhHistoryCsv, qhHistoryCsvName,
-  qhPendingRequests, qhResubmitOver, qhNotifSubject, qhEndNote,
+  qhPendingRequests, qhResubmitOver, qhSubmittedOf, qhResultTarget, qhTargetKey, qhFleetTabKey, qhNotifSubject, qhEndNote,
   qhBrowserNotifStored, qhBrowserNotifStore, qhRaisedLoad, qhRaisedSave, qhBrowserNotifPermission, qhBrowserNotifEnable, qhRaiseBrowserNotifs,
   QH_LONGRUN_KEY, QH_LONGRUN_CHOICES, QH_LONGRUN_DEFAULT, qhLongRunLoad, qhLongRunStore, qhLongRunNotice, qhRaiseRunNotif,
   qhAccessSummary, qhGrantEnd, qhTimelineRows, qhTimelineTotal, qhSpanText, qhStepClock, qhRunStartedAt, qhRunClock, QH_STEP_WORDS, QH_STEP_OUTCOMES, QH_STEP_TONES,

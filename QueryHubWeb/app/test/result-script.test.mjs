@@ -50,8 +50,8 @@ test('UPDATE takes the key from the full row and leaves it out of SET', () => {
     fullRows: [[10, 'Rome', '001'], [11, null, '002']],
   };
   const onlyCity = gen('update', { ...base, columns: ['city'], rows: [['Rome'], [null]] });
-  assert.equal(onlyCity, "UPDATE orders SET city = 'Rome' WHERE id = 10;\n"
-    + 'UPDATE orders SET city = NULL WHERE id = 11;');
+  assert.equal(onlyCity, "UPDATE orders SET city = 'Rome' WHERE id = 10 AND tableoid = (SELECT tableoid FROM orders WHERE id = 10);\n"
+    + 'UPDATE orders SET city = NULL WHERE id = 11 AND tableoid = (SELECT tableoid FROM orders WHERE id = 11);');
   const withKey = gen('update', { ...base, columns: ['id', 'city'], rows: [[10, 'Rome'], [11, null]] });
   assert.equal(withKey, onlyCity);
 });
@@ -147,7 +147,8 @@ test('the grid menu builds the script from the selection and passes the masked c
   const src = readFileSync(resolve(HERE, '..', 'src', 'qh-panels.jsx'), 'utf8');
   assert.match(src, /Generate script as<\/div>/);
   assert.match(src, /qhResultScript\(kind, \{[\s\S]*?masked: piiSet/);
-  assert.match(src, /qhResultScriptTable\(sourceSql, engineId\)/);
+  assert.match(src, /qhResultScriptTable\(sourceSql, engineId, ranSchema\)/);
+  assert.match(src, /rowColumns: d\.rowCols/);
   assert.match(src, /onClick=\{\(\) => menuScript\(k\)\}/);
 });
 
@@ -206,9 +207,99 @@ test('the results panel sends the statement on screen and the key lookup to the 
   // A trigger's result set, or a table after a statement that made none:
   // the table's place does not name its statement, so no script source.
   assert.match(src, /const stLab = .*result\.statements\.find\(s => s && s\.n === stN\)/);
-  assert.match(src, /sourceSql=\{stSql\} pkOf=\{pkOf\}/);
-  assert.match(src, /pkCols: \(pkOf && sourceSql\) \? pkOf\(sourceSql\) : \[\]/);
+  assert.match(src, /sourceSql=\{stSql\} ranSchema=\{ranSchema\} pkOf=\{pkOf\}/);
+  assert.match(src, /pkCols: \(pkOf && sourceSql\) \? pkOf\(sourceSql, engineId, ranSchema\) : \[\]/);
   const app = readFileSync(resolve(HERE, '..', 'src', 'qh-app.jsx'), 'utf8');
   assert.match(app, /ranSql: sqlOverride \|\| cur\.sql, ranDb: cur\.db,/);
-  assert.match(app, /tab\.ranConn === tab\.conn && tab\.ranDb === tab\.db \? qhResultScriptPk\(sql, editorSchema\) : \[\]/);
+  assert.match(app, /sourceSql=\{tab\.ranSql \|\| null\} ranSchema=\{tab\.ranSchema \|\| null\}/);
+  assert.match(app, /pkOf=\{\(sql, eng, rs\) => \(tab\.ranConn === tab\.conn && tab\.ranDb === tab\.db \? qhResultScriptPk\(sql, editorSchema, eng, rs\) : \[\]\)\}/);
+  assert.match(app, /dbName: db \? String\(db\.name \|\| ''\) : ''/);
+});
+
+// ---- Item 1: SQL Server 3- and 4-part names ----
+const MS_SCHEMA = {
+  context: { db: 'Shop' },
+  tableMeta: { Orders: META([['OrderId', 1], ['Total']]) },
+  tableMetaQ: { 'dbo.Orders': META([['OrderId', 1], ['Total']]) },
+  qualify: { Orders: 'dbo.Orders' },
+};
+test('a 3-part name of another database gives no key', () => {
+  assert.deepEqual(w.qhResultScriptPk('SELECT * FROM [Reporting].[dbo].[Orders]', MS_SCHEMA, 'mssql'), []);
+});
+test('a 3-part name of the loaded database reads that catalog', () => {
+  assert.deepEqual(w.qhResultScriptPk('SELECT * FROM [shop].[dbo].[Orders]', MS_SCHEMA, 'mssql'), ['OrderId']);
+  assert.deepEqual(w.qhResultScriptPk('SELECT * FROM Shop.dbo.Orders', MS_SCHEMA, 'mssql'), ['OrderId']);
+});
+test('a 4-part name and an unknown catalog database give no key', () => {
+  assert.deepEqual(w.qhResultScriptPk('SELECT * FROM srv.Shop.dbo.Orders', MS_SCHEMA, 'mssql'), []);
+  assert.deepEqual(w.qhResultScriptPk('SELECT * FROM Shop.dbo.Orders', { ...MS_SCHEMA, context: {} }, 'mssql'), []);
+});
+
+// ---- Items 2 and 3: clause-word aliases, joins, inheritance ----
+test('an alias that is a clause word still shows the JOIN or comma', () => {
+  for (const [eng, alias] of [['postgres', 'settings'], ['postgres', 'final'], ['postgres', 'sample'], ['postgres', 'format'],
+    ['postgres', 'option'], ['mssql', 'limit'], ['mssql', 'settings'], ['mssql', 'qualify']]) {
+    const t = (s) => w.qhResultScriptTable(s, eng);
+    assert.equal(t(`SELECT * FROM orders ${alias} JOIN archive_orders b ON true`), null, eng + ' ' + alias + ' join');
+    assert.equal(t(`SELECT * FROM orders ${alias}, archive_orders b`), null, eng + ' ' + alias + ' comma');
+    assert.equal(t(`SELECT * FROM orders ${alias} CROSS JOIN b`), null, eng + ' ' + alias + ' cross');
+    assert.equal(t(`SELECT * FROM orders ${alias} WHERE ${alias}.id = 1`), 'orders', eng + ' ' + alias + ' single');
+  }
+  // Without the engine the answer stays safe: no script for a join.
+  assert.equal(w.qhResultScriptTable('SELECT * FROM orders settings JOIN b ON true'), null);
+  assert.deepEqual(w.qhResultScriptPk('SELECT * FROM orders settings JOIN b ON true', PK_SCHEMA), []);
+});
+test('ClickHouse keeps its own clause words and a CROSS APPLY gives no table', () => {
+  assert.equal(w.qhResultScriptTable('SELECT id FROM orders SETTINGS max_threads = 1', 'clickhouse'), 'orders');
+  assert.equal(w.qhResultScriptTable('SELECT * FROM orders o CROSS APPLY f(o.id) x', 'mssql'), null);
+  assert.equal(w.qhResultScriptTable('SELECT * FROM orders ORDER BY a, b', 'postgres'), 'orders');
+  assert.equal(w.qhResultScriptTable("SELECT * FROM orders FOR SYSTEM_TIME AS OF '2020-01-01'", 'mssql'), null);
+});
+test('PostgreSQL UPDATE guards the key with tableoid, and ONLY needs no guard', () => {
+  const o = { engineId: 'postgres', table: 'orders', columns: ['status'], rows: [['x']], allColumns: ['id', 'status'], fullRows: [[7, 'x']], pkCols: ['id'] };
+  assert.equal(w.qhResultScript('update', o), "UPDATE orders SET status = 'x' WHERE id = 7 AND tableoid = (SELECT tableoid FROM orders WHERE id = 7);");
+  assert.equal(w.qhResultScript('update', { ...o, only: true }), "UPDATE ONLY orders SET status = 'x' WHERE id = 7;");
+  assert.equal(w.qhResultScriptOnly('SELECT * FROM ONLY orders', 'postgres'), true);
+  assert.equal(w.qhResultScriptOnly('SELECT * FROM orders', 'postgres'), false);
+  const ms = w.qhResultScript('update', { ...o, engineId: 'mssql', table: 'dbo.Orders' });
+  assert.equal(ms, "UPDATE dbo.Orders SET status = N'x' WHERE id = 7;");
+});
+
+// ---- Item 4: each row writes only its own selected columns ----
+test('an uneven selection writes only the cells selected in each row', () => {
+  const base = { columns: ['amount', 'name'], rows: [[5, 'a'], [6, 'b']], rowColumns: [['amount'], ['name']],
+    allColumns: ['id', 'amount', 'name'], fullRows: [[2, 5, 'a'], [4, 6, 'b']], pkCols: ['id'], engineId: 'mssql', table: 'dbo.t' };
+  assert.equal(w.qhResultScript('update', base), "UPDATE dbo.t SET amount = 5 WHERE id = 2;\nUPDATE dbo.t SET name = N'b' WHERE id = 4;");
+  assert.equal(w.qhResultScript('insert', base), "INSERT INTO dbo.t (amount) VALUES (5);\nINSERT INTO dbo.t (name) VALUES (N'b');");
+  assert.equal(w.qhResultScript('where-andor', base), 'WHERE (amount = 5)\n   OR (name = N\'b\')');
+  assert.match(w.qhResultScript('where-in', base), /^-- Several columns/);
+  // A masked column in the union stays out of the row that selected it.
+  const m = w.qhResultScript('insert', { ...base, masked: ['name'] });
+  assert.ok(!m.includes("'b'") && m.includes('INSERT INTO dbo.t (amount) VALUES (5);'));
+  // The same column in every row keeps the IN form.
+  assert.equal(w.qhResultScript('where-in', { ...base, columns: ['amount'], rows: [[5], [6]], rowColumns: [['amount'], ['amount']] }), 'WHERE amount IN (5, 6)');
+});
+
+// ---- Item 6: the executed schema and name folding ----
+test('PostgreSQL folds an unquoted source name, a quoted one keeps its case', () => {
+  const t = (s, e = 'postgres', sc) => w.qhResultScriptTable(s, e, sc);
+  assert.equal(t('SELECT * FROM Orders'), 'orders');
+  assert.equal(t('SELECT * FROM "Orders"'), '"Orders"');
+  assert.equal(t('SELECT * FROM Sales.Orders'), 'sales.orders');
+  assert.equal(t('SELECT * FROM "Sales".Orders'), '"Sales".orders');
+  assert.equal(t('SELECT * FROM Orders', 'mssql'), 'Orders');
+});
+test('a bare name gets the executed schema, a qualified one keeps its own', () => {
+  assert.equal(w.qhResultScriptTable('SELECT * FROM orders', 'postgres', 'billing'), 'billing.orders');
+  assert.equal(w.qhResultScriptTable('SELECT * FROM Orders', 'postgres', 'Billing'), '"Billing".orders');
+  assert.equal(w.qhResultScriptTable('SELECT * FROM sales.orders', 'postgres', 'billing'), 'sales.orders');
+  assert.equal(w.qhResultScriptTable('SELECT * FROM orders', 'mssql', 'sales'), 'sales.orders');
+  assert.equal(w.qhResultScriptTable('SELECT * FROM orders', 'postgres'), 'orders');
+});
+test('the key of a bare name comes from the executed schema, and PostgreSQL matches exactly', () => {
+  const sch = { tableMetaQ: { 'billing.orders': META([['ref', 1]]), 'Sales.Orders': META([['sid', 1]]) }, tableMeta: {}, qualify: { orders: null } };
+  assert.deepEqual(w.qhResultScriptPk('SELECT * FROM orders', sch, 'postgres', 'billing'), ['ref']);
+  assert.deepEqual(w.qhResultScriptPk('SELECT * FROM orders', sch, 'postgres'), []);
+  assert.deepEqual(w.qhResultScriptPk('SELECT * FROM "Sales"."Orders"', sch, 'postgres'), ['sid']);
+  assert.deepEqual(w.qhResultScriptPk('SELECT * FROM Sales.Orders', sch, 'postgres'), []);
 });

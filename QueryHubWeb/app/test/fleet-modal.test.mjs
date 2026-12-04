@@ -126,6 +126,6 @@ test('a server refusal shows verbatim, keeps the modal open and keeps the select
 test('the action bar shows the entry only to an admin, and the app wires it', () => {
   const src = web('qh-app.jsx');
   assert.match(src, /\{isAdminUser && \(\s*<button[^>]*onClick=\{onOpenFleet\}/);
-  assert.match(src, /isAdminUser=\{isAdminUser\} onOpenFleet=\{\(\) => setFleetOpen\(true\)\}/);
+  assert.match(src, /isAdminUser=\{isAdminUser\} onOpenFleet=\{\(\) => setFleetOpen\(qhFleetTabKey\(tab\)\)\}/);
   assert.match(src, /fleet: true, onFailure/);
 });

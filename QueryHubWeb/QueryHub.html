@@ -2975,6 +2975,10 @@
      five filters show their names. */
   .qh-fleetm-panel { width: 720px; }
   .qh-fleetm-sql { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--stroke-medium); border-radius: var(--r-sm); font-family: var(--qh-mono); font-size: 12px; line-height: 1.5; color: var(--fg-primary); background: var(--adaptive-medium); max-height: calc(6 * 1.5em + 20px); overflow: auto; white-space: pre; }
+  /* The SQL box keeps its height when the schema note shows: the panel is a
+     flex column and shrank the box to two lines (2026-12-04). */
+  .qh-fleetm-sql { flex-shrink: 0; }
+  .qh-fleetm-schema { flex-shrink: 0; margin: 0 0 12px; }
   .qh-fleetm-filters { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; margin-bottom: 8px; }
   .qh-fleetm-filters > :first-child { grid-column: span 2; }
   @media (max-width: 760px) {

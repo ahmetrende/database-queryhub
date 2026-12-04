@@ -2130,7 +2130,7 @@ function RequestAutoApproveModal({ conns, onClose, onSubmit, load }) {
 }
 
 // ---------- Bottom results panel ----------
-function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDba, runMs, onExport, plan, onToast, colMeta, reqId, unmasked, conn, onStatement, ranOn, pending, onWithdraw, outcome, endNote, onResubmit, slackEnabled, timeline, sourceSql, pkOf, fkOf, refsOf, onOpenSql, problems, onProblem, lintOn, onFixAi }) {
+function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDba, runMs, onExport, plan, onToast, colMeta, reqId, unmasked, conn, onStatement, ranOn, pending, onWithdraw, outcome, endNote, onResubmit, slackEnabled, timeline, sourceSql, ranSchema, pkOf, fkOf, refsOf, onOpenSql, problems, onProblem, lintOn, onFixAi }) {
   const [exp, setExp] = React.useState(false);
   // The Export menu is long. The panel sits at the bottom of the window, so the
   // menu measures the room below and above the button when it opens, and goes
@@ -2346,7 +2346,7 @@ function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDb
             here instead of "Run a query to see results here." */}
         {tab === 'results' && !result && pending && <PendingCard since={pending.since} expiresAt={pending.expiresAt} onWithdraw={onWithdraw} slackEnabled={slackEnabled} />}
         {tab === 'results' && !result && !pending && status === 'rejected' && qhOutcomeInfo(outcome) && <EndedCard outcome={outcome} note={endNote} onResubmit={onResubmit} />}
-        {tab === 'results' && !(!result && (pending || (status === 'rejected' && qhOutcomeInfo(outcome)))) && <ResultsView key={'st' + stN} result={result} status={status} onToast={onToast} colMeta={colMeta} unmasked={unmasked} engineId={qhEngineId(conn && conn.engine)} sourceSql={stSql} pkOf={pkOf} fkOf={fkOf} refsOf={refsOf} onOpenSql={onOpenSql} />}
+        {tab === 'results' && !(!result && (pending || (status === 'rejected' && qhOutcomeInfo(outcome)))) && <ResultsView key={'st' + stN} result={result} status={status} onToast={onToast} colMeta={colMeta} unmasked={unmasked} engineId={qhEngineId(conn && conn.engine)} sourceSql={stSql} ranSchema={ranSchema} pkOf={pkOf} fkOf={fkOf} refsOf={refsOf} onOpenSql={onOpenSql} />}
         {tab === 'plan' && <PlanView plan={plan} />}
         {tab === 'messages' && <MessagesView messages={messages} timeline={timeline} />}
         {tab === 'problems' && <ProblemsView problems={probs} onPick={onProblem} lintOn={lintOn} />}
@@ -2440,7 +2440,7 @@ const QH_PAGE_SIZES = [100, 500, 1000];
 // `fkOf(sql)` and `refsOf(sql)` feed the related rows of the grid menu
 // (2026-11-20, P2.9): the foreign keys of the result's table, and the tables
 // whose foreign keys point at it. `onOpenSql(sql, name)` opens a new tab.
-function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, engineId, sourceSql, pkOf, fkOf, refsOf, onOpenSql }) {
+function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, engineId, sourceSql, ranSchema, pkOf, fkOf, refsOf, onOpenSql }) {
   // Sort and filter (2026-10-25). `result` below is the derived view. It is the
   // same object as `baseResult` when there is no sort and no filter, so paging,
   // selection and copy work on the sorted and filtered rows with no other change.
@@ -2823,16 +2823,21 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
   // "Generate script as" (2026-11-10) reads the same rows and columns as the
   // clipboard text above. Selected columns give every loaded row up to 5,000.
   // Cells give their rows and the union of their columns, the header line that
-  // "Copy with headers" writes. A ragged selection fills each row to that union.
+  // "Copy with headers" writes. The copy formats fill a ragged selection to that
+  // union. The scripts do not: `rowCols[n]` holds the column names that were
+  // selected in row n, and a script writes only those. Writing the others would
+  // put the value on screen over a value that may have changed since.
   const selectionScriptData = () => {
     if (colSel.size) {
       const ci = [...colSel].sort((a, b) => a - b);
       return { ci, src: result.slice(0, Math.min(total, 5000)) };
     }
     if (!sel.size) return null;
-    const ri = [...new Set([...sel].map(k => Number(k.split(':')[0])))].sort((a, b) => a - b);
+    const byRow = {};
+    sel.forEach((k) => { const [r, c] = k.split(':').map(Number); (byRow[r] = byRow[r] || new Set()).add(cols[c]); });
+    const ri = Object.keys(byRow).map(Number).filter(r => rows[r]).sort((a, b) => a - b);
     const ci = [...new Set([...sel].map(k => Number(k.split(':')[1])))].sort((a, b) => a - b);
-    return { ci, src: ri.map(r => rows[r]).filter(Boolean) };
+    return { ci, src: ri.map(r => rows[r]), rowCols: ri.map(r => byRow[r]) };
   };
   // Copies the script through the grid's copy path. It opens no tab and runs
   // nothing. Without a usable primary key, UPDATE writes a placeholder.
@@ -2849,8 +2854,12 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
       rows: d.src.map(r => d.ci.map(i => r[cols[i]])),
       allColumns: cols,
       fullRows: d.src.map(r => cols.map(c => r[c])),
-      table: qhResultScriptTable(sourceSql, engineId),
-      engineId, masked: piiSet, pkCols: (pkOf && sourceSql) ? pkOf(sourceSql) : [], types,
+      rowColumns: d.rowCols,
+      // The schema the query ran in pins a bare table name. The engine and the
+      // schema go to the key lookup as well, so it folds names the same way.
+      table: qhResultScriptTable(sourceSql, engineId, ranSchema),
+      only: qhResultScriptOnly(sourceSql, engineId),
+      engineId, masked: piiSet, pkCols: (pkOf && sourceSql) ? pkOf(sourceSql, engineId, ranSchema) : [], types,
     }) : '';
     if (!text) { onToast && onToast('Nothing selected to copy.'); return; }
     const label = QH_RESULT_SCRIPT_LABELS[kind] || 'SQL';

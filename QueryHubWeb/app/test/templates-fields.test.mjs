@@ -403,6 +403,6 @@ test('shortcut rows, styles and the editor context', () => {
   assert.match(html, /\.qh-stop\.is-cur \{/);
   assert.match(html, /\.ac-t-snippet, \.ac-t-template \{/);
   const app = web('qh-app.jsx');
-  assert.match(app, /const context = \{ db: tab\.db \|\| '', server: conn \? String\(conn\.name \|\| conn\.id \|\| ''\) : '',/);
+  assert.match(app, /const context = \{ db: tab\.db \|\| '', dbName: db \? String\(db\.name \|\| ''\) : '', server: conn \? String\(conn\.name \|\| conn\.id \|\| ''\) : '',/);
   assert.match(app, /schemas, context,\n\s+snippets: userSnippets \};\n  \}, \[tab\.conn, tab\.db, schemaCache, conns, user, userSnippets\]\);/);
 });

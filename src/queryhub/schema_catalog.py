@@ -792,12 +792,15 @@ def snapshot_info(target_id: int, database: str):
 # signature of what it holds. `snapshot_at` moves every hour for every table
 # (the upsert writes it unconditionally), so it cannot tell a change. The
 # signature can: it is an order-free sum of one hash per (table, column), so a
-# new, dropped or renamed table or column, or a changed type, changes it. A
-# browser compares signatures and reloads only when they differ.
+# new, dropped or renamed table or column, a changed type, a changed primary
+# key or a changed NOT NULL changes it. The browser builds UPDATE keys from
+# `is_pk`, so a stale key could match more than one row. A browser compares
+# signatures and reloads only when they differ.
 _STAMP_SQL = (
     "SELECT max(st.snapshot_at) AS ts, count(*) AS n, "
     "       coalesce(sum(hashtextextended(concat_ws(chr(31), st.schema_name, "
-    "           st.table_name, st.relkind, c.column_name, c.data_type), 0)), 0) AS h "
+    "           st.table_name, st.relkind, c.column_name, c.data_type, "
+    "           c.is_pk::text, c.not_null::text), 0)), 0) AS h "
     "  FROM schema_tables st "
     "  LEFT JOIN schema_columns c ON c.table_id = st.id "
     " WHERE st.target_server_id = %s AND st.database_name = %s")

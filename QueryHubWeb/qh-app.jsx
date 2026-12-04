@@ -363,6 +363,7 @@ function App() {
   // only door; the ask still goes to a DBA — granting stays an admin action.
   const [autoReqOpen, setAutoReqOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
+  // false, or the key of the tab (id, target, schema, SQL) the modal opened on.
   const [fleetOpen, setFleetOpen] = useState(false);
   const [closePrompt, setClosePrompt] = useState(null);
   const [saveDest, setSaveDest] = useState('server');
@@ -1321,7 +1322,8 @@ function App() {
     const columnLookup = (tab.conn && tab.db)
       ? qhLiveColumnLookup(liveCols.current, tab.conn, tab.db) : null;
     // The $DB$, $SERVER$ and $USER$ markers of a snippet (qhSnippetText).
-    const context = { db: tab.db || '', server: conn ? String(conn.name || conn.id || '') : '',
+    // `dbName` lets a 3-part name in a result script match this catalog by name.
+    const context = { db: tab.db || '', dbName: db ? String(db.name || '') : '', server: conn ? String(conn.name || conn.id || '') : '',
                       user: user ? (qhPersonName(user.name) || user.email || '') : '' };
     return { tables: refs.map(r => r.n), columns: [...cols], dbs, tableCols, tableColsQ, tableMeta, tableMetaQ,
              qualify, systemTables, functions, functionKind, functionSigs, columnLookup, piiColumns, tableInfo, tableInfoQ, schemas, context,
@@ -1514,7 +1516,9 @@ function App() {
     setView('dev');
     const own = tabs.find(x => !x.kind && x.qid && String(x.qid) === p.id);
     if (own) { setActiveId(own.id); return; }
-    const f = freshTab({ name: p.title, autoName: true, sql: p.sql, conn: p.conn, db: p.db, qid: p.id, reqId: p.id, status: 'pending', submittedAt: p.since || null });
+    const f = freshTab({ name: p.title, autoName: true, sql: p.sql, conn: p.conn, db: p.db, qid: p.id, reqId: p.id, status: 'pending', submittedAt: p.since || null,
+      // The submitted text and target, so "Edit and resubmit" never uses later edits.
+      schema: p.schema || null, ranSql: p.sql || null, ranConn: p.conn || null, ranDb: p.db || null, ranSchema: p.schema || null });
     setTabs(ts => [...ts, f]); setActiveId(f.id);
     track(f.id, p.id);
   };
@@ -1558,6 +1562,7 @@ function App() {
       const f = freshTab({ name: (it.connectionId || 'Request') + ' / ' + (it.databaseId || qid), autoName: false,
         sql: (s && s.sql) || '', conn: (s && s.connectionId) || null, db: (s && s.databaseId) || null,
         qid, reqId: qid, status: (s && s.status) || it.status || null, submittedAt: (s && s.submittedAt) || null,
+        schema: (s && s.defaultSchema) || null, ranSchema: (s && s.defaultSchema) || null,
         ranSql: (s && s.sql) || null, ranDb: (s && s.databaseId) || null, ranConn: (s && s.connectionId) || null });
       setTabs(ts => [...ts, f]); setActiveId(f.id); setResTab('results');
       track(f.id, qid);
@@ -1730,11 +1735,15 @@ function App() {
   };
   const saveNamedSession = (name, dest) => {
     const nm = (name || '').trim(); if (!nm) return;
-    const snapTabs = tabs.filter(t => t.sql && t.sql.trim()).map(t => ({ name: t.name, sql: t.sql, conn: t.conn, db: t.db, autoName: t.autoName === true }));
+    // Each tab keeps its default schema (PostgreSQL only, as a submit sends it).
+    const snapTabs = tabs.filter(t => t.sql && t.sql.trim()).map(t => {
+      const ds = qhTabDefaultSchema(conns.find(c => c.id === t.conn), t.schema);
+      return { name: t.name, sql: t.sql, conn: t.conn, db: t.db, autoName: t.autoName === true, ...(ds ? { defaultSchema: ds } : null) };
+    });
     if (!snapTabs.length) { pushToast('Nothing to save — all tabs are empty.'); return; }
     setSessionModal(false);
     if (dest === 'server') {
-      qhApi.saveSessionSrv({ name: nm, tabs: snapTabs.map(t => ({ name: t.name, sql: t.sql, connectionId: t.conn, databaseId: t.db, autoName: t.autoName })) })
+      qhApi.saveSessionSrv({ name: nm, tabs: snapTabs.map(t => ({ name: t.name, sql: t.sql, connectionId: t.conn, databaseId: t.db, autoName: t.autoName, ...(t.defaultSchema ? { defaultSchema: t.defaultSchema } : null) })) })
         .then(s => setSessions(list => [s, ...list.filter(x => !(x.dest === 'server' && x.name === nm))]))
         .catch(e => pushToast((e && e.message) || 'Could not save workspace to the server.'));
     } else {
@@ -1747,6 +1756,7 @@ function App() {
     if (!sess.tabs || !sess.tabs.length) return;
     // No flag (an older server or session): qhNameTabs decides with the legacy rule.
     const fresh = sess.tabs.map(t => freshTab({ name: t.name, sql: t.sql, conn: t.conn, db: t.db,
+      schema: typeof t.defaultSchema === 'string' && t.defaultSchema ? t.defaultSchema : null,
       autoName: t.autoName === true ? true : undefined }));
     setTabs(ts => [...ts, ...fresh]); setActiveId(fresh[0].id); setSideMode('conns');    pushToast('Opened “' + sess.name + '” — ' + fresh.length + ' tab' + (fresh.length > 1 ? 's' : '') + '.');
   };
@@ -1985,7 +1995,7 @@ function App() {
       const pEngine = engineOf(cur.conn);
       const pFound = qhFindParams(pText, pEngine);
       if (pFound.length) {
-        setParamAsk({ id, runAtISO: runAtISO || null, text: pText, opts: o, names: qhParamNames(pFound), engineId: pEngine });
+        setParamAsk({ id, runAtISO: runAtISO || null, text: pText, opts: o, names: qhParamNames(pFound), engineId: pEngine, targetKey: qhTargetKey(cur) });
         return;
       }
     }
@@ -2033,7 +2043,7 @@ function App() {
       // `ranSql` and `ranDb` are the text and the database that ran. "Generate
       // script as" in Results reads the table and its key from them.
       patch(id, { qid: r.id, reqId: r.id, status: r.status, ranUnmasked: !!cur.unmasked, ranConn: cur.conn, expired: null,
-        ranSql: sqlOverride || cur.sql, ranDb: cur.db,
+        ranSql: sqlOverride || cur.sql, ranDb: cur.db, ranSchema: defSchema,
         // The server's own time of the submit, when it sends one (the local clock was set above).
         ...(r.createdAt ? { submittedAt: r.createdAt } : null) });
       if (cur.justification) setReasons(rs => qhSaveReason(rs, cur.justification));
@@ -2052,7 +2062,7 @@ function App() {
         const d2 = c2 && c2.databases.find(d => d.id === cur.db);
         patch(id, { status: null,
           messages: [{ kind: 'info', text: 'Confirm to continue. Nothing ran.', time: nowTime() }] });
-        setConfirmRun({ id, runAtISO: runAtISO || null, sqlOverride: sqlOverride || null, reasons,
+        setConfirmRun({ id, runAtISO: runAtISO || null, sqlOverride: sqlOverride || null, reasons, targetKey: qhTargetKey(cur),
           target: (c2 ? c2.name : cur.conn) + ' / ' + (d2 ? d2.name : cur.db),
           env: c2 ? c2.env : null, tier: qhClassify(sqlOverride || cur.sql).tier, scheduled: !!runAtISO,
           // The statement and the connection, for the echo and the target chip in the dialog.
@@ -2102,7 +2112,10 @@ function App() {
     if (!judged.text.trim() || busy || !tab.conn) return;
     if (!['RO', 'RW'].includes(classify.tier)) { pushToast('Plan preview is for read-only or read-write queries (not DDL).'); return; }
     try {
-      const view = await qhApi.explain({ connectionId: tab.conn, databaseId: tab.db, sql: judged.text.trim() });
+      // The tab's default schema goes along, so the plan resolves names as a run would.
+      const planSchema = qhTabDefaultSchema(conn, tab.schema);
+      const view = await qhApi.explain({ connectionId: tab.conn, databaseId: tab.db, sql: judged.text.trim(),
+        ...(planSchema ? { defaultSchema: planSchema } : null) });
       patch(activeId, { plan: view });
       setResTab('plan');
     } catch (e) { pushToast((e && e.message) || 'Could not preview the plan.'); }
@@ -2151,6 +2164,9 @@ function App() {
   const confirmRunGo = () => {
     const c = confirmRun; if (!c) return;
     setConfirmRun(null);
+    // The confirm named one target. A tab that moved since then is not re-sent.
+    const now = tabs.find(x => x.id === c.id);
+    if (!now || qhTargetKey(now) !== c.targetKey) { pushToast('The target of this tab changed. Nothing was sent. Run it again.'); return; }
     // The text was final already: the parameter dialog does not open again.
     submitToServer(c.id, c.runAtISO, c.sqlOverride, { confirmed: true, paramsDone: true });
   };
@@ -2158,6 +2174,14 @@ function App() {
   // sends the final SQL. Cancel sends nothing and leaves the tab as it was.
   const paramAskGo = (values, finalSql) => {
     const a = paramAsk; if (!a) return;
+    // The tab can move to another target while the dialog is open (another
+    // window). Continue never sends to a target the person did not see.
+    const now = tabs.find(x => x.id === a.id);
+    if (!now || qhTargetKey(now) !== a.targetKey) {
+      setParamAsk(null);
+      pushToast('The target of this tab changed. Nothing was sent. Run it again.');
+      return;
+    }
     paramVals.current[a.id] = values;
     setParamAsk(null);
     submitToServer(a.id, a.runAtISO, finalSql, { ...a.opts, paramsDone: true });
@@ -2263,6 +2287,12 @@ function App() {
     if (killed) { pushToast('The kill switch is on. No query can run.'); return Promise.resolve('The kill switch is on. No query can run.'); }
     if (redactedIn(tab.sql).length) {
       const m = 'This tab still has a hidden password. Type it in again before you submit.';
+      pushToast(m); return Promise.resolve(m);
+    }
+    // The modal showed one tab state. A tab that changed under it (another
+    // window moved its target, schema or SQL) is refused, not sent.
+    if (fleetOpen && fleetOpen !== qhFleetTabKey(tab)) {
+      const m = 'This tab changed while the fleet window was open. Close the window and open it again.';
       pushToast(m); return Promise.resolve(m);
     }
     const pRefuse = paramsRefusal([tab]);
@@ -2445,8 +2475,10 @@ function App() {
   // Related rows of a result (2026-11-20, P2.9): a new tab on the active tab's
   // connection and database with the SQL. Nothing runs until the person runs it.
   const openSqlTab = (sql, name) => {
-    if (!sql || !tab.conn || !tab.db) return;
-    const f = freshTab({ name: String(name || 'Related rows'), autoName: false, sql: sql + '\n', conn: tab.conn, db: tab.db });
+    // The rows came from where the result RAN, not from where the editor points now.
+    const rt = qhResultTarget(tab);
+    if (!sql || !rt.conn || !rt.db) return;
+    const f = freshTab({ name: String(name || 'Related rows'), autoName: false, sql: sql + '\n', conn: rt.conn, db: rt.db, schema: rt.schema });
     setTabs(ts => [...ts, f]); setActiveId(f.id); focusEditor();
   };
 
@@ -2682,7 +2714,7 @@ function App() {
                 riskHints={riskHints} riskTop={riskTop} onCancelRun={cancelRun}
                 redacted={redactedIn(tab.sql).length} onRevealRedacted={revealRedacted}
                 tabCount={queryTabsForBar.length} onOpenBatch={() => setBatchOpen(true)}
-                isAdminUser={isAdminUser} onOpenFleet={() => setFleetOpen(true)}
+                isAdminUser={isAdminUser} onOpenFleet={() => setFleetOpen(qhFleetTabKey(tab))}
                 schedOpen={schedOpen} setSchedOpen={setSchedOpen} onSchedule={schedule}
                 why={why} onWhy={setWhy} whyNeedSched={needWhySched} whyErr={whyErr}
                 isSuper={isSuper} unmasked={!!tab.unmasked} onUnmask={(v) => patch(activeId, { unmasked: v })}
@@ -2718,8 +2750,8 @@ function App() {
                   unmasked={resUnmasked} conn={resConn} onStatement={pickStatement} ranOn={tab.ranOn}
                   pending={tab.status === 'pending' ? { since: tab.submittedAt || null, expiresAt: tab.expiresAt || null } : null}
                   onWithdraw={cancelRun} outcome={tab.outcome || null} endNote={qhEndNote(tab.messages, tab.outcome)} onResubmit={() => resubmitFrom(tab)} slackEnabled={slackOn} timeline={tab.timeline || null}
-                  sourceSql={tab.ranSql || null}
-                  pkOf={(sql) => (tab.ranConn === tab.conn && tab.ranDb === tab.db ? qhResultScriptPk(sql, editorSchema) : [])}
+                  sourceSql={tab.ranSql || null} ranSchema={tab.ranSchema || null}
+                  pkOf={(sql, eng, rs) => (tab.ranConn === tab.conn && tab.ranDb === tab.db ? qhResultScriptPk(sql, editorSchema, eng, rs) : [])}
                   fkOf={(sql) => (tab.ranConn === tab.conn && tab.ranDb === tab.db ? qhResultFks(sql, editorSchema) : [])}
                   refsOf={(sql) => (tab.ranConn === tab.conn && tab.ranDb === tab.db ? qhResultRefs(sql, editorSchema) : [])}
                   onOpenSql={openSqlTab}
@@ -4083,10 +4115,18 @@ function FleetModal({ tab, connections, onClose, onSubmit, recent }) {
         ((r && r.connections) || []).forEach(c => { m[c.id] = { tags: c.tags, owners: c.owners }; });
         setMeta(m);
       }, () => {});
+    return () => { live = false; };
+  }, []);
+  // The tier decision follows the CURRENT tab. A change of SQL or target
+  // (another window) asks again and drops the old verdict at once.
+  useEffect(() => {
+    let live = true;
+    setVerdict(null);
     Promise.resolve().then(() => qhApi.classify({ connectionId: tab.conn, databaseId: tab.db, sql: tab.sql }))
       .then(r => { if (live) setVerdict(r || null); }, () => {});
     return () => { live = false; };
-  }, []);
+  }, [tab.conn, tab.db, tab.sql]);
+  const fleetSchema = qhTabDefaultSchema((connections || []).find(c => c.id === tab.conn), tab.schema);
   const tier = (verdict && verdict.tier) || 'RW';
   const pairs = qhFleetPairs(connections, meta);
   const uniq = (xs) => [...new Set(xs.filter(Boolean))].sort();
@@ -4129,6 +4169,7 @@ function FleetModal({ tab, connections, onClose, onSubmit, recent }) {
       </div>
       <div className="qh-modal-body">
         <pre className="qh-fleetm-sql">{tab.sql}</pre>
+        {fleetSchema && <div className="qh-modal-sub qh-fleetm-schema">Fleet runs ignore the default schema of this tab ({fleetSchema}). Use schema-qualified names.</div>}
         <div className="qh-fleetm-filters">
           <input className="qh-input" value={f.glob} placeholder="Server name (glob, for example exc-*)" aria-label="Server name filter" onChange={(e) => setFilter('glob', e.target.value)} />
           <select className="qh-input" value={f.engine} aria-label="Engine" onChange={(e) => setFilter('engine', e.target.value)}><option value="">Engine</option>{opts(engines)}</select>

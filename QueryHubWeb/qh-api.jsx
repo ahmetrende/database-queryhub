@@ -287,7 +287,11 @@ const qhApi = {
   notificationsRead: (b) => qhFetch('/notifications/read', { method: 'POST', body: JSON.stringify(b) }),
   // Read-only plan preview (EXPLAIN, no execution). Returns
   // {plan:{planningMs,rows,scan,nodes}, hints:[{level,text}]}.
-  explain:     (b)    => qhFetch('/explain', { method: 'POST', body: JSON.stringify(b) }),
+  // A plan for a tab that has a default schema goes to /explain/with-schema.
+  // The plain route ignores the schema. An older server answers 404 there, and
+  // the error reaches the caller: a plan for the wrong schema is never shown.
+  explain:     (b)    => qhFetch(b && b.defaultSchema ? '/explain/with-schema' : '/explain',
+    { method: 'POST', body: JSON.stringify(b) }),
   // Authoritative tier verdict — the server runs the same query_safety
   // analysis, grant resolution and auto-approve lookup the submit path
   // uses. Returns {tier, statements, blocked, blockers, warnings,
@@ -295,7 +299,10 @@ const qhApi = {
   classify:    (b)    => qhFetch('/classify', { method: 'POST', body: JSON.stringify(b) }),
   // Server-synced named workspaces (dest='server' only) + real scheduled queries.
   sessions:        ()   => qhFetch('/sessions'),
-  saveSessionSrv:  (b)  => qhFetch('/sessions', { method: 'PUT', body: JSON.stringify(b) }),
+  // A workspace with a tab default schema goes to /sessions/with-schema, the
+  // only route that stores it. The plain route drops it without a word.
+  saveSessionSrv:  (b)  => qhFetch(b && (b.tabs || []).some(t => t && t.defaultSchema) ? '/sessions/with-schema' : '/sessions',
+    { method: 'PUT', body: JSON.stringify(b) }),
   deleteSessionSrv:(id) => qhFetch('/sessions/' + encodeURIComponent(id), { method: 'DELETE' }),
   scheduled:       ()   => qhFetch('/scheduled'),
   cancelScheduledSrv:(id)=> qhFetch('/scheduled/' + encodeURIComponent(id), { method: 'DELETE' }),

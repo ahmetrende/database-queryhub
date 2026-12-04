@@ -383,6 +383,25 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Fixed
 
+- **Generated scripts and resubmits use the table, rows and target that ran.** "Generate
+  script as" writes only the cells that you selected in each row. The script folds an
+  unquoted PostgreSQL name to lower case and adds the schema that the query ran in. A
+  SQL Server name of another database, or any 4-part name, gives no key. An alias that is a
+  clause word of another dialect (`orders settings JOIN b`) no longer hides the JOIN. A
+  PostgreSQL UPDATE checks `tableoid`, so it does not change a child table or a partition,
+  and `FROM ONLY` gives `UPDATE ONLY`. The catalog stamp now includes the primary key and
+  NOT NULL flags, so a changed key reloads the catalog.
+
+- **Edit and resubmit sends what was submitted.** It used the editor text and target of
+  the tab at that time. Plan, saved sessions and related-rows tabs keep the tab's default
+  schema. The fleet window says that a fleet run ignores the tab schema. The fleet window
+  and the parameters dialog send nothing when the tab changed while they were open. Alias
+  rename (Shift+F6) and Go to definition stay in the query block that defines the alias.
+
+  | Before | After |
+  |---|---|
+  | ![The Fleet run window for a tab with the default schema public. It does not mention the schema.](docs/whatsnew/run-target-fix-before.png) | ![The Fleet run window for the same tab. A line under the SQL says that fleet runs ignore the default schema public.](docs/whatsnew/run-target-fix-after.png) |
+
 - **Qualify names (Shift+Alt+Q) adds a table name to real columns only.** A query block
   now ends where its statement ends, also in a T-SQL batch without `;`. Date parts, type
   arguments, the name of a T-SQL `alias = expr` item and ClickHouse join words get no
