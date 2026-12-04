@@ -35,6 +35,22 @@ const qualified = (sql, range, eng = 'postgres') => {
   return { text: W.qhApplyEdits(sql, r.edits, 0).text, tables: r.tables, columns: r.columns, twice: r.twice.join(',') };
 };
 
+// ---------- Item 7: the scope of an alias ----------
+test('the inner alias of the same name is not renamed with the outer one', () => {
+  const sql = 'select o.id from orders o where exists (select 1 from archive o where o.id = 1) and o.id > 2';
+  assert.equal(renamed(sql, 'o.id from', 'ord'),
+    'select ord.id from orders ord where exists (select 1 from archive o where o.id = 1) and ord.id > 2');
+  assert.equal(renamed(sql, 'o.id = 1', 'arc'),
+    'select o.id from orders o where exists (select 1 from archive arc where arc.id = 1) and o.id > 2');
+});
+test('an inner block that does not define the name still uses the outer alias', () => {
+  const sql = 'select 1 from orders o where exists (select 1 from users u where u.id = o.user_id)';
+  assert.equal(renamed(sql, 'o.user_id', 'ord'), 'select 1 from orders ord where exists (select 1 from users u where u.id = ord.user_id)');
+});
+test('the same alias twice in one block is still refused', () => {
+  assert.match(renamed('select 1 from a x join b x on true', 'x join', 'y'), /^ERR .*defined twice/);
+});
+
 // ---------- F1: the alias ----------
 
 const Q = 'select o.id, o.total from orders o join users u on u.id = o.user_id where o.total > 5';
@@ -68,7 +84,7 @@ test('rename writes every place and nothing else', () => {
   assert.equal(renamed(two, 'o.b', 'x'), 'select o.a from t o; select x.b from u x', 'only the statement of the caret');
 });
 
-test('rename refuses a bad, a keyword or a used name, and an alias defined twice', () => {
+test('rename refuses a bad, a keyword or a used name', () => {
   assert.match(renamed(Q, 'o.total', '1x'), /letters, digits and _/);
   assert.match(renamed(Q, 'o.total', 'a-b'), /letters, digits and _/);
   assert.match(renamed(Q, 'o.total', 'select'), /SQL keyword/);
@@ -78,7 +94,8 @@ test('rename refuses a bad, a keyword or a used name, and an alias defined twice
   assert.match(renamed(Q, 'o.total', 'users'), /is in this statement already/);
   assert.equal(renamed(Q, 'o.total', 'o'), Q, 'the same name changes nothing');
   const twice = 'select o.id from orders o where exists (select 1 from users o where o.id = 1)';
-  assert.match(renamed(twice, 'o.id', 'x'), /defined twice in this statement/);
+  assert.equal(renamed(twice, 'o.id', 'x'), 'select x.id from orders x where exists (select 1 from users o where o.id = 1)',
+    'an inner block that defines the same name keeps its own alias');
 });
 
 // ---------- F4: qualify ----------

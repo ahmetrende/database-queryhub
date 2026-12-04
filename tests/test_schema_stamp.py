@@ -37,7 +37,8 @@ def test_the_stamp_is_one_aggregate_query_on_the_bot_db(monkeypatch):
     assert params == (7, "shop")
     assert "hashtextextended" in sql
     assert "LEFT JOIN schema_columns" in sql, "a table with no columns still counts"
-    for part in ("st.schema_name", "st.table_name", "st.relkind", "c.column_name", "c.data_type"):
+    for part in ("st.schema_name", "st.table_name", "st.relkind", "c.column_name", "c.data_type",
+                 "c.is_pk", "c.not_null"):
         assert part in sql, part + " must change the signature"
     assert "snapshot_at" not in sql.split("hashtextextended")[1], \
         "the hourly snapshot time must not change the signature"

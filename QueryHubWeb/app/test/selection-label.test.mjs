@@ -159,6 +159,6 @@ test('the app judges the selection: classify, blockers, PII, risks and Explain',
   assert.match(app, /qhShiftRanges\(qhBlockerRanges\(judged\.text, server\.blockers \|\| \[\]\), judged\.offset\)/);
   assert.match(app, /const pii = qhDetectPII\(judged\.text\);/);
   assert.match(app, /const riskHints = qhRiskHints\(judged\.text, classify\);/);
-  assert.match(app, /qhApi\.explain\(\{ connectionId: tab\.conn, databaseId: tab\.db, sql: judged\.text\.trim\(\) \}\)/);
+  assert.match(app, /qhApi\.explain\(\{ connectionId: tab\.conn, databaseId: tab\.db, sql: judged\.text\.trim\(\),\s+\.\.\.\(planSchema \? \{ defaultSchema: planSchema \} : null\) \}\)/);
   assert.match(app, /onSelectionChange=\{setSel\}/);
 });

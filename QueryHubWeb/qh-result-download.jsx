@@ -125,14 +125,23 @@ function qhResultScript(kind, opts) {
   if (!o.table) head.push('-- Replace table_name with the real table.');
   if (skipLine) head.push(skipLine);
   const table = o.table || 'table_name';
-  const cols = keep.map(i => columns[i]);
-  const vals = rows.map(r => keep.map(i => (r || [])[i]));
+  // The column indexes each row writes. `rowColumns[ri]` lists the column names
+  // that were selected in row ri (a Set or an array). A row never writes a
+  // column that was not selected in it, whatever the other rows selected.
+  const rowSel = Array.isArray(o.rowColumns) ? o.rowColumns : null;
+  const perRow = rows.map((_, ri) => {
+    const sel = rowSel && rowSel[ri] ? new Set(rowSel[ri]) : null;
+    return keep.filter(j => !sel || sel.has(columns[j]));
+  });
+  const val = (ri, j) => (rows[ri] || [])[j];
+  const live = rows.map((_, ri) => ri).filter(ri => perRow[ri].length);
+  if (!live.length) return head.join('\n');
 
   // WHERE (a = 1 AND b = 2) OR (…), one line for each different row.
   const andOr = () => {
     const seen = new Set(), conds = [];
-    vals.forEach((r) => {
-      const s = '(' + cols.map((c, j) => eq(c, r[j])).join(' AND ') + ')';
+    live.forEach((ri) => {
+      const s = '(' + perRow[ri].map(j => eq(columns[j], val(ri, j))).join(' AND ') + ')';
       if (!seen.has(s)) { seen.add(s); conds.push(s); }
     });
     return conds.map((s, i) => (i ? '   OR ' : 'WHERE ') + s).join('\n');
@@ -140,19 +149,21 @@ function qhResultScript(kind, opts) {
 
   let body = '';
   if (kind === 'insert') {
-    const list = cols.map(q).join(', ');
-    body = vals.map(r => 'INSERT INTO ' + table + ' (' + list + ') VALUES ('
-      + r.map((v, j) => lit(v, cols[j])).join(', ') + ');').join('\n');
+    body = live.map(ri => 'INSERT INTO ' + table + ' (' + perRow[ri].map(j => q(columns[j])).join(', ') + ') VALUES ('
+      + perRow[ri].map(j => lit(val(ri, j), columns[j])).join(', ') + ');').join('\n');
   } else if (kind === 'where-in') {
-    if (cols.length > 1) {
+    const first = perRow[live[0]];
+    const single = first.length === 1 && live.every(ri => perRow[ri].length === 1 && perRow[ri][0] === first[0]);
+    if (!single) {
       head.push('-- Several columns: written as AND / OR.');
       body = andOr();
     } else {
-      const c = cols[0], seen = new Set(), list = [];
+      const c = columns[first[0]], seen = new Set(), list = [];
       let hasNull = false;
-      vals.forEach((r) => {
-        if (r[0] == null) { hasNull = true; return; }
-        const s = lit(r[0], c);
+      live.forEach((ri) => {
+        const v = val(ri, first[0]);
+        if (v == null) { hasNull = true; return; }
+        const s = lit(v, c);
         if (!seen.has(s)) { seen.add(s); list.push(s); }
       });
       body = list.length
@@ -167,17 +178,28 @@ function qhResultScript(kind, opts) {
     const keyCols = (o.pkCols || []).filter(k => allColumns.includes(k) && !masked.has(k));
     const keyIdx = keyCols.map(k => allColumns.indexOf(k));
     if (!keyCols.length) head.push('-- No primary key in the result. Add a WHERE condition before you run this.');
-    const setIdx = cols.map((_, j) => j).filter(j => !keyCols.includes(cols[j]));
-    if (!setIdx.length) {
+    // PostgreSQL: a plain UPDATE of a table also changes its child tables and
+    // partitions, and a key is unique inside one table only. The tableoid
+    // test keeps the write on the table that the row came from, and the
+    // subquery fails when two rows share the key. `only` (FROM ONLY) needs
+    // neither, because ONLY leaves the child tables out.
+    const guard = engineId === 'postgres' && o.table && !o.only;
+    const target = (engineId === 'postgres' && o.only && o.table ? 'ONLY ' : '') + table;
+    const lines = [];
+    live.forEach((ri) => {
+      const setIdx = perRow[ri].filter(j => !keyCols.includes(columns[j]));
+      if (!setIdx.length) return;
+      const set = setIdx.map(j => q(columns[j]) + ' = ' + lit(val(ri, j), columns[j])).join(', ');
+      const full = fullRows[ri];
+      const key = keyCols.length && full ? keyCols.map((k, n) => eq(k, full[keyIdx[n]])).join(' AND ') : '';
+      const where = key && guard ? key + ' AND tableoid = (SELECT tableoid FROM ' + table + ' WHERE ' + key + ')' : key;
+      lines.push('UPDATE ' + target + ' SET ' + set + ' WHERE ' + (where || '/* add a key */') + ';');
+    });
+    if (!lines.length) {
       head.push('-- Every selected column is part of the key. There is nothing to set.');
       return head.join('\n');
     }
-    body = vals.map((r, ri) => {
-      const set = setIdx.map(j => q(cols[j]) + ' = ' + lit(r[j], cols[j])).join(', ');
-      const full = fullRows[ri];
-      const where = keyCols.length && full ? keyCols.map((k, n) => eq(k, full[keyIdx[n]])).join(' AND ') : '';
-      return 'UPDATE ' + table + ' SET ' + set + ' WHERE ' + (where || '/* add a key */') + ';';
-    }).join('\n');
+    body = lines.join('\n');
   }
   return head.concat(body ? [body] : []).join('\n');
 }
@@ -192,7 +214,13 @@ function qhScriptUnquote(t) {
 
 // Reads a single SELECT with one relation in its FROM. Returns its tokens, their
 // paren depth and the one relation, or null.
-function qhResultScriptRead(sql) {
+// `engineId` picks the dialect's clause words, so that an alias that is a clause
+// word of another dialect does not end the FROM list (`orders settings JOIN b`).
+// On top of the list reader, a top-level JOIN, APPLY or comma in the FROM part
+// gives null, whatever the dialect: that is the second relation the reader
+// could have missed. SQL Server FOR SYSTEM_TIME reads history rows, so it gives
+// null too.
+function qhResultScriptRead(sql, engineId) {
   if (typeof qhSqlTokens !== 'function' || typeof qhReadFromList !== 'function') return null;
   const all = qhSqlTokens(String(sql || ''));
   let S = all;
@@ -207,19 +235,64 @@ function qhResultScriptRead(sql) {
   for (const t of S) { if (t.v === ')') d--; depth.push(d); if (t.v === '(') d++; }
   const stop = new Set(['UNION', 'INTERSECT', 'EXCEPT', 'INTO']);
   if (S.some((t, i) => depth[i] === 0 && t.k === 'word' && stop.has(t.u))) return null;
-  const refs = qhReadFromList(S, depth, 1, 0, false);
+  const refs = qhReadFromList(S, depth, 1, 0, false, false, engineId || undefined);
   if (!refs || refs.length !== 1) return null;
-  return { S, depth, ref: refs[0] };
+  const fromAt = S.findIndex((t, i) => i > 0 && depth[i] === 0 && t.k === 'word' && t.u === 'FROM');
+  if (fromAt < 0) return null;
+  // The clause words every dialect shares end the FROM part. The words of one
+  // dialect count only when the engine is known.
+  const extra = engineId && typeof qhFromEndFor === 'function' ? qhFromEndFor(engineId) : null;
+  const isName = (t) => !!t && (t.k === 'word' || t.k === 'qid');
+  const clauseAt = (j) => {
+    const t = S[j], nx = S[j + 1];
+    if (t.u === 'GROUP' || t.u === 'ORDER') return !!nx && nx.u === 'BY';
+    if (t.u === 'WINDOW') return isName(nx) && !!S[j + 2] && S[j + 2].u === 'AS';
+    if (t.u === 'WHERE' || t.u === 'HAVING' || t.u === 'FOR') return true;
+    return !!extra && extra.has(t.u);
+  };
+  let ended = false;
+  for (let i = fromAt + 1; i < S.length; i++) {
+    if (depth[i] !== 0) continue;
+    const t = S[i];
+    if (t.k !== 'word') { if (t.v === ',' && !ended) return null; continue; }
+    if (t.u === 'JOIN' || t.u === 'APPLY') return null;
+    if (t.u === 'FOR' && S[i + 1] && S[i + 1].k === 'word' && S[i + 1].u === 'SYSTEM_TIME') return null;
+    if (!ended && clauseAt(i)) ended = true;
+  }
+  const only = !!S[fromAt + 1] && S[fromAt + 1].k === 'word' && S[fromAt + 1].u === 'ONLY';
+  return { S, depth, ref: refs[0], only };
 }
 
-function qhResultScriptTable(sql, engineId) {
-  const r = qhResultScriptRead(sql);
-  return r ? r.ref.parts.map(p => qhScriptIdent(qhScriptUnquote(p), engineId)).join('.') : null;
+// The relation's name parts as the server reads them: a quoted part as it is
+// written, an unquoted part folded the way the engine folds it (PostgreSQL to
+// lower case, SQL Server keeps the case).
+function qhResultScriptNames(ref, engineId) {
+  return ref.parts.map(p => {
+    const n = qhScriptUnquote(p);
+    return p.k !== 'qid' && engineId === 'postgres' ? n.replace(/[A-Z]+/g, s => s.toLowerCase()) : n;
+  });
+}
+
+// The table as quoted SQL text, or null. `ranSchema` is the schema the query ran
+// in. A bare name gets it, so the script writes where the query read.
+function qhResultScriptTable(sql, engineId, ranSchema) {
+  const r = qhResultScriptRead(sql, engineId);
+  if (!r) return null;
+  const names = qhResultScriptNames(r.ref, engineId);
+  if (names.length === 1 && ranSchema) names.unshift(String(ranSchema));
+  return names.map(n => qhScriptIdent(n, engineId)).join('.');
+}
+
+// True when the one relation is written FROM ONLY (PostgreSQL). Then UPDATE
+// ONLY leaves the child tables and partitions out, as the SELECT did.
+function qhResultScriptOnly(sql, engineId) {
+  const r = qhResultScriptRead(sql, engineId);
+  return !!(r && r.only);
 }
 
 // The relation's name parts, unquoted, for a catalog lookup. Null as above.
-function qhResultScriptRelation(sql) {
-  const r = qhResultScriptRead(sql);
+function qhResultScriptRelation(sql, engineId) {
+  const r = qhResultScriptRead(sql, engineId);
   return r ? r.ref.parts.map(qhScriptUnquote) : null;
 }
 
@@ -230,21 +303,40 @@ function qhResultScriptRelation(sql) {
 // gives a column the key's name (`other AS id`, `id + 1 id`) drops the key,
 // because that value may not be the key. A bare table name that two schemas
 // hold gives no key.
-function qhResultScriptPk(sql, schema) {
-  const r = qhResultScriptRead(sql);
+// `engineId` and `ranSchema` are optional. With the engine, an unquoted name is
+// folded the way the engine folds it, and PostgreSQL matches the catalog
+// exactly. Without it the match ignores case. `ranSchema` is the schema the
+// query ran in: a bare name is looked up there first.
+// A 3-part name (`db.schema.table`) reads the catalog only when its database is
+// the one the catalog holds (`schema.context.db` or `schema.context.dbName`). A
+// 4-part name, or another database, gives no key: its catalog is not loaded.
+function qhResultScriptPk(sql, schema, engineId, ranSchema) {
+  const r = qhResultScriptRead(sql, engineId);
   const sch = schema || {};
   if (!r) return [];
-  const parts = r.ref.parts.map(qhScriptUnquote);
+  let parts = qhResultScriptNames(r.ref, engineId);
+  if (parts.length > 3) return [];
+  if (parts.length === 3) {
+    const ctx = sch.context || {};
+    const mine = [ctx.db, ctx.dbName].filter(Boolean).map(x => String(x).toLowerCase());
+    if (!mine.includes(parts[0].toLowerCase())) return [];
+    parts = parts.slice(1);
+  }
+  const ci = engineId !== 'postgres';
   const pick = (map, key) => {
     if (!map || !key) return null;
     if (map[key]) return map[key];
+    if (!ci) return null;
     const lc = key.toLowerCase();
     const k = Object.keys(map).find(x => x.toLowerCase() === lc);
     return k ? map[k] : null;
   };
   let meta = null;
-  if (parts.length >= 2) meta = pick(sch.tableMetaQ, parts.slice(-2).join('.'));
-  else if (!(sch.qualify && sch.qualify[parts[0]] === null)) meta = pick(sch.tableMeta, parts[0]);
+  if (parts.length === 2) meta = pick(sch.tableMetaQ, parts.join('.'));
+  else {
+    if (ranSchema) meta = pick(sch.tableMetaQ, ranSchema + '.' + parts[0]);
+    if (!meta && !(sch.qualify && sch.qualify[parts[0]] === null)) meta = pick(sch.tableMeta, parts[0]);
+  }
   const pk = (meta || []).filter(c => c && c.pk).map(c => String(c.name));
   if (!pk.length) return [];
   // The select list: the depth-0 tokens between SELECT and FROM, cut at commas.
@@ -273,5 +365,5 @@ function qhResultScriptPk(sql, schema) {
 }
 
 Object.assign(window, { QH_RESULT_FORMATS, qhDownloadResultFile,
-  QH_RESULT_SCRIPT_LABELS, qhResultScriptKinds, qhResultScript, qhResultScriptTable,
+  QH_RESULT_SCRIPT_LABELS, qhResultScriptKinds, qhResultScript, qhResultScriptTable, qhResultScriptOnly,
   qhResultScriptRelation, qhResultScriptPk });

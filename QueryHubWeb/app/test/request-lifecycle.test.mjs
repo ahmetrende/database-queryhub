@@ -103,7 +103,7 @@ test('the Waiting list: open tabs first, then history rows no tab holds, longest
 
 test('Edit and resubmit: same SQL and target, a picked tab, nothing sent', () => {
   const over = pure.qhResubmitOver({ name: 'Fix tier', sql: 'UPDATE a SET b = 1', conn: 'prod-main', db: 'payments', unpicked: true });
-  assert.deepEqual(over, { name: 'Fix tier', sql: 'UPDATE a SET b = 1', conn: 'prod-main', db: 'payments', unpicked: false });
+  assert.deepEqual(over, { name: 'Fix tier', sql: 'UPDATE a SET b = 1', conn: 'prod-main', db: 'payments', schema: null, unpicked: false });
   assert.equal(pure.qhTabBindsOnClick({ ...over, kind: undefined }), false, 'a click in the tree never rebinds it');
   // A history row has no name: the SQL start names the tab.
   assert.equal(pure.qhResubmitOver({ sql: 'UPDATE users SET status = 1 WHERE id = 5 AND more', conn: 'c', db: 'd' }).name.length <= 24, true);

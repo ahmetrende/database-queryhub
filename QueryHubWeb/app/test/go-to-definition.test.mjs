@@ -36,13 +36,18 @@ test('an alias goes to its definition, a CTE to its name', () => {
     'a column after o. with the name of a CTE is no CTE');
 });
 
-test('any other name is an object; a keyword is nothing; an alias defined twice says so', () => {
+test('any other name is an object; a keyword is nothing; an alias goes to its own block', () => {
   assert.deepEqual({ ...def('orders o') }, { kind: 'object', name: 'sales.orders' });
   assert.deepEqual({ ...def('orders)') }, { kind: 'object', name: 'orders' });
   assert.equal(def('select o.id'), null);
   const twice = 'select o.id from orders o where exists (select 1 from users o)';
-  assert.equal(W.qhDefinitionAt(twice, 7, 'postgres').kind, 'none');
-  assert.match(W.qhDefinitionAt(twice, 7, 'postgres').message, /defined twice/);
+  assert.deepEqual({ ...W.qhDefinitionAt(twice, 7, 'postgres') }, { kind: 'text', start: 24, end: 25 },
+    'the outer o goes to the outer definition');
+  assert.deepEqual({ ...W.qhDefinitionAt(twice, 60, 'postgres') }, { kind: 'text', start: 60, end: 61 },
+    'the inner o is its own definition');
+  const same = 'select o.id from orders o join users o on o.id = 1';
+  assert.equal(W.qhDefinitionAt(same, 7, 'postgres').kind, 'none');
+  assert.match(W.qhDefinitionAt(same, 7, 'postgres').message, /defined twice/);
   assert.deepEqual({ ...W.qhDefinitionAt('select x.id from t', 8, 'postgres') }, { kind: 'object', name: 'x.id' },
     'a qualifier with no alias is a name');
 });
