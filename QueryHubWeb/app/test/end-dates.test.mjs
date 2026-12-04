@@ -312,6 +312,24 @@ test('editing a scope that ends keeps its end unless the admin picks another', o
   assert.equal('expiresAt' in ui.rec.scopes[0], false, 'left out, the server keeps the end');
 });
 
+test('one scope form at a time: a second Edit or Add admin waits', opts, () => {
+  const ui = mount('ScopesView', { scopes: SCOPES, people: PEOPLE });
+  ui.click(ui.button('Edit', ui.rowOf('Casey Lin')));
+  const other = ui.button('Edit', ui.rowOf('Jordan Ray'));
+  assert.equal(other.disabled, true, 'another row cannot replace the open form');
+  assert.equal(other.parentElement.getAttribute('title'), 'Save or cancel the open form first.');
+  assert.equal(ui.button('Add admin').disabled, true, 'Add admin cannot replace the open form');
+  ui.click(ui.button('Cancel', ui.doc.querySelector('.qh-editrow')));
+  assert.equal(ui.button('Edit', ui.rowOf('Jordan Ray')).disabled, false);
+
+  ui.click(ui.button('Add admin'));
+  const form = ui.doc.querySelector('.qh-addrow');
+  assert.equal(ui.button('Edit', ui.rowOf('Jordan Ray')).disabled, true, 'an open add form blocks Edit');
+  ui.click(ui.button('Cancel', form));
+  assert.equal(ui.doc.querySelector('.qh-addrow'), null, 'Cancel closes the add form');
+  assert.equal(ui.button('Edit', ui.rowOf('Jordan Ray')).disabled, false);
+});
+
 // --- the real client sends what the routes read ----------------------------------
 
 function clientCalls() {

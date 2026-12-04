@@ -169,7 +169,7 @@ test('pause asks first, then calls the switch', opts, async () => {
   assert.deepEqual(calls, [['switch', false]]);
 });
 
-test('approve asks first, reject does not', opts, async () => {
+test('approve and reject both ask first', opts, async () => {
   const calls = [];
   const m = mount({ peopleSync: status(), loadPeopleSync: () => Promise.resolve() }, apiLog(calls));
   m.click(m.button('Approve removals'));
@@ -181,6 +181,11 @@ test('approve asks first, reject does not', opts, async () => {
 
   const calls2 = [];
   const m2 = mount({ peopleSync: status(), loadPeopleSync: () => Promise.resolve() }, apiLog(calls2));
+  m2.click(m2.button('Reject'));
+  await m2.flush();
+  assert.equal(calls2.length, 0, 'a reject keeps the list for good, so it asks first');
+  assert.match(m2.doc.querySelector('.qh-revokeconfirm').textContent,
+    /Reject the removal of 1 membership\? The memberships stay until the list changes\./);
   m2.click(m2.button('Reject'));
   await m2.flush();
   assert.deepEqual(calls2, [['decide', 4, false]]);

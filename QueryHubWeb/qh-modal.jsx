@@ -244,4 +244,51 @@ function qhUseDismiss(open, onClose) {
   return ref;
 }
 
-Object.assign(window, { QhModal, qhFocusables, qhUseDismiss, qhInitialFocus, qhIsFieldEl });
+// The box at (top, left), moved as little as possible so that all of it is on
+// a vw x vh screen with `pad` px free at each edge. A box larger than the
+// screen keeps its top-left corner on the screen. qhPeekPlace uses the same rule.
+function qhFitOnScreen(top, left, width, height, vw, vh, pad = 8) {
+  const fit = (at, size, room) => Math.max(pad, Math.min(at, room - size - pad));
+  return { top: fit(top, height, vh), left: fit(left, width, vw) };
+}
+
+// Escape closes an open menu or popover (2026-12-04, G-03). The listener is on
+// the window in the capture phase. So it runs before a modal's Escape, which
+// listens on the document, and a menu inside a modal closes alone.
+function qhUseEscapeClose(open, onClose) {
+  const closeRef = React.useRef(onClose);
+  closeRef.current = onClose;
+  React.useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (closeRef.current) closeRef.current();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open]);
+}
+
+// A menu that opens at the pointer (2026-12-04, G-02 and G-03). `pos` is the
+// menu state with `x` and `y`, or null when the menu is closed. Put the
+// returned ref on the menu element.
+// 1. After each render the menu measures itself and moves until all of it is
+//    on the screen. The old code guessed a height. The result grid menu grew
+//    to 461 px and its bottom left the window.
+// 2. Escape closes it (qhUseEscapeClose).
+function qhUseFloatMenu(pos, setPos, onClose) {
+  const ref = React.useRef(null);
+  React.useLayoutEffect(() => {
+    const el = ref.current;
+    if (!pos || !el) return;
+    const b = el.getBoundingClientRect();
+    const at = qhFitOnScreen(pos.y, pos.x, b.width, b.height, window.innerWidth, window.innerHeight);
+    if (at.top !== pos.y || at.left !== pos.x) setPos((p) => (p ? { ...p, x: at.left, y: at.top } : p));
+  }, [pos]);
+  qhUseEscapeClose(!!pos, onClose);
+  return ref;
+}
+
+Object.assign(window, { QhModal, qhFocusables, qhUseDismiss, qhInitialFocus, qhIsFieldEl, qhFitOnScreen, qhUseEscapeClose, qhUseFloatMenu });

@@ -6,6 +6,10 @@
 
   /* monospace for code surfaces */
   :root { --qh-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace; }
+  /* Hover labels (2026-12-02): every hover text waits the same pause. The CSS
+     pills (icon tabs, view buttons, [data-kbd]) use this value. The `title`
+     layer and the tree label use QH_HOVER_TIP_MS in qh-panels.jsx. Keep the two equal. */
+  :root { --qh-tip-delay: 300ms; }
 
   /* Syntax colours + contrast-corrected text tokens.
    *
@@ -277,8 +281,8 @@
   .qh-side-tab:not(.is-active) > span { display: block; position: absolute; top: calc(100% + 3px); left: 50%; transform: translateX(-50%);
     z-index: 60; background: var(--fg-primary); color: var(--bg-white); font-size: 11px; font-weight: 500; line-height: 1; letter-spacing: 0.01em;
     white-space: nowrap; padding: 6px 8px; border-radius: var(--r-sm); box-shadow: var(--shadow-md, 0 4px 14px -3px rgba(0,0,0,0.22));
-    pointer-events: none; opacity: 0; }
-  .qh-side-tab:not(.is-active):hover > span { opacity: 1; }
+    pointer-events: none; opacity: 0; transition: opacity var(--d-fast-02) var(--ease-standard); }
+  .qh-side-tab:not(.is-active):hover > span { opacity: 1; transition-delay: var(--qh-tip-delay); }
   .qh-side-body { flex: 1; overflow-y: auto; padding: 8px; }
   .qh-grp-wrap { border-radius: var(--r-sm); }
   .qh-grp-wrap.is-dropzone { background: var(--brand-adaptive-light); box-shadow: inset 0 0 0 1.5px var(--brand-green); }
@@ -747,7 +751,9 @@
     white-space: nowrap; background: var(--fg-primary); color: var(--bg-white); font-family: var(--qh-mono); font-size: 11px; font-weight: 600;
     letter-spacing: 0.02em; line-height: 1; padding: 4px 7px; border-radius: var(--r-2xs); box-shadow: var(--shadow-medium);
     opacity: 0; pointer-events: none; transition: opacity var(--d-fast-02) var(--ease-standard), transform var(--d-fast-02) var(--ease-standard); z-index: 80; }
-  [data-kbd]:hover::after, [data-kbd]:focus-visible::after { opacity: 1; transform: translateX(-50%) translateY(0); }
+  [data-kbd]:hover::after, [data-kbd]:focus-visible::after { opacity: 1; transform: translateX(-50%) translateY(0); transition-delay: var(--qh-tip-delay); }
+  /* An element with a title too: the hover layer shows the title and the keys in one label. */
+  [data-kbd][data-qh-title]::after { display: none; }
   [data-kbd].kbd-right::after { left: auto; right: 0; transform: translateX(0) translateY(2px); }
   [data-kbd].kbd-right:hover::after { transform: translateX(0) translateY(0); }
   .qh-btn-sm { height: 28px; padding: 0 11px; font-size: 12px; }
@@ -1101,8 +1107,9 @@
   .qh-treeview button > span { position: absolute; top: calc(100% + 3px); left: 0; z-index: 60;
     background: var(--fg-primary); color: var(--bg-white); font-size: 11px; font-weight: 500; line-height: 1;
     white-space: nowrap; padding: 6px 8px; border-radius: var(--r-sm);
-    box-shadow: var(--shadow-md, 0 4px 14px -3px rgba(0,0,0,0.22)); pointer-events: none; opacity: 0; }
-  .qh-treeview button:hover > span { opacity: 1; }
+    box-shadow: var(--shadow-md, 0 4px 14px -3px rgba(0,0,0,0.22)); pointer-events: none; opacity: 0;
+    transition: opacity var(--d-fast-02) var(--ease-standard); }
+  .qh-treeview button:hover > span { opacity: 1; transition-delay: var(--qh-tip-delay); }
   .qh-treeview-n { margin-left: auto; font-family: var(--qh-mono); font-size: 10.5px; color: var(--fg-tertiary); }
   /* The tree's own hover label — the same dark pill as the icon-tab and [data-kbd]
      tooltips, rather than the OS one. Fixed position: inside the row it would be
@@ -1116,6 +1123,10 @@
     overflow-wrap: anywhere; }
   .qh-tip-t { font-size: 12px; font-weight: 600; }
   .qh-tip-s { opacity: 0.66; }
+  /* A `title` drawn by the hover layer (qhInstallHoverTips, 2026-12-02): the
+     same pill in the UI font, above menus (1000) and dialogs (100). */
+  .qh-tip.qh-tip-ui { z-index: 1100; font-family: inherit; font-size: 12px; font-weight: 500; }
+  .qh-tip-ui .qh-tip-t { font-size: inherit; }
   /* Which server a database sits on — shown only when the name alone is
      ambiguous, and on its OWN line: inline it was a 25-character mono string
      competing with the name for the same 200px, and the name lost. */
@@ -2448,6 +2459,12 @@
   .qh-eff-teamlink { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--stroke-medium); background: var(--bg-white); font: inherit; font-size: 12px; font-weight: 600; color: var(--fg-secondary); cursor: pointer; }
   .qh-eff-teamlink:hover { border-color: var(--brand-green); color: var(--fg-accent); }
   .qh-eff-sum { font-size: 14px; color: var(--fg-primary); padding: 14px 0 4px; }
+  /* ADM-061: the "How access adds up" note, the tier chips and the read time. */
+  .qh-eff-how { margin-top: 14px; padding: 10px 12px; font-size: 12.5px; line-height: 1.5; color: var(--fg-secondary);
+    background: var(--brand-adaptive-light); border-radius: var(--r-sm); }
+  .qh-eff-how b { color: var(--fg-primary); font-weight: 600; }
+  .qh-eff-tiers { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 2px 0 10px; }
+  .qh-eff-asof { margin-left: auto; font-size: 12px; color: var(--fg-tertiary); }
   .qh-eff-sum-warn { color: var(--fg-warning); }
   .qh-eff-sum-soon { color: var(--fg-warning); font-weight: 600; }
   .qh-eff-sec { padding: 16px 0 6px; }
@@ -3065,7 +3082,7 @@
   .qh-sched-chip { display: inline-flex; align-items: center; gap: 4px; color: var(--fg-accent); }
 
   /* ---------- action bar: run-first grouping ---------- */
-  .qh-run { flex-shrink: 0; }
+  .qh-run { flex-shrink: 0; font-variant-numeric: tabular-nums; }
   .qh-ab-div { width: 1px; height: 24px; background: var(--stroke-medium); flex-shrink: 0; }
   .qh-ab-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
 
@@ -3167,6 +3184,13 @@
   .qh-kill-banner-d { color: var(--fg-secondary); font-size: 13px; }
   .qh-kill-banner.is-paused { border-color: var(--danger-solid-light); background: var(--danger-adaptive-light); }
   .qh-kill-banner.is-paused .qh-kill-banner-dot { background: var(--danger-solid-light); }
+  /* The kill switch on the approval queue (2026-12-04): a full-width row above the list and the card. */
+  .qh-kill-qbar { margin: 12px 18px 0; flex-shrink: 0; }
+  .qh-kill-qline { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 12px 18px 0; padding: 6px 8px 6px 14px; flex-shrink: 0; border: 1px solid var(--stroke-medium); border-radius: var(--r-lg); font-size: 12.5px; color: var(--fg-tertiary); }
+  .qh-kill-qline > span { flex: 1; min-width: 0; }
+  .qh-kill-qconfirm, .qh-kill-qsaid { margin: 8px 18px 0; flex-shrink: 0; }
+  .qh-kill-qreason { width: 100%; resize: vertical; min-height: 64px; }
+  .qh-kill-qsticky { margin-top: 8px; font-size: 12.5px; color: var(--fg-tertiary); line-height: 1.45; }
   /* 2026-10-24 · The Pause button is the one solid red button on the page. Ink on it:
      white on --danger-solid-medium 5.69 in light, dark ink on #FF5151 4.95 in dark. */
   .qh-btn.qh-kill-pause { background: var(--danger-solid-medium); border-color: var(--danger-solid-medium); color: #fff; }

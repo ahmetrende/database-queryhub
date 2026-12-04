@@ -60,6 +60,16 @@ frontend and the endpoints it calls are explicitly outside it.
   |---|---|
   | ![The audit log with column names and no filters.](docs/whatsnew/standard-table-before.png) | ![The audit log with a filter under each column name and the Kind value list open.](docs/whatsnew/standard-table-after.png) |
 
+- **Every hover text opens after 300 ms in the app's dark label.** A plain `title` waited
+  about a second for the browser tooltip, and the app's own labels opened at once. Now
+  every `title` shows as the app's dark label after 300 ms. The tree label and the icon
+  labels wait the same time. In a tree row, the end date and the disabled icon show only
+  their own label. The IdP panel uses the same delay.
+
+  | After |
+  |---|
+  | ![The New query buttons with a dark label under the open file button: Open a .sql file from your computer.](docs/whatsnew/hover-labels-after.png) |
+
 - **Connections show owners in their own column and fold long database lists.** The
   owner teams moved out of the Connection cell into a sortable Owner column. Each team
   shows with its lead below it. A server without an owner shows "No owner" in amber, and a
@@ -184,6 +194,48 @@ frontend and the endpoints it calls are explicitly outside it.
   on, an exact alias resolves again. The default is `off`. Migration 197 seeds the key.
 
 ### Added
+
+- **The approval queue shows the kill switch.** While queries are paused, a red banner
+  above the queue names who paused them, when and why. A DBA or a super-admin can resume
+  from the banner. Resume asks once more in a row next to it, because it is near the
+  approve buttons. While the switch is off, they see one line with "Pause all queries…".
+  It opens a dialog with an optional reason. The keys line lists A only while A works.
+  The server keeps the stored reason when a pause sends an empty one. So the dialog and
+  the Kill switch screen now start the reason box with the stored reason. Before,
+  developers could see an old reason for a new pause.
+
+  | Before | After |
+  |---|---|
+  | ![The approval queue while queries are paused. It has no banner, and the keys line lists A.](docs/whatsnew/kill-switch-queue-before.png) | ![The approval queue with a red Queries are paused banner. It shows who paused, the reason and Resume queries.](docs/whatsnew/kill-switch-queue-after.png) |
+
+- **The results grid menu copies all rows and shows distinct values.** "Copy all rows as
+  CSV" and "Copy all rows as TSV" copy the sorted and filtered rows with a header line,
+  at most 5,000 rows. "Distinct values…" opens the Group panel with the column under the
+  pointer. The menu now measures itself and stays on the screen. Escape closes the grid
+  menu, the full-value window, the tree menu, the tab menu and the Schedule box. A count
+  of one says "1 cell", and the export menu says ".xlsx".
+
+  | Before | After |
+  |---|---|
+  | ![The grid menu of the email column without the items that copy all rows.](docs/whatsnew/grid-menu-before.png) | ![The grid menu of the email column with Copy all rows as CSV, Copy all rows as TSV and Distinct values.](docs/whatsnew/grid-menu-after.png) |
+
+- **The Run button shows the run time, and a star saves the SQL.** While a query runs,
+  the button says "Running · m:ss", from the "started" step of the timeline. The star at
+  the right end of the action bar saves the tab SQL to the Saved list and keeps the tab
+  open. Messages starts with the classification, for example "Classified as RO
+  (read-only)."
+
+  | Before | After |
+  |---|---|
+  | ![The bar above the editor while a query runs. The button shows Running with no time.](docs/whatsnew/action-bar-before.png) | ![The bar above the editor while a query runs. The button shows Running · 0:09, and a star is at the right end.](docs/whatsnew/action-bar-after.png) |
+
+- **Effective access filters rows by tier.** Chips with counts (All, Read/write,
+  Read-only) sit above "Can query", next to "As of HH:MM today". A note "How access adds
+  up" gives the server values of `access_grant_default_days` and `auto_approve_max_days`.
+
+  | Before | After |
+  |---|---|
+  | ![Effective access of one person. The Can query list has no chips.](docs/whatsnew/effective-tier-chips-before.png) | ![Effective access of one person with a How access adds up note. The chips All 3, Read/write 1 and Read-only 2 and the As of time are above Can query.](docs/whatsnew/effective-tier-chips-after.png) |
 
 - **A service can add a person to a team, and add a new person.** Three write routes on
   `/api/service/v1` add and end a manual team membership and add a person with optional
@@ -330,6 +382,24 @@ frontend and the endpoints it calls are explicitly outside it.
   database on the server. This covers Slack, the web UI and MCP.
 
 ### Fixed
+
+- **Qualify names (Shift+Alt+Q) adds a table name to real columns only.** A query block
+  now ends where its statement ends, also in a T-SQL batch without `;`. Date parts, type
+  arguments, the name of a T-SQL `alias = expr` item and ClickHouse join words get no
+  relation. The column after `DISTINCT ON (a)` or `TOP 10` gets none, and the ORDER BY of
+  a UNION gets none. The hint "UPDATE/DELETE without WHERE" reads each statement alone
+  and counts only a WHERE outside parentheses.
+
+- **A held key no longer approves queue cards that nobody read.** OS key repeat sent the
+  key to the next card after each decision. The queue now ignores a repeated key.
+
+- **People sync Reject asks first.** A rejected list is final, so Reject now opens a row
+  that asks once more. On Admin scopes, Edit and Add admin wait while a form is open, and
+  the add form has a Cancel button. Before, a second form dropped the typed values.
+
+  | Before | After |
+  |---|---|
+  | ![A held People sync list with the buttons Approve removals and Reject.](docs/whatsnew/people-sync-reject-before.png) | ![The same list after a click on Reject. A row asks Reject the removal of 2 memberships, with Cancel and Reject.](docs/whatsnew/people-sync-reject-after.png) |
 
 - **The web service connects to the control database again by itself.** After a start while the
   database was unreachable, the service kept a closed connection pool. Every request failed and

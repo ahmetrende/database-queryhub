@@ -276,6 +276,9 @@ function qhUserLocalKeys() {
 
 function App() {
   const [t, setTweak] = useTweaks(TWEAK_DEFAULTS);
+  // Every `title` in the app, sign-in and dialogs included, shows as the app's
+  // own dark label after QH_HOVER_TIP_MS (qh-panels.jsx, 2026-12-02).
+  React.useEffect(() => qhInstallHoverTips(document), []);
 
   // Auth is real: the session lives in an httpOnly cookie and the user is
   // loaded from /api/me at boot (effect below). Nothing is persisted in JS.
@@ -1681,6 +1684,28 @@ function App() {
     setClosePrompt(null);
     performClose(kind, id);
   };
+  // The Save button in the action bar (USR-033, IdP parity): the tab's SQL goes
+  // to the server's Saved list now, with no close. An auto-named tab sends no
+  // name, so the server names it after the start of the SQL. The server keeps
+  // one row per SQL, connection and database, and a repeat save returns that row.
+  const saveLock = useRef(false);
+  const saveTabToSaved = () => {
+    const tb = tab;
+    const sql = (tb.sql || '').trim();
+    if (saveLock.current || !sql || !tb.conn || !tb.db) return;
+    saveLock.current = true;
+    qhApi.saveSnippet({ name: (!tb.autoName && tb.name) || undefined, connectionId: tb.conn, databaseId: tb.db, sql })
+      .then(row => {
+        const e = { id: row.id, name: row.name, conn: row.connectionId, db: row.databaseId, sql: row.sql, dest: 'server',
+          state: row.connectionState || null };
+        setSavedList(list => [e, ...list.filter(x => x.id !== e.id && !(x.name === e.name && x.conn === e.conn && x.db === e.db))]);
+        // Only when the text is still the saved text: an edit during the save stays unsaved.
+        setTabs(ts => ts.map(x => x.id === tb.id && (x.sql || '').trim() === sql ? { ...x, dirty: false } : x));
+        pushToast('Saved to your saved queries.');
+      })
+      .catch(e => pushToast((e && e.message) || 'Could not save the query. Try again.'))
+      .finally(() => { saveLock.current = false; });
+  };
   const discardAndClose = () => { if (!closePrompt) return; const { kind, id } = closePrompt; setClosePrompt(null); performClose(kind, id); };
   const reorderTabs = (fromId, toId) => setTabs(ts => {
     const from = ts.findIndex(x => x.id === fromId), to = ts.findIndex(x => x.id === toId);
@@ -1836,6 +1861,9 @@ function App() {
       const at = sres.status === 'done' && msgs.length ? msgs.length - 1 : msgs.length;
       msgs.splice(at, 0, { kind: 'info', text: ranLine, time: (msgs[at] || msgs[at - 1] || {}).time || nowTime() });
     }
+    // The first line says how the server classified the request (G-07).
+    const clsLine = qhClassifiedLine(sres.classification);
+    if (clsLine) msgs.unshift({ kind: 'info', text: clsLine, time: (msgs[0] || {}).time || nowTime() });
     // `outcome` (withdrawn, expired, denied, changes_requested, null) and
     // `expiresAt` ride on the status payload. The server words a withdrawal and
     // an expiry with the same generic line, so the UI words each from `outcome`.
@@ -2494,7 +2522,7 @@ function App() {
       const res = await qhApi.connections();
       setConns(res.connections || []);
       const n = r && r.tables != null ? r.tables : null;
-      pushToast('Schema refreshed · ' + (dbName ? connId + '/' + dbName : connId) + (n != null ? ' · ' + n + ' tables' : ''));
+      pushToast('Schema refreshed · ' + (dbName ? connId + '/' + dbName : connId) + (n != null ? ' · ' + qhCount(n, 'table') : ''));
     } catch (e) {
       pushToast((e && e.message) || 'Schema refresh failed.');
     } finally { setSchemaBusy(false); }
@@ -2648,7 +2676,8 @@ function App() {
               <ActionBar
                 pickHint={bindOnClick} paramHint={paramHint}
                 conn={conn} db={db} connAlias={tab.conn} dbAlias={tab.db} dbTier={dbTier} classify={classify} pii={pii}
-                autoApprove={autoApprove} tierExceedsGrant={tierExceedsGrant} busy={busy} status={tab.status} selLines={selLines}
+                autoApprove={autoApprove} tierExceedsGrant={tierExceedsGrant} busy={busy} status={tab.status} selLines={selLines} timeline={tab.timeline || null}
+                onSave={saveTabToSaved} canSave={!!(tab.conn && tab.db)}
                 hasSql={!!tab.sql.trim()} onPrimary={primary} onExplain={explain} killed={killed}
                 riskHints={riskHints} riskTop={riskTop} onCancelRun={cancelRun}
                 redacted={redactedIn(tab.sql).length} onRevealRedacted={revealRedacted}
@@ -3341,7 +3370,7 @@ function qhFitActionBar(el, overflows = qhActionBarOverflows, max = 3) {
   return level;
 }
 
-function ActionBar({ pickHint, paramHint, redacted, onRevealRedacted, why, onWhy, whyNeedSched, whyErr, conn, db, connAlias, dbAlias, dbTier, classify, pii, autoApprove, tierExceedsGrant, busy, status, hasSql, onPrimary, killed, riskHints, riskTop, onExplain, tabCount, onOpenBatch, isAdminUser, onOpenFleet, schedOpen, setSchedOpen, onSchedule, onCancelRun, isSuper, unmasked, onUnmask, runOnConn, runOn, onRunOn, selLines, slackResult, toSlack, onToSlack, schemas, schema, onSchema }) {
+function ActionBar({ timeline, onSave, canSave, pickHint, paramHint, redacted, onRevealRedacted, why, onWhy, whyNeedSched, whyErr, conn, db, connAlias, dbAlias, dbTier, classify, pii, autoApprove, tierExceedsGrant, busy, status, hasSql, onPrimary, killed, riskHints, riskTop, onExplain, tabCount, onOpenBatch, isAdminUser, onOpenFleet, schedOpen, setSchedOpen, onSchedule, onCancelRun, isSuper, unmasked, onUnmask, runOnConn, runOn, onRunOn, selLines, slackResult, toSlack, onToSlack, schemas, schema, onSchema }) {
   // The schema control shows on a PostgreSQL database with two or more
   // schemas. It also shows while a schema is set, so a schema that is sent is
   // always on screen.
@@ -3359,12 +3388,24 @@ function ActionBar({ pickHint, paramHint, redacted, onRevealRedacted, why, onWhy
     setSchedPos({ top: r.bottom + 6, right: Math.max(8, window.innerWidth - r.right) });
     setSchedOpen(true);
   };
+  qhUseEscapeClose(schedOpen, () => setSchedOpen(false));
   // A super-admin's run never waits for a DBA, so it looks like a run.
   const runsNow = autoApprove || !!isSuper;
+  // While the query runs, the button counts the time since the 'started' step
+  // once a second (USR-035, IdP parity).
+  const startedAt = busy && status === 'running' ? qhRunStartedAt(timeline) : null;
+  const [clockNow, setClockNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!startedAt) return undefined;
+    setClockNow(Date.now());
+    const timer = setInterval(() => setClockNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+  const runClock = startedAt ? qhRunClock(startedAt, clockNow) : null;
   let primaryLabel = qhPrimaryLabel(!!isSuper, autoApprove, selLines > 0);
   if (killed) primaryLabel = 'Paused (kill switch)';
   else if (runOnConflict && !busy) primaryLabel = 'Reads only';
-  else if (busy) primaryLabel = status === 'running' ? 'Running…' : 'Approved — running…';
+  else if (busy) primaryLabel = status === 'running' ? (runClock ? 'Running · ' + runClock : 'Running…') : 'Approved — running…';
   // A request that waits for a DBA is not a button: a solid orange pill looked
   // like something to click. The action bar says the state in a pale pill and
   // keeps the one action (Withdraw) as a ghost button beside it.
@@ -3556,6 +3597,14 @@ function ActionBar({ pickHint, paramHint, redacted, onRevealRedacted, why, onWhy
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M9 2h6"/></svg>
           <span className="qh-ab-blabel">Schedule</span>
         </button>
+        {onSave && (
+          <button className="qh-btn qh-btn-ghost qh-ab-save" onClick={() => onSave()} disabled={!hasSql || !canSave}
+            title={!canSave ? 'Pick a connection and a database first' : 'Save this query to Saved'}>
+            {/* A star, as the Saved panel marks it. */}
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9 6.8 19.2l1-5.8L3.5 9.2l5.9-.9z"/></svg>
+            <span className="qh-ab-blabel">Save</span>
+          </button>
+        )}
       </div>
 
       {schedOpen && schedPos && (

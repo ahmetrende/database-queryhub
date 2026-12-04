@@ -807,12 +807,35 @@ function qhApproxRows(name) {
 function qhFmtRows(n) { return n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M' : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1).replace(/\.0$/, '') + 'k' : String(n); }
 
 // ---------- Risk hints (static safety analysis for pre-flight) ----------
+// True when one statement has UPDATE or DELETE and no WHERE of its own. Each
+// statement is read alone (qhSplitStatements), and only a WHERE outside
+// parentheses counts. So the WHERE of a subquery or of another statement does
+// not hide the hint. Strings and quoted names are data: their words never count.
+function qhWriteWithoutWhere(sql) {
+  return qhSplitStatements(qhStripComments(String(sql || ''))).some((st) => {
+    const text = st
+      .replace(/'(?:[^']|'')*'?|"(?:[^"]|"")*"?|\[[^\]]*\]?|\$([A-Za-z_]*)\$[\s\S]*?(?:\$\1\$|$)/g, ' ')
+      .toLowerCase();
+    let depth = 0, write = false, where = false;
+    const re = /[()]|[a-z_][a-z0-9_$]*/g;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const w = m[0];
+      if (w === '(') depth += 1;
+      else if (w === ')') depth = Math.max(0, depth - 1);
+      else if (w === 'update' || w === 'delete') write = true;
+      else if (w === 'where' && depth === 0) where = true;
+    }
+    return write && !where;
+  });
+}
+
 function qhRiskHints(sql, cl) {
   const t = qhStripComments(sql || '').toLowerCase();
   const hints = [];
   if (!t.trim()) return hints;
   if (cl && cl.multi) hints.push({ level: 'high', text: cl.statements.length + ' statements in one request — split them' });
-  if (/\b(update|delete)\b/.test(t) && !/\bwhere\b/.test(t)) hints.push({ level: 'high', text: 'UPDATE/DELETE without WHERE — affects every row' });
+  if (qhWriteWithoutWhere(sql)) hints.push({ level: 'high', text: 'UPDATE/DELETE without WHERE — affects every row' });
   if (/where\s+1\s*=\s*1|\bor\s+1\s*=\s*1|\bor\s+true\b/.test(t)) hints.push({ level: 'high', text: 'Always-true WHERE (1=1 / OR TRUE)' });
   if (/\b(drop|truncate)\b/.test(t)) hints.push({ level: 'high', text: 'Destructive DDL (DROP / TRUNCATE)' });
   if (/select\s+\*/.test(t)) hints.push({ level: 'med', text: 'SELECT * returns all columns — may include PII' });
@@ -1627,6 +1650,24 @@ const QH_OUTCOMES = {
 };
 function qhOutcomeInfo(outcome) { return QH_OUTCOMES[outcome] || null; }
 
+// A count with its noun: "1 cell", "2 cells", "1,204 cells" (2026-12-04,
+// G-11). `many` defaults to `one` + "s".
+function qhCount(n, one, many) {
+  const v = Number(n) || 0;
+  return v.toLocaleString() + ' ' + (v === 1 ? one : (many || one + 's'));
+}
+
+// The first line of Messages (2026-12-04, G-07): how the server classified the
+// request. The status payload carries `classification`, never this line, so
+// the UI writes it. Null when the payload has no known tier (an older server).
+const QH_TIER_WORDS = { RO: 'read-only', RW: 'read/write', DDL: 'schema change' };
+function qhClassifiedLine(cls) {
+  const tier = cls && cls.tier ? String(cls.tier).toUpperCase() : '';
+  if (!QH_TIER_WORDS[tier]) return null;
+  const n = Array.isArray(cls.statements) ? cls.statements.length : 0;
+  return 'Classified as ' + tier + ' (' + QH_TIER_WORDS[tier] + ').' + (n > 1 ? ' ' + n + ' statements.' : '');
+}
+
 // The generic server line for a request that was cancelled before it ran. The
 // server writes it for a withdrawal AND for an expiry, so the UI words each one
 // from `outcome`. Any other line is left as it came.
@@ -1957,6 +1998,21 @@ function qhSpanText(ms) {
   if (t < 3600) return part(Math.floor(t / 60), 'min', t % 60, 's');
   if (t < 86400) return part(Math.floor(t / 3600), 'h', Math.floor((t % 3600) / 60), 'min');
   return part(Math.floor(t / 86400), 'd', Math.floor((t % 86400) / 3600), 'h');
+}
+
+// The run clock on the Run button (USR-035): the time since the 'started' step
+// as m:ss ("0:07", "2:14", "75:03"). null when there is no 'started' step or
+// its time does not parse.
+function qhRunStartedAt(timeline) {
+  if (!Array.isArray(timeline)) return null;
+  const s = timeline.find(x => x && x.step === 'started');
+  return s && s.at && !isNaN(new Date(s.at).getTime()) ? s.at : null;
+}
+function qhRunClock(startedAt, now) {
+  const from = startedAt ? new Date(startedAt).getTime() : NaN;
+  if (isNaN(from) || typeof now !== 'number') return null;
+  const sec = Math.max(0, Math.floor((now - from) / 1000));
+  return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
 }
 
 // The clock of one step: the server's `time`, or, for a server that does not
@@ -2490,7 +2546,7 @@ Object.assign(window, { qhFoldText, qhHistoryRunTab, qhPollDelay, QH_POLL_FAST_M
   qhClassify, qhDetectPII, qhMockResult, qhAffectedInfo, qhTabAfterResult, qhAutoTierState, qhMaskValue, qhStripComments, qhSplitStatements,
   qhConnState, QH_CONN_STATE,
   qhColumnsFor, qhIndexesFor, qhViewsFor, qhSplitRelations, qhAgo, qhEndState, qhPersonName, qhIsHandleName, QH_ROLE_PREFIXES,
-  qhRiskHints, qhExplainPlan, qhQuoteIdent, qhQuoteList, qhApproxRows, qhFmtRows,
+  qhRiskHints, qhWriteWithoutWhere, qhExplainPlan, qhQuoteIdent, qhQuoteList, qhApproxRows, qhFmtRows,
   QH_SHOW_ENV_TAGS, qhEnvChipWord,
   qhThemeFor, qhApplyTheme, QH_TIER_PROSE, qhTierProse, QH_TIER_BLURB, qhTierLockWhy,
   qhAskWaiting, qhAskAt, qhAskWindowLabel, qhAskFor, qhAskWindowEnds,
@@ -2500,10 +2556,10 @@ Object.assign(window, { qhFoldText, qhHistoryRunTab, qhPollDelay, QH_POLL_FAST_M
   qhAutoApproveRO, qhSchemaFor, qhSchemaOf, qhQualify, qhSelectSql,
   QH_PICK_HINT, qhTabBindsOnClick,
   QH_NEW_QUERY, qhTabNoTarget, qhTabBaseName, qhTabNameNumber, qhTabIsAuto, qhAutoTabName, qhNameTabs,
-  QH_OUTCOMES, qhOutcomeInfo, qhOutcomeMessages, qhHistoryRow, qhHistoryKind, QH_HIST_FILTERS, qhHistoryFilter, qhSqlStart,
+  QH_OUTCOMES, qhOutcomeInfo, qhOutcomeMessages, QH_TIER_WORDS, qhClassifiedLine, qhCount, qhHistoryRow, qhHistoryKind, QH_HIST_FILTERS, qhHistoryFilter, qhSqlStart,
   qhDurationLabel, qhCsvCell, QH_HIST_CSV_COLS, qhHistoryCsv, qhHistoryCsvName,
   qhPendingRequests, qhResubmitOver, qhNotifSubject, qhEndNote,
   qhBrowserNotifStored, qhBrowserNotifStore, qhRaisedLoad, qhRaisedSave, qhBrowserNotifPermission, qhBrowserNotifEnable, qhRaiseBrowserNotifs,
   QH_LONGRUN_KEY, QH_LONGRUN_CHOICES, QH_LONGRUN_DEFAULT, qhLongRunLoad, qhLongRunStore, qhLongRunNotice, qhRaiseRunNotif,
-  qhAccessSummary, qhGrantEnd, qhTimelineRows, qhTimelineTotal, qhSpanText, qhStepClock, QH_STEP_WORDS, QH_STEP_OUTCOMES, QH_STEP_TONES,
+  qhAccessSummary, qhGrantEnd, qhTimelineRows, qhTimelineTotal, qhSpanText, qhStepClock, qhRunStartedAt, qhRunClock, QH_STEP_WORDS, QH_STEP_OUTCOMES, QH_STEP_TONES,
 });
