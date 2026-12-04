@@ -1253,11 +1253,16 @@ def _bundle_scope_item(bundle: dict, it: dict) -> dict:
     tier is absent, and leaving them out once showed every ceiling-bearing
     admin a view-only bundle. One builder, used by the fan-out and by each
     DM's buttons, so the two cannot disagree about who may approve what.
+
+    `database_name` too: an approver row can cover one database, or leave
+    some out (migration 229). Without it such a row fails closed and the lead
+    of the database is not asked.
     """
     item_for_scope = {
         "id": it["id"],
         "query": it["query"],
         "target_server_id": it["target_server_id"],
+        "database_name": it.get("database_name"),
         "requester_slack_id": bundle["requester_slack_id"],
         "required_tier": it.get("required_tier"),
         "engine": it.get("engine"),

@@ -24,8 +24,10 @@ import pytest
 
 from queryhub import access, admins
 
+# `database_name` joined with migration 229: a role row can cover one
+# database or leave some out. A row without it fails closed on those rows.
 NEEDED = {"required_tier", "engine", "query", "target_server_id",
-          "requester_slack_id"}
+          "requester_slack_id", "database_name"}
 
 
 # --- the rule has one implementation ----------------------------------------
@@ -109,7 +111,8 @@ def test_the_needed_columns_are_exactly_what_the_checks_read():
     read = set()
     for fn in (access.can_approve, admins._scope_admits_legacy, admins.request_tier):
         read |= set(re.findall(r'request\.get\("(\w+)"\)', inspect.getsource(fn)))
-    assert read == NEEDED, f"scope checks now read {sorted(read)}"
+    assert read == NEEDED, (f"scope checks now read {sorted(read)}, "
+                            f"expected {sorted(NEEDED)}")
 
 
 # --- a ceiling nobody can read is not a wide ceiling -------------------------

@@ -32,7 +32,8 @@ def admin(monkeypatch):
     monkeypatch.setattr(access, "roles", lambda pid: [{
         "role": "admin", "scope_team_id": None, "all_teams": True,
         "scope_target_id": None, "all_targets": True, "max_tier": None,
-        "any_tier": True, "valid_until": None}])
+        "any_tier": True, "valid_until": None, "all_databases": True,
+        "scope_database_name": None, "excluded_databases": []}])
 
 
 def _req(tier, origin="mcp", requester=ME):

@@ -23,6 +23,10 @@ bot_config (runtime-effective):
   PUT answers 404 `disabled`. DELETE still works, so that a person can
   always remove what the server kept.
 - `workspace_max_kb` (512): the largest `data`, in KB of JSON text.
+
+Password literals (`PASSWORD 'x'`) in any string value are masked before the
+size check and the write, as everywhere else in QueryHub. The server never
+stores them in plain text.
 """
 from __future__ import annotations
 
@@ -36,6 +40,7 @@ from pydantic import BaseModel, Field
 
 from .. import config as cfg
 from .. import db
+from .. import query_safety
 from . import deps
 
 router = APIRouter(prefix="/api/me/workspace",
@@ -171,7 +176,10 @@ def workspace_put(kind: str,
     if not isinstance(body.data, dict):
         raise deps._error(400, "bad_data",
                           "Refused: data must be a JSON object.")
-    text = json.dumps(body.data, ensure_ascii=False, separators=(",", ":"))
+    # Backstop: the browser masks password literals before it sends. An older
+    # or other client may not, so mask again. Stored text and size use this copy.
+    data = query_safety.mask_password_literals_in(body.data)
+    text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     limit = _max_bytes()
     if len(text.encode("utf-8")) > limit:
         raise deps._error(413, "too_large",

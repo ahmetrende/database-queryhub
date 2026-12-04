@@ -114,8 +114,11 @@ def wire(monkeypatch):
     monkeypatch.setattr(ra.targets, "list_admin_rows", lambda: [state["row"]])
     monkeypatch.setattr(ra.targets, "reference_counts", lambda tid: state["refs"])
     monkeypatch.setattr(ra.db, "transaction", lambda: FakeTxn(state["cur"]))
+    # The database owners (migration 229) are a read of their own. This
+    # fixture has none, so that read answers no rows.
     monkeypatch.setattr(ra.db, "fetch_all",
-                        lambda sql, params=None: state["owners"])
+                        lambda sql, params=None: [] if "target_database_team" in sql
+                        else state["owners"])
     monkeypatch.setattr(ra.audit, "log_in",
                         lambda cur, rid, uid, name, action, details=None:
                         state["audit"].append((action, details)))

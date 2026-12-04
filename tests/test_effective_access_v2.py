@@ -96,9 +96,11 @@ def test_a_team_waiver_is_listed_only_where_it_reaches(person):
 def test_approver_standing_comes_from_the_role_model(person):
     person["roles"] = [
         {"role": "approver", "scope_team_id": 7, "all_teams": False, "scope_target_id": 53,
-         "all_targets": False, "max_tier": "ro", "any_tier": False, "valid_until": None},
+         "all_targets": False, "max_tier": "ro", "any_tier": False, "valid_until": None,
+         "all_databases": True, "scope_database_name": None, "excluded_databases": []},
         {"role": "approver", "scope_team_id": 7, "all_teams": False, "scope_target_id": 60,
-         "all_targets": False, "max_tier": "rw", "any_tier": False, "valid_until": None}]
+         "all_targets": False, "max_tier": "rw", "any_tier": False, "valid_until": None,
+         "all_databases": True, "scope_database_name": None, "excluded_databases": []}]
     adm = ra._effective_access_v2(UID)[2]
     assert adm["maxTier"] == "RW"
     assert adm["scopeTargets"] == ["prod-ledger", "prod-orders"]

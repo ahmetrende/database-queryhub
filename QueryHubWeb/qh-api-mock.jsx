@@ -785,26 +785,51 @@ function mockLeadsOf(teamId) {
   const person = team && team.members && ADMIN.people.find(p => p.handle === team.members[0]);
   return person ? [person.name] : [];
 }
-// Owner teams of one mock connection, and the leads they make approvers.
+// A team as the owner endpoints send it. `syncedFrom` is there only when the
+// caller passes it: an owner row has it, the `team` of an override does not.
+function mockTeamRef(teamId, syncedFrom) {
+  const t = ADMIN.teams.find(x => x.id === teamId) || { id: teamId, name: String(teamId) };
+  const ref = { id: t.id, name: t.name, displayName: t.name, leads: mockLeadsOf(t.id) };
+  return syncedFrom === undefined ? ref : { ...ref, syncedFrom };
+}
+// Owner teams and database overrides of one mock connection (2026-12-04), and
+// the approver lines they give. The lead of a connection owner approves every
+// database except the overrides. The lead of an override team approves only
+// that database. A team with no lead gives no line.
 function mockOwnerState(row) {
   const owners = row.owners || [];
+  const databaseOwners = (row.databaseOwners || []).slice().sort((a, b) => a.database.localeCompare(b.database));
+  const except = databaseOwners.map(o => o.database);
   const seen = {};
   const approvers = [];
-  if (row.enabled) owners.forEach(o => {
-    const team = ADMIN.teams.find(t => t.id === o.id);
-    const lead = team && team.members && team.members[0];
-    const person = lead && ADMIN.people.find(p => p.handle === lead);
-    if (person && !seen[person.name]) { seen[person.name] = 1; approvers.push({ name: person.name, maxTier: 'RO' }); }
-  });
-  return { owners, approvers };
+  const add = (teamId, database, exceptDatabases) => {
+    const name = mockLeadsOf(teamId)[0];
+    const key = name + '|' + (database || '');
+    if (!name || seen[key]) return;
+    seen[key] = 1;
+    approvers.push({ name, maxTier: 'RO', database: database || null, exceptDatabases });
+  };
+  if (row.enabled) {
+    owners.forEach(o => add(o.id, null, except.slice()));
+    databaseOwners.forEach(o => add(o.team.id, o.database, []));
+  }
+  return { owners, databaseOwners, approvers };
 }
-function mockOwnerResult(row, before) {
+// The answer of an owner write: the new state and what changed. `before` is
+// the approver list of mockOwnerState before the change.
+function mockOwnerResult(row, before, extra) {
   const st = mockOwnerState(row);
-  const now = st.approvers.map(a => a.name);
-  const notes = st.owners.filter(o => { const t = ADMIN.teams.find(x => x.id === o.id); return !(t && t.members && t.members.length); })
-    .map(o => "'" + o.name + "' owns targets but has no lead in QueryHub — skipped");
-  return { ...st, changed: { approversAdded: now.filter(n => before.indexOf(n) < 0),
-    approversRevoked: before.filter(n => now.indexOf(n) < 0), maxTier: 'RO', notes } };
+  const sig = (list, n) => list.filter(a => a.name === n).map(a => (a.database || '*') + ':' + (a.exceptDatabases || []).join(',')).sort().join(' ');
+  const was = [...new Set(before.map(a => a.name))];
+  const now = [...new Set(st.approvers.map(a => a.name))];
+  const noLead = (id) => !mockLeadsOf(id).length;
+  const notes = st.owners.filter(o => noLead(o.id)).map(o => "'" + o.name + "' owns targets but has no lead in QueryHub. QueryHub skipped it.");
+  const x = extra || {};
+  return { ...st, changed: {
+    approversAdded: now.filter(n => was.indexOf(n) < 0),
+    approversRevoked: was.filter(n => now.indexOf(n) < 0),
+    approversChanged: now.filter(n => was.indexOf(n) >= 0 && sig(before, n) !== sig(st.approvers, n)),
+    maxTier: 'RO', notes, warnings: x.warnings || [], overridesRemoved: x.overridesRemoved || [] } };
 }
 function mockFleet() {
   if (ADMIN.fleet) return ADMIN.fleet;
@@ -847,8 +872,19 @@ function connRegistry() {
       // off, so the list tags and both switch states render.
       aiAllowed: c.id !== 'prod-replica',
       mcpAllowed: c.id !== 'reporting-mssql',
-      // Owner teams (CODE 2026-10-05 (g)): one synced, so the screen shows both kinds.
-      owners: c.id === 'prod-main' ? [{ id: 't_payments', name: 'payments', displayName: 'payments', syncedFrom: 'pod-sync', leads: mockLeadsOf('t_payments') }] : [],
+      // Owner teams (2026-12-04): no owner or one owner, and database overrides.
+      // prod-main: an owner set by hand, two overrides, one of them to a team
+      // with no lead. svc-prod-orders: a synced owner and a synced override on
+      // a database that the catalog does not list. svc-prod-billing: a legacy
+      // connection with two owner teams. Every other connection has no owner.
+      owners: c.id === 'prod-main' ? [mockTeamRef('t_payments', null)]
+        : c.id === 'svc-prod-orders' ? [mockTeamRef('t_backend', 'pod-sync')]
+        : c.id === 'svc-prod-billing' ? [mockTeamRef('t_payments', null), mockTeamRef('t_compliance', null)]
+        : [],
+      databaseOwners: c.id === 'prod-main'
+        ? [{ database: 'analytics', team: mockTeamRef('t_dataeng'), syncedFrom: null }, { database: 'users', team: mockTeamRef('t_growth'), syncedFrom: null }]
+        : c.id === 'svc-prod-orders' ? [{ database: 'orders_archive', team: mockTeamRef('t_compliance'), syncedFrom: 'pod-sync' }]
+        : [],
       credentials: {
         ro: { username: 'qh_ro', configured: true, placeholder: false },
         rw: { username: 'qh_rw', configured: c.env !== 'production' || c.id === 'prod-main', placeholder: false },
@@ -915,7 +951,7 @@ const QH_AUD_PATTERNS = [
   [/^execution_|^query_run_on_forced$|^(submitted|started|completed|failed)$|_(submitted|started|completed|failed)$/, 'requests'],
   [/^(approved|rejected|auto_approved|changes_requested|escalated|withdrawn|bundle_approved)/, 'requests'],
   [/^(grant|role|admin|team|user|whitelist|auto_approve)/, 'access'],
-  [/^(target|connection|schema|migration|credential)/, 'connections'],
+  [/^(target|connection|schema|migration|credential|database_owner)/, 'connections'],
   [/^(security_)?config|^row_limit|^kill_switch/, 'config'],
 ];
 const QH_AUD_VERBS = [
@@ -981,6 +1017,10 @@ const QH_AUD_TYPES = (() => {
     t('admin_added', 'Added admin', 12, 'person'),
     t('role_revoked', 'Revoked role', 7, 'person'),
     t('team_approvers_synced', 'Synced team approvers', 5, 'job'),
+    // One owner team per connection and database overrides (2026-12-04).
+    t('target_owner_set', 'Set connection owner', 3, 'person'),
+    t('database_owner_set', 'Set database owner', 2, 'person'),
+    t('database_owner_removed', 'Removed database owner', 1, 'person'),
     t('user_onboarded', 'Onboarded user', 4, 'person'),
     t('user_offboarded', 'Offboarded user', 4, 'person'),
     // Connections.
@@ -3476,12 +3516,13 @@ const qhApi = {
   adminConnectionOwners: (conn) => mockDelay(() => {
     const row = connRegistry().find(c => c.id === conn);
     if (!row) return mockFail('Unknown connection.', 404, 'not_found');
-    return { ...mockOwnerState(row), maxTier: 'RO',
-      teams: ADMIN.teams.map(t => {
-        const lead = t.members && t.members[0] && ADMIN.people.find(p => p.handle === t.members[0]);
-        return { id: t.id, name: t.name, displayName: t.name, leads: lead ? [lead.name] : [] };
-      }) };
+    const st = mockOwnerState(row);
+    const names = (row.databases || []).map(d => d.name);
+    return { ...st, maxTier: 'RO', databases: names,
+      databaseOwners: st.databaseOwners.map(o => ({ ...o, inCatalog: names.indexOf(o.database) >= 0 })),
+      teams: ADMIN.teams.map(t => mockTeamRef(t.id)) };
   }, 200),
+  // The legacy calls. A connection that has an owner refuses a second one.
   adminAddConnectionOwner: (conn, teamId) => mockDelay(() => {
     const row = connRegistry().find(c => c.id === conn);
     if (!row) return mockFail('Unknown connection.', 404, 'not_found');
@@ -3489,8 +3530,9 @@ const qhApi = {
     if (!team) return mockFail('That team does not exist.', 404, 'not_found');
     row.owners = row.owners || [];
     if (row.owners.some(o => o.id === teamId)) return mockFail(team.name + ' already owns ' + row.name + '.', 409, 'conflict');
-    const before = mockOwnerState(row).approvers.map(a => a.name);
-    row.owners = row.owners.concat([{ id: team.id, name: team.name, displayName: team.name, syncedFrom: null, leads: mockLeadsOf(team.id) }]);
+    if (row.owners.length) return mockFail(row.name + ' has an owner team. A connection has one owner team. Change the owner instead.', 409, 'conflict');
+    const before = mockOwnerState(row).approvers;
+    row.owners = [mockTeamRef(team.id, null)];
     mockAudit('Added owner', team.name + ' · ' + row.name, 'grant');
     return mockOwnerResult(row, before);
   }, 260),
@@ -3500,9 +3542,64 @@ const qhApi = {
     const own = (row.owners || []).find(o => o.id === teamId);
     if (!own) return mockFail('That team does not own ' + row.name + '.', 404, 'not_found');
     if (own.syncedFrom) return mockFail("The '" + own.syncedFrom + "' sync maintains this owner. Its next run would add the owner again. Change the list of that sync.", 409, 'conflict');
-    const before = mockOwnerState(row).approvers.map(a => a.name);
+    const before = mockOwnerState(row).approvers;
     row.owners = row.owners.filter(o => o.id !== teamId);
     mockAudit('Removed owner', own.name + ' · ' + row.name, 'reject');
+    return mockOwnerResult(row, before);
+  }, 260),
+  // PUT .../owner (2026-12-04). One owner team or none. A new owner removes
+  // its own override, if it had one. A synced owner refuses with 409. The
+  // other overrides stay.
+  adminSetConnectionOwner: (conn, teamId) => mockDelay(() => {
+    const row = connRegistry().find(c => c.id === conn);
+    if (!row) return mockFail('Unknown connection.', 404, 'not_found');
+    const synced = (row.owners || []).find(o => o.syncedFrom);
+    if (synced) return mockFail("The '" + synced.syncedFrom + "' sync maintains the owner of " + row.name + '. Change it in that sync.', 409, 'conflict');
+    const before = mockOwnerState(row).approvers;
+    if (teamId == null || teamId === '') {
+      if (!(row.owners || []).length) return mockOwnerResult(row, before);
+      const gone = row.owners.map(o => o.name).join(', ');
+      row.owners = [];
+      mockAudit('Removed connection owner', gone + ' · ' + row.name, 'reject');
+      return mockOwnerResult(row, before);
+    }
+    const team = ADMIN.teams.find(t => t.id === teamId);
+    if (!team) return mockFail('That team does not exist.', 404, 'not_found');
+    if ((row.owners || []).length === 1 && row.owners[0].id === team.id) return mockOwnerResult(row, before);
+    const removed = (row.databaseOwners || []).filter(o => o.team && o.team.id === team.id).map(o => o.database);
+    row.databaseOwners = (row.databaseOwners || []).filter(o => !(o.team && o.team.id === team.id));
+    row.owners = [mockTeamRef(team.id, null)];
+    mockAudit('Set connection owner', team.name + ' · ' + row.name, 'grant');
+    const warnings = mockLeadsOf(team.id).length ? [] : [team.name + ' has no lead in QueryHub. Only admins approve requests to ' + row.name + '.'];
+    return mockOwnerResult(row, before, { overridesRemoved: removed, warnings });
+  }, 260),
+  // PUT .../databases/{db}/owner: an override. The connection owner's team is
+  // refused, and so is a synced override.
+  adminSetDatabaseOwner: (conn, db, teamId) => mockDelay(() => {
+    const row = connRegistry().find(c => c.id === conn);
+    if (!row) return mockFail('Unknown connection.', 404, 'not_found');
+    const team = ADMIN.teams.find(t => t.id === teamId);
+    if (!team) return mockFail('That team does not exist.', 404, 'not_found');
+    if ((row.owners || []).some(o => o.id === team.id)) return mockFail(team.name + ' owns ' + row.name + ' already. It owns ' + db + ' through the connection.', 409, 'conflict');
+    const cur = (row.databaseOwners || []).find(o => o.database === db);
+    if (cur && cur.syncedFrom) return mockFail("The '" + cur.syncedFrom + "' sync maintains the owner of " + db + '. Change it in that sync.', 409, 'conflict');
+    const before = mockOwnerState(row).approvers;
+    if (cur && cur.team && cur.team.id === team.id) return mockOwnerResult(row, before);
+    row.databaseOwners = (row.databaseOwners || []).filter(o => o.database !== db).concat([{ database: db, team: mockTeamRef(team.id), syncedFrom: null }]);
+    mockAudit('Set database owner', team.name + ' · ' + row.name + '/' + db, 'grant');
+    const warnings = mockLeadsOf(team.id).length ? [] : [team.name + ' has no lead in QueryHub. Only admins approve requests to ' + db + '.'];
+    return mockOwnerResult(row, before, { warnings });
+  }, 260),
+  // DELETE .../databases/{db}/owner: the database follows the connection owner again.
+  adminRemoveDatabaseOwner: (conn, db) => mockDelay(() => {
+    const row = connRegistry().find(c => c.id === conn);
+    if (!row) return mockFail('Unknown connection.', 404, 'not_found');
+    const cur = (row.databaseOwners || []).find(o => o.database === db);
+    if (!cur) return mockFail(db + ' has no override on ' + row.name + '.', 404, 'not_found');
+    if (cur.syncedFrom) return mockFail("The '" + cur.syncedFrom + "' sync maintains the owner of " + db + '. Change it in that sync.', 409, 'conflict');
+    const before = mockOwnerState(row).approvers;
+    row.databaseOwners = row.databaseOwners.filter(o => o.database !== db);
+    mockAudit('Removed database owner', cur.team.name + ' · ' + row.name + '/' + db, 'reject');
     return mockOwnerResult(row, before);
   }, 260),
   // MOCK reachability probes: a host with "bad"/"unknown" in it fails, the rest

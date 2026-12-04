@@ -101,7 +101,9 @@ def test_adding_an_owner_makes_its_lead_an_approver_at_once(world):
     before = db.fetch_one("SELECT count(*) AS n FROM auth_event_outbox")["n"]
     r = ra.admin_connection_owner_add("it-owner-one", ra.OwnerIn(teamId=tm["it-owner-alpha"]), CLAIMS)
     assert r["changed"]["approversAdded"] == ["IT Owner Lead A"]
-    assert r["approvers"] == [{"name": "IT Owner Lead A", "maxTier": "RO"}]
+    assert r["approvers"] == [{"name": "IT Owner Lead A", "maxTier": "RO",
+                               "database": None, "exceptDatabases": []}]
+    assert r["databaseOwners"] == []
     assert r["owners"][0]["syncedFrom"] is None                   # hand-made
     rows = _live(p["IT Owner Lead A"], t["it-owner-one"])
     assert len(rows) == 1 and rows[0]["source"] == owner_approvers.SOURCE

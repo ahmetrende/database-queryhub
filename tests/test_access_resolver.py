@@ -298,7 +298,9 @@ class _Roles:
         self.rows = [{"role": r, "scope_team_id": None, "all_teams": True,
                       "scope_target_id": None, "all_targets": True,
                       "max_tier": cap, "any_tier": cap is None,
-                      "valid_until": None} for r, cap in rows]
+                      "valid_until": None, "all_databases": True,
+                      "scope_database_name": None, "excluded_databases": []}
+                     for r, cap in rows]
 
 
 def _with_roles(monkeypatch, *rows):

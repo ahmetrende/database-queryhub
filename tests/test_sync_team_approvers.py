@@ -24,6 +24,8 @@ MIG = (ROOT / "migrations"
        / "114_role_assignment_source.sql").read_text(encoding="utf-8")
 ADMIN_API = (ROOT / "src" / "queryhub" / "web"
              / "routes_admin.py").read_text(encoding="utf-8")
+OWNERSHIP = (ROOT / "src" / "queryhub"
+             / "ownership.py").read_text(encoding="utf-8")
 
 
 def _load(name):
@@ -102,7 +104,8 @@ def test_an_empty_source_is_refused():
 def test_a_team_with_no_lead_is_reported_not_invented():
     """Being named a lead in an org chart is not a decision to give somebody
     approval authority over production."""
-    assert "owns targets but has no " in SRC
+    assert "but has no lead in QueryHub" in SRC
+    assert '"targets")' in SRC
 
 
 def test_a_disabled_lead_gets_nothing():
@@ -219,7 +222,7 @@ def test_the_connections_screen_can_finally_say_whose_database_it_is():
 def test_a_row_names_no_team_so_any_requester_is_covered():
     """The wanted key carries no team, and the insert writes all_teams, so the
     requester's pod stops mattering."""
-    assert 'key = (lead["principal_id"], None, row["target_id"])' in SRC
+    assert 'key = (lead["principal_id"], None, row["target_id"], None)' in SRC
     assert "team_id is None" in SRC
 
 
@@ -233,7 +236,9 @@ def test_the_old_team_scoped_row_is_replaced_not_kept_beside_it():
 def _owner_row(target_id, max_tier="ro"):
     return {"role": "approver", "scope_team_id": None, "all_teams": True,
             "scope_target_id": target_id, "all_targets": False,
-            "max_tier": max_tier, "any_tier": False}
+            "max_tier": max_tier, "any_tier": False,
+            "all_databases": True, "scope_database_name": None,
+            "excluded_databases": []}
 
 
 def _request(requester="U0EXAMPLE02", target_id=13, tier="ro"):
@@ -282,7 +287,8 @@ def test_the_screen_and_the_script_own_the_same_rows():
 
 
 def test_an_owner_change_reconciles_only_its_target():
-    assert "target_id=target_id" in ADMIN_API
+    assert "ownership.reconcile(cur, target_id, uid)" in ADMIN_API
+    assert "target_id=target_id" in OWNERSHIP
     assert " AND scope_target_id = %s" in SRC
     assert " WHERE tt.target_id = %s " in SRC
 

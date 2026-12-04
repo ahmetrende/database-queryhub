@@ -736,6 +736,10 @@ function App() {
     const key = qhWsSyncKey(list, active);
     if (key === s.sentKey) return;
     const data = qhWorkspaceSlim(list, active);
+    // workspacePut masks password literals, so the server holds the masked
+    // text. The merge base must be that exact text. An unmasked base would make
+    // the next page start read the mask as a change from the server.
+    const sentRec = qhParseWorkspace(qhMaskPasswordsIn(data));
     if (keepalive) {
       // The page closes: send the last change and do not wait for the answer.
       qhApi.workspacePut('workspace', data, s.version, { keepalive: true }).catch(() => {});
@@ -750,7 +754,7 @@ function App() {
         if (s.state !== 'on') return;
         s.conflicts = 0;
         s.sentKey = key;
-        wsKeepBase(Number(r && r.version) || s.version + 1, qhParseWorkspace(data));
+        wsKeepBase(Number(r && r.version) || s.version + 1, sentRec);
         setLastSync(Date.now());
         if (s.again || qhWsSyncKey(wsTabsRef.current, wsActiveRef.current) !== key) wsSchedule();
       })
@@ -765,7 +769,7 @@ function App() {
         let local = null;
         try { local = wsBaseRef.current && wsBaseRef.current.rec; } catch (err) {}
         const plan = qhWs409Plan({
-          sent: qhParseWorkspace(data),
+          sent: sentRec,
           live: { tabs: wsTabsRef.current, activeId: wsActiveRef.current },
           theirs, base: s.base, local,
         });

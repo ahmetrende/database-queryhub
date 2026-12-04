@@ -259,7 +259,8 @@ def waiver_applies(target, waiver: dict | None) -> bool:
 ARCHIVE_BASIS = {"owner lead": "archive: owner lead", "admin": "archive: admin"}
 
 
-def _archive_role_basis(target, holder: str | None, required_mode: str) -> dict | None:
+def _archive_role_basis(target, holder: str | None, required_mode: str,
+                        database_name: str | None = None) -> dict | None:
     """The archive rule's role half, as a decision: an admin or the owning
     team's lead auto-approves a read, with no waiver (`access.archive_role`).
 
@@ -268,6 +269,10 @@ def _archive_role_basis(target, holder: str | None, required_mode: str) -> dict 
     place of a grant id (`audit_details`, `basis_label`, `decided_by_name_for`).
     The role is read as it is now, also for a run scheduled later, as a team
     waiver's reach is.
+
+    `database_name` is the database of the read. A lead whose row covers one
+    database, or excludes some, counts only with a known database
+    (`access.row_admits_database`).
     """
     if required_mode != "ro" or not holder or not engines.archive_rule_applies(target):
         return None
@@ -275,7 +280,7 @@ def _archive_role_basis(target, holder: str | None, required_mode: str) -> dict 
     if target_id is None:
         return None
     from . import access                # lazy, as in _team_waiver_applies
-    role = access.archive_role(holder, target_id)
+    role = access.archive_role(holder, target_id, database_name)
     if role is None:
         return None
     return {"id": None, "basis": ARCHIVE_BASIS[role], "slack_user_id": holder,
@@ -338,7 +343,7 @@ def decision(
                         applies=applies)
     if g is not None or not archive:
         return g
-    return _archive_role_basis(target, principal_id, required_mode)
+    return _archive_role_basis(target, principal_id, required_mode, database_name)
 
 
 def effective_grant(

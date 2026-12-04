@@ -1985,8 +1985,10 @@ def _guard_admin(
             # `required_tier` and `engine` are what the scope check needs to
             # know how high this request reaches. Selected explicitly, not
             # `*`, so the next person sees that the list is load-bearing.
-            "SELECT id, query, target_server_id, requester_slack_id, "
-            "       required_tier, engine "
+            # `database_name`: an approver row can cover one database
+            # (migration 229).
+            "SELECT id, query, target_server_id, database_name, "
+            "       requester_slack_id, required_tier, engine "
             "FROM requests WHERE id = %s",
             (request_id,),
         )
@@ -2020,15 +2022,20 @@ def _guard_admin(
 
 
 def _admin_in_scope(admin_id: str, *, tier: str, target_server_id,
-                    requester_slack_id) -> bool:
+                    requester_slack_id, database_name: str | None) -> bool:
     """Scope check for operational approvals that are NOT a query request —
     access-request grants, CSV imports, RO-window grants. These
     hand out access (or DDL execution), so a scoped admin must be held to the
     same max_tier + target + team scope as a query approval. Reuses
-    admins.can_approve by shaping the operation as a request-like dict."""
+    admins.can_approve by shaping the operation as a request-like dict.
+
+    `database_name` is required, so no caller forgets it. None means the
+    whole target: an approver row for one database, or one with exclusions,
+    does not admit it (migration 229)."""
     return admins.can_approve(admin_id, {
         "required_tier": tier,
         "target_server_id": target_server_id,
+        "database_name": database_name,
         "requester_slack_id": requester_slack_id,
     })
 
@@ -2521,7 +2528,8 @@ def handle_access_approve(ack: Ack, body: dict, client: WebClient) -> None:
     if ar is not None and not _admin_in_scope(
             user["id"], tier=access_requests.requested_tier_of(ar),
             target_server_id=ar["target_server_id"],
-            requester_slack_id=ar["requester_slack_id"]):
+            requester_slack_id=ar["requester_slack_id"],
+            database_name=ar.get("database_name")):
         ack()
         notifications.dm_requester(
             client, user["id"],
@@ -2765,9 +2773,10 @@ def handle_dba_failed_submission(ack: Ack, body: dict, client: WebClient) -> Non
 def _bundle_pending_items(bundle_id: int) -> list[dict]:
     """Every pending item in a bundle, with the fields `admins.can_approve()`
     reads: `required_tier` and `engine` included, the ones whose absence makes
-    a tier ceiling admit nothing."""
+    a tier ceiling admit nothing. `database_name` because an approver row can
+    cover one database (migration 229)."""
     return db.fetch_all(
-        "SELECT id, query, target_server_id, requester_slack_id, "
+        "SELECT id, query, target_server_id, database_name, requester_slack_id, "
         "       required_tier, engine, scheduled_for, bundle_id "
         "  FROM requests "
         " WHERE bundle_id = %s AND status = 'pending' "
@@ -3204,7 +3213,8 @@ def handle_import_approve(ack: Ack, body: dict, client: WebClient) -> None:
     if not _admin_in_scope(
             admin["id"], tier="ddl",
             target_server_id=pending["target_server_id"],
-            requester_slack_id=pending["requester_slack_id"]):
+            requester_slack_id=pending["requester_slack_id"],
+            database_name=pending.get("database_name")):
         notifications.dm_requester(
             client, admin["id"],
             f":no_entry: CSV import `#{import_id}` needs DDL on a target "

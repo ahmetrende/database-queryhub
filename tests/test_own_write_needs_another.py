@@ -20,7 +20,8 @@ OTHER = "U0EXAMPLE002"
 
 SUPER = {"role": "admin", "scope_team_id": None, "all_teams": True,
          "scope_target_id": None, "all_targets": True, "max_tier": None,
-         "any_tier": True, "valid_until": None}
+         "any_tier": True, "valid_until": None, "all_databases": True,
+         "scope_database_name": None, "excluded_databases": []}
 CEILING_RW = dict(SUPER, max_tier="rw", any_tier=False)
 
 

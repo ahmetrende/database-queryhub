@@ -79,7 +79,8 @@ def _role(role, target_id=None, *, tier="ro", any_tier=False):
     return {"role": role, "scope_team_id": None, "all_teams": True,
             "scope_target_id": target_id, "all_targets": target_id is None,
             "max_tier": None if any_tier else tier, "any_tier": any_tier,
-            "valid_until": None}
+            "valid_until": None, "all_databases": True,
+            "scope_database_name": None, "excluded_databases": []}
 
 
 # A fleet-wide read waiver with no expiry (target and database NULL), the shape
@@ -127,9 +128,9 @@ def world(monkeypatch):
 
     real_role = getattr(access, "archive_role", None)
 
-    def role(pid, tid):
+    def role(pid, tid, database_name=None):
         st["asked"].append((pid, tid))
-        return real_role(pid, tid) if real_role else None
+        return real_role(pid, tid, database_name) if real_role else None
     monkeypatch.setattr(auto_approve, "active_grants", active)
     monkeypatch.setattr(access, "roles", lambda pid: st["roles"].get(pid, []))
     monkeypatch.setattr(access, "archive_role", role, raising=False)

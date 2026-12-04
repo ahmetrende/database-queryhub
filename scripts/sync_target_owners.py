@@ -4,7 +4,6 @@
     team,target
     payments-be,orders-db
     payments-be,ledger-db
-    identity-be,orders-db      <- shared, and that is allowed
 
 `team` is `team.name`; `target` is a `target_servers.alias` or its host. The
 CSV is the whole interface, for the same reason `import_teams.py` uses one:
@@ -14,10 +13,18 @@ WHY THIS EXISTS. A target used to be an independent object — the link to a
 team was a hostname string joined at query time, which no screen could show
 and nobody could correct. `target_team` makes it a relation; this fills it.
 
-MANY-TO-MANY ON PURPOSE. A database shared by two teams gets a row for each.
-Both leads can then approve their OWN team's requests to it, and neither can
-approve the other's, which is the right answer and the one a single
-`owner_team_id` could not have expressed.
+ONE OWNER PER TARGET (migration 229). The owner team owns every database on
+the target. A database that belongs to another team is an override in
+`target_database_team`, set on the Connections screen. So:
+
+* A target that gets two teams in the CSV is reported and skipped. Its live
+  rows stay as they are.
+* A target that already has an owner from another source, or a hand-made
+  owner of another team, is reported and skipped. The trigger
+  `target_team_guard` would refuse the second owner.
+* Before a team becomes the owner, its own overrides on that target are
+  deleted and reported. An override to the owner team says nothing, and the
+  trigger refuses the owner while one exists.
 
 IT GRANTS NOTHING. A row here says who is responsible for a database. What
 anyone may read stays in `access_grant`, decided by a person.
@@ -38,7 +45,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from queryhub import audit, db  # noqa: E402
+from queryhub import audit, db, ownership  # noqa: E402
 
 
 def read_csv(path: Path) -> tuple[list[tuple[str, str]], list[str]]:
@@ -61,9 +68,12 @@ def read_csv(path: Path) -> tuple[list[tuple[str, str]], list[str]]:
 
 
 def plan(cur, source: str, pairs):
+    """{"add", "drop", "label", "notes", "overrides"}. `overrides` maps an
+    added key to the databases whose same-team override goes first."""
     notes: list[str] = []
-    wanted: set[tuple[int, int]] = set()
+    claimed: dict[int, set[tuple[int, int]]] = {}
     label: dict[tuple[int, int], str] = {}
+    alias_of: dict[int, str] = {}
     for team_name, target in sorted(set(pairs)):
         cur.execute("SELECT id, display_name FROM team "
                     " WHERE name = %s AND NOT is_deleted", (team_name,))
@@ -78,14 +88,62 @@ def plan(cur, source: str, pairs):
             notes.append(f"no target '{target}' (claimed by {team_name})")
             continue
         key = (tgt["id"], team["id"])
-        wanted.add(key)
+        claimed.setdefault(tgt["id"], set()).add(key)
+        alias_of[tgt["id"]] = tgt["alias"]
         label[key] = f"{tgt['alias']} → {team['display_name']}"
+
+    # One owner per target. A target with two teams in the CSV is skipped
+    # whole: no add and no drop, so its live rows stay as they are.
+    skipped: set[int] = set()
+    wanted: set[tuple[int, int]] = set()
+    for tid, keys in claimed.items():
+        if len(keys) > 1:
+            skipped.add(tid)
+            names = ", ".join(sorted(label[k].split(" → ", 1)[1] for k in keys))
+            notes.append(f"{alias_of[tid]} has two teams in the CSV ({names}) — "
+                         f"skipped. A target has one owner. Give a database to "
+                         f"another team on the Connections screen.")
+            continue
+        wanted |= keys
 
     cur.execute("SELECT target_id, team_id FROM target_team WHERE source = %s",
                 (source,))
     live = {(r["target_id"], r["team_id"]) for r in cur.fetchall()}
-    return {"add": sorted(wanted - live, key=lambda k: label.get(k, "")),
-            "drop": sorted(live - wanted), "label": label, "notes": notes}
+    add = sorted(wanted - live, key=lambda k: label.get(k, ""))
+    drop = sorted(k for k in live - wanted if k[0] not in skipped)
+
+    # An owner from another source, or a hand-made owner of another team,
+    # would be a second owner. The trigger refuses it, so it is skipped here.
+    kept_add = []
+    for key in add:
+        cur.execute("SELECT tt.team_id, tt.source, t.display_name "
+                    "  FROM target_team tt JOIN team t ON t.id = tt.team_id "
+                    " WHERE tt.target_id = %s AND tt.team_id <> %s "
+                    "   AND tt.source IS DISTINCT FROM %s",
+                    (key[0], key[1], source))
+        other = cur.fetchone()
+        if other is not None:
+            origin = (f"the '{other['source']}' sync" if other["source"]
+                      else "a person, by hand")
+            notes.append(f"{label[key]}: {alias_of[key[0]]} already has an owner, "
+                         f"{other['display_name']}, set by {origin} — skipped")
+            continue
+        kept_add.append(key)
+
+    # Rule 5 of ownership.py: the owner team's own overrides on the target go
+    # first, in the same transaction.
+    overrides: dict[tuple[int, int], list[str]] = {}
+    for key in kept_add:
+        cur.execute("SELECT database_name FROM target_database_team "
+                    " WHERE target_id = %s AND team_id = %s "
+                    " ORDER BY database_name", key)
+        dbs = [r["database_name"] for r in cur.fetchall()]
+        if dbs:
+            overrides[key] = dbs
+            notes.append(f"{label[key]}: the override(s) {', '.join(dbs)} of "
+                         f"the same team are deleted first")
+    return {"add": kept_add, "drop": drop, "label": label, "notes": notes,
+            "overrides": overrides}
 
 
 def main() -> int:
@@ -122,10 +180,17 @@ def main() -> int:
             return 0
 
         for tid, team_id in p["drop"]:
+            ownership.lock(cur, tid)
             cur.execute("DELETE FROM target_team WHERE target_id = %s "
                         "  AND team_id = %s AND source = %s",
                         (tid, team_id, a.source))
+        removed = []
         for tid, team_id in p["add"]:
+            ownership.lock(cur, tid)
+            cur.execute("DELETE FROM target_database_team "
+                        " WHERE target_id = %s AND team_id = %s "
+                        "RETURNING database_name", (tid, team_id))
+            removed += [f"{tid}/{r['database_name']}" for r in cur.fetchall()]
             cur.execute(
                 "INSERT INTO target_team (target_id, team_id, source, created_by) "
                 "VALUES (%s,%s,%s,"
@@ -138,7 +203,7 @@ def main() -> int:
                      "target_owners_synced",
                      {"source": a.source, "csv": str(a.csv),
                       "added": len(p["add"]), "removed": len(p["drop"]),
-                      "notes": p["notes"]})
+                      "overridesRemoved": removed, "notes": p["notes"]})
         print("\napplied.")
     return 0
 

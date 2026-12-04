@@ -41,7 +41,7 @@ function mount(View, props) {
   const win = dom.window;
   win.React = React;
   win.ReactDOM = require_('react-dom');
-  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin-access.jsx');
+  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin-access.jsx', 'qh-admin-mask.jsx');
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   React.act(() => root.render(React.createElement(win[View], props(win))));
   const doc = win.document;
@@ -151,8 +151,8 @@ function mountConns(list, api, stExtra) {
   const ui = mount('ConnectionsView', (win) => {
     noConfirm(win);
     win.qhApi = {
-      adminConnectionOwners: () => Promise.resolve({ owners: [{ id: '7', displayName: 'Team Alpha' }], approvers: [], teams: [], maxTier: 'RO' }),
-      adminRemoveConnectionOwner: (cid, oid) => { calls.ownerRemoved.push([cid, oid]); return Promise.resolve({ owners: [], approvers: [], changed: {} }); },
+      adminConnectionOwners: () => Promise.resolve({ owners: [{ id: '7', displayName: 'Team Alpha' }], databaseOwners: [], databases: [], approvers: [], teams: [], maxTier: 'RO' }),
+      adminSetConnectionOwner: (cid, tid) => { calls.ownerRemoved.push([cid, tid]); return Promise.resolve({ owners: [], databaseOwners: [], approvers: [], changed: {} }); },
       ...api,
     };
     return { user: { name: 'Example Admin', role: 'super' }, st: { endpointReqs: [], connectionRows: list, connections: list, pushToast: () => {},
@@ -176,26 +176,31 @@ const connRow = (ui) => ui.all('.qh-conntable .qh-revokerow .qh-revokeconfirm');
 
 // ---------- 3: owner remove ----------
 
-test('owner Remove opens the row, Keep owner closes it, Remove owner runs once', opts, async () => {
+// Since 2026-12-04 the owner is one pick ("No owner" or a team). The pick of
+// "No owner" opens the row. Picking a team saves at once.
+test('owner: No owner opens the row, Keep owner closes it, Remove owner runs once', opts, async () => {
   const { ui, calls } = mountConns([conn('c1', 'orders-main')]);
   await pickMenu(ui, 0, 'Owners');
-  const ownerBtn = () => ui.all('.qh-owner-row button').find(b => b.textContent === 'Remove');
-  assert.ok(ownerBtn(), 'the owner list loaded');
+  const pickIn = () => ui.doc.querySelector('.qh-own-pick input');
+  assert.ok(pickIn(), 'the owner picker loaded');
+  const pickNone = () => {
+    ui.click(pickIn());
+    const o = ui.all('.qh-mxcombo-list [role=option]').find(x => x.textContent === 'No owner');
+    assert.ok(o, 'no option "No owner"');
+    React.act(() => o.dispatchEvent(new ui.win.MouseEvent('mousedown', { bubbles: true })));
+  };
   assert.equal(rows(ui).length, 0);
-  ui.click(ownerBtn());
+  pickNone();
   assert.equal(rows(ui).length, 1);
-  assert.match(rows(ui)[0].textContent, /Remove Team Alpha as an owner of orders-main\? QueryHub then updates the approvers of this connection\./);
+  assert.match(rows(ui)[0].textContent, /Remove Team Alpha as the owner of orders-main\? Its lead stops approving requests/);
   assert.deepEqual(calls.ownerRemoved, []);
-  ui.click(ownerBtn());
-  assert.equal(rows(ui).length, 0, 'a second click closes the row');
-  ui.click(ownerBtn());
   ui.click(btn(ui, rows(ui)[0], 'Keep owner'));
   assert.equal(rows(ui).length, 0);
   assert.deepEqual(calls.ownerRemoved, []);
-  ui.click(ownerBtn());
+  pickNone();
   ui.click(btn(ui, rows(ui)[0], 'Remove owner'));
   await ui.flush();
-  assert.deepEqual(calls.ownerRemoved, [['c1', '7']]);
+  assert.deepEqual(calls.ownerRemoved, [['c1', null]]);
 });
 
 // ---------- 4: bulk disable ----------
