@@ -135,6 +135,8 @@ class FakeConn:
         return self
 
     def fetchone(self):
+        if "FROM requesters" in self.executed[-1][0]:
+            return {"enabled": True}
         return self._fetches.pop(0)
 
     def insert_params(self):

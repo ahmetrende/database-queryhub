@@ -2963,6 +2963,18 @@ const qhApi = {
       const bad = many.find(s => !/^[A-Za-z0-9._@-]{3,}$/.test(String(s)));
       if (bad) return mockFail(bad + ' is not a principal id (expected a Slack user id or local:<username>). QueryHub wrote nothing.', 400, 'bad_request');
     }
+    // The server refuses a grant to a disabled person: 409 `person_disabled`
+    // with `disabled: [{principal, name}]`. Nothing is written.
+    if (b.subjectType === 'user') {
+      const offs = (many.length ? many : [b.subject]).map(s => ADMIN.people.find(p => (p.handle === s || p.id === s) && p.enabled === false)).filter(Boolean);
+      if (offs.length) {
+        const names = offs.map(p => p.name);
+        return mockFail(offs.length === 1
+          ? 'This person is disabled. Enable the person first, then grant access.'
+          : 'These people are disabled: ' + names.join(', ') + '. Enable them first, then grant access.',
+          409, 'person_disabled', { disabled: offs.map(p => ({ principal: p.handle, name: p.name })) });
+      }
+    }
     const dbs = (b.databases && b.databases.length) ? b.databases : (b.databaseId ? [b.databaseId] : ['*']);
     // Auto-approve with the grant (CODE 2026-09-30 §3). Checked before any
     // write, so a refusal writes nothing. Never DDL, and never above the grant.

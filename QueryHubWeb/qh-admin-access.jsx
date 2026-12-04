@@ -270,7 +270,13 @@ function accGroup(rows, keyFn) {
 // `GET /admin/people/resolve` is what makes a mistyped id catchable BEFORE the
 // grant exists: `known: false` with a name filled in means "not in QueryHub yet,
 // but the directory says this is who it is"; a null name means nobody has that id.
-function PersonPick({ people, value, onChange, resolve, search, autoFocus }) {
+//
+// A disabled person shows a "Disabled" tag (2026-12-04). With `refuseDisabled`
+// the option cannot be picked: the server refuses a grant to a disabled person
+// (409 `person_disabled`), so the picker says so before the click. Set it where
+// the save writes a per-person grant, and nowhere else.
+const QH_PERSON_OFF_SAY = 'This person is disabled. Enable the person first, then grant access.';
+function PersonPick({ people, value, onChange, resolve, search, autoFocus, refuseDisabled }) {
   const [q, setQ] = useAcc(null);      // null = not editing; the box shows `value`
   const [hi, setHi] = useAcc(0);
   const [res, setRes] = useAcc(null);
@@ -306,6 +312,19 @@ function PersonPick({ people, value, onChange, resolve, search, autoFocus }) {
     ...hits.map(h => ({ kind: 'hit', h })),
   ];
   const n = opts.length;
+  // The server's rule: a person is disabled when a requester row says so and
+  // the person is not an admin. `GET /admin/people` also lists admin-only and
+  // grant-only rows with `enabled: false`. A grant to them is allowed, so the
+  // picker marks only `kind: 'requester'` rows. A directory hit is disabled
+  // only when QueryHub knows the person and the person is not an admin. For a
+  // person who is not in QueryHub yet, `enabled: false` means "not added".
+  const personOff = (p) => !!p && p.enabled === false && (p.kind == null || p.kind === 'requester');
+  const hitOff = (h) => !!(h && h.known && h.enabled === false && !h.admin);
+  const offId = (id) => !!id && (people || []).some(p => personOff(p) && (p.handle === id || p.id === id));
+  const isOff = (o) => o.kind === 'person' ? personOff(o.p)
+    : o.kind === 'hit' ? hitOff(o.h)
+    : o.kind === 'id' ? offId(raw) : false;
+  const refused = (o) => !!refuseDisabled && isOff(o);
   const pickPerson = (h) => { draftRef.current = ''; onChange(h); setRes(null); setQ(null); };
   const useId = (id) => {
     draftRef.current = '';
@@ -325,7 +344,7 @@ function PersonPick({ people, value, onChange, resolve, search, autoFocus }) {
   // A directory hit carries the `resolve` shape, so the note below words it.
   const pickHit = (h) => { draftRef.current = ''; onChange(h.principal); setRes({ ...h }); setQ(null); setFound(null); };
   const act = (o) => {
-    if (!o) return;
+    if (!o || refused(o)) return;
     if (o.kind === 'person') pickPerson(o.p.handle);
     else if (o.kind === 'id') useId(raw);
     else if (o.kind === 'find') runFind(raw);
@@ -333,6 +352,10 @@ function PersonPick({ people, value, onChange, resolve, search, autoFocus }) {
   };
   const commit = () => act(opts[hi]);
   const note = () => {
+    if (refuseDisabled && value && (personOff(known)
+        || (res && res.principal === value && hitOff(res)))) {
+      return <span className="qh-pcombo-note is-bad">{QH_PERSON_OFF_SAY}</span>;
+    }
     if (!value || known || !res || res.principal !== value) return null;
     if (res.pending) return <span className="qh-pcombo-note">Checking <b>{value}</b>…</span>;
     if (res.failed) return <span className="qh-pcombo-note">Couldn’t check <b>{value}</b> just now — it is resolved again when the grant is written.</span>;
@@ -341,6 +364,9 @@ function PersonPick({ people, value, onChange, resolve, search, autoFocus }) {
     return <span className="qh-pcombo-note is-bad">Nobody in the directory has the id <b>{value}</b>. Check it before saving — the grant would be written against a principal that cannot sign in.</span>;
   };
   const optCls = (i) => 'qh-pcombo-opt' + (i === hi ? ' is-hi' : '');
+  // Props for an option: a refused one is aria-disabled and says why on hover.
+  const optOff = (o) => refused(o) ? { 'aria-disabled': 'true', title: QH_PERSON_OFF_SAY } : {};
+  const offTag = (o) => isOff(o) ? <span className="qh-pcombo-off">Disabled</span> : null;
   return (
     <div className={'qh-pcombo' + (open ? ' is-open' : '')} ref={wrapRef}>
       <input className="qh-input qh-pcombo-in" autoFocus={autoFocus}
@@ -358,13 +384,15 @@ function PersonPick({ people, value, onChange, resolve, search, autoFocus }) {
         <div className="qh-pcombo-pop">
           {opts.map((o, i) => o.kind === 'person' ? (
             <button key={'p' + o.p.handle} className={optCls(i)} onMouseEnter={() => setHi(i)}
+              {...optOff(o)}
               onMouseDown={e => { e.preventDefault(); act(o); }}>
               <span className="qh-peravatar sm">{o.p.initials}</span>
-              <span className="qh-pcombo-name">{qhPersonName(o.p.name)}</span>
+              <span className="qh-pcombo-name">{qhPersonName(o.p.name)}</span>{offTag(o)}
               <span className="qh-pcombo-h">{o.p.handle}</span>
             </button>
           ) : o.kind === 'id' ? (
             <button key="id" className={optCls(i) + ' is-id'} onMouseEnter={() => setHi(i)}
+              {...optOff(o)}
               onMouseDown={e => { e.preventDefault(); act(o); }}>
               <span className="qh-pcombo-idic"><AIcon.plus /></span>
               <span className="qh-pcombo-name">Use “{asId}”</span>
@@ -379,9 +407,10 @@ function PersonPick({ people, value, onChange, resolve, search, autoFocus }) {
             </button>
           ) : (
             <button key={'h' + o.h.principal} className={optCls(i) + ' qh-pcombo-hit'} onMouseEnter={() => setHi(i)}
+              {...optOff(o)}
               onMouseDown={e => { e.preventDefault(); act(o); }}>
               <span className="qh-peravatar sm">{qhInitialsOf(o.h.name || o.h.principal)}</span>
-              <span className="qh-pcombo-name">{o.h.name ? qhPersonName(o.h.name) : o.h.principal}{o.h.title ? <span className="qh-pcombo-title">{' · ' + o.h.title}</span> : null}{o.h.known ? <span className="qh-pcombo-here"> · in QueryHub</span> : null}{o.h.outsideDomain ? <span className="qh-addp-outside">{'Outside ' + qhMailDomain(o.h.email)}</span> : null}</span>
+              <span className="qh-pcombo-name">{o.h.name ? qhPersonName(o.h.name) : o.h.principal}{o.h.title ? <span className="qh-pcombo-title">{' · ' + o.h.title}</span> : null}{o.h.known ? <span className="qh-pcombo-here"> · in QueryHub</span> : null}{o.h.outsideDomain ? <span className="qh-addp-outside">{'Outside ' + qhMailDomain(o.h.email)}</span> : null}</span>{offTag(o)}
               <span className="qh-pcombo-h">{[o.h.email, o.h.principal].filter(Boolean).join(' · ')}</span>
             </button>
           ))}
@@ -821,7 +850,7 @@ function SubjectAccessEditor({ st, actor, subjectType0, subject0, name0, lockSub
               {['user', 'team'].map(v => <button key={v} className={'qh-seg-opt' + (subjectType === v ? ' is-active' : '')} onClick={() => pickType(v)}>{v}</button>)}
             </div>
             {subjectType === 'user'
-              ? <PersonPick people={people} value={subject} onChange={pickSubject} resolve={st.resolvePerson} autoFocus />
+              ? <PersonPick people={people} value={subject} onChange={pickSubject} resolve={st.resolvePerson} autoFocus refuseDisabled />
               : <select className="qh-select" value={subject} onChange={e => pickSubject(e.target.value)}><option value="">Select team…</option>{teams.map(t => <option key={t.id} value={t.name}>{t.name}</option>)}</select>}
           </>}
       </div>
@@ -896,7 +925,7 @@ function GrantForm({ init, actor, st, people, teams, onDone }) {
         {['user', 'team'].map(v => <button key={v} className={'qh-seg-opt' + (f.subjectType === v ? ' is-active' : '')} onClick={() => setF({ ...f, subjectType: v, subject: '' })}>{v}</button>)}
       </div>
       {f.subjectType === 'user'
-        ? <PersonPick people={people} value={f.subject} onChange={v => setF({ ...f, subject: v })} resolve={st.resolvePerson} />
+        ? <PersonPick people={people} value={f.subject} onChange={v => setF({ ...f, subject: v })} resolve={st.resolvePerson} refuseDisabled={!editing} />
         : <select className="qh-select" value={f.subject} onChange={e => setF({ ...f, subject: e.target.value })}><option value="">Select team…</option>{teams.map(t => <option key={t.id} value={t.name}>{t.name}</option>)}</select>}
       <select className="qh-select" value={f.connectionId} onChange={e => setF({ ...f, connectionId: e.target.value, databases: ['*'] })}>
         {conns.map(c => <option key={c.id} value={c.id}>{connLabel(c)}</option>)}
@@ -1058,7 +1087,7 @@ function FleetGrantsBlock({ st, canWrite, onRows }) {
               {[['user', 'person'], ['team', 'team']].map(([v, l]) => <button key={v} className={'qh-seg-opt' + (f.subjectType === v ? ' is-active' : '')} onClick={() => set({ subjectType: v, subject: '' })}>{l}</button>)}
             </div>
             {f.subjectType === 'user'
-              ? <PersonPick people={people} value={f.subject} onChange={v => set({ subject: v })} resolve={st.resolvePerson} autoFocus />
+              ? <PersonPick people={people} value={f.subject} onChange={v => set({ subject: v })} resolve={st.resolvePerson} autoFocus refuseDisabled />
               : <select className="qh-select" value={f.subject} onChange={e => set({ subject: e.target.value })}><option value="">Select team…</option>{teams.map(t => <option key={t.id} value={t.name}>{t.name}</option>)}</select>}
             <TierBadge tier="RO" sm />
             <ExpiryPick f={f} onChange={p => set(p)} required={!!f.autoApprove} maxDays={maxDays} />
@@ -4027,7 +4056,7 @@ function AddPersonDialog({ st, onClose, onAdded }) {
       <div className="qh-modal-body">
         <div className="qh-addp-sec">
           <div className="qh-field-lbl">Person</div>
-          <PersonPick people={st.people} value={principal} onChange={v => { setPrincipal(v); setErr(null); }} resolve={st.resolvePerson} autoFocus />
+          <PersonPick people={st.people} value={principal} onChange={v => { setPrincipal(v); setErr(null); }} resolve={st.resolvePerson} autoFocus refuseDisabled />
         </div>
         <div className="qh-addp-sec">
           <div className="qh-field-lbl">Teams <span className="qh-addp-opt">optional</span></div>

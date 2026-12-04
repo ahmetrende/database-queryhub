@@ -628,12 +628,20 @@ def _build_grant_create(call: _Call, body: dict) -> _Op:
     done: dict = {}
 
     def write(cur):
-        row, whitelisted = grants.grant_in(
-            cur, granter_id=obo, granter_name=obo_name, grantee_id=subject,
-            grantee_profile={}, target_id=t["id"], mode=tier, databases=dbs,
-            reason=reason, expires_at=end, audit_actor_id=call.svc.actor_id,
-            audit_actor_name=call.actor_name(obo, obo_name),
-            audit_extra=call.details(obo, obo_name, ref, reason))
+        try:
+            row, whitelisted = grants.grant_in(
+                cur, granter_id=obo, granter_name=obo_name, grantee_id=subject,
+                grantee_profile={}, target_id=t["id"], mode=tier, databases=dbs,
+                reason=reason, expires_at=end, audit_actor_id=call.svc.actor_id,
+                audit_actor_name=call.actor_name(obo, obo_name),
+                audit_extra=call.details(obo, obo_name, ref, reason))
+        except grants.PersonDisabled as e:
+            # The plan-time check passed, then the person was disabled. A
+            # grant never enables anyone, so the door refuses.
+            raise service_writes.Refused(
+                403, "needs_human",
+                "Refused: this person is disabled in QueryHub. A person "
+                "decides in the QueryHub UI.") from e
         done.update(whitelisted=whitelisted)
         return {"mode": call.mode, "applied": True, **plan,
                 "databases": row["allowed_databases"]}

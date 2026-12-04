@@ -287,6 +287,20 @@ def test_a_grant_is_written_audited_kept_and_told(st):
     assert st["refused"] == []
 
 
+def test_a_person_disabled_after_the_plan_is_refused_as_needs_human(st, monkeypatch):
+    """The plan-time check passed, then the person was disabled. The write
+    refuses, and no idempotent answer is kept."""
+    def refuse(cur, **kw):
+        raise grants.PersonDisabled([{"principal": SUBJECT, "name": None}])
+
+    monkeypatch.setattr(grants, "grant_in", refuse)
+    r = _post_grant(st)
+    assert r.status_code == 403 and _code(r) == "needs_human", r.text
+    assert "disabled" in r.json()["error"]["message"]
+    assert ("access-bot", "k-1") not in st["store"]
+    assert st["grantee_dms"] == [] and st["dms"] == []
+
+
 def test_the_door_writes_nothing_when_writes_are_off(st):
     st["settings"]["service_access_write"] = "off"
     r = _post_grant(st)

@@ -1905,6 +1905,9 @@
   .qh-pcombo-note { font-size: 11.5px; line-height: 1.4; color: var(--fg-tertiary); text-wrap: pretty; }
   .qh-pcombo-note.is-new { color: var(--fg-secondary); }
   .qh-pcombo-note.is-bad { color: var(--fg-danger); }
+  /* 2026-12-04 · A disabled person shows a small "Disabled" tag in the picker. Where a grant is written, the option cannot be picked. */
+  .qh-pcombo-off { flex: 0 0 auto; padding: 1px 6px; font-size: 10.5px; font-weight: 600; line-height: 1.4; color: var(--fg-secondary); background: var(--bg-light-gray, var(--brand-adaptive-light)); border: 1px solid var(--stroke-light); border-radius: 999px; }
+  .qh-pcombo-opt[aria-disabled="true"] { cursor: not-allowed; opacity: 0.6; }
   /* 2026-11-13 · Add person dialog. Tokens only: every token has its own dark value in the theme file, so no raw colour and no dark partner is needed here. Text on the danger and warning tints uses the strong stops, as the status chips do (4.99:1 and 6.4:1 measured there). */
   .qh-addp-panel { width: 640px; }
   .qh-addp-sec { display: flex; flex-direction: column; gap: 6px; }

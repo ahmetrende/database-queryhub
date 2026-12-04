@@ -383,6 +383,20 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Fixed
 
+- **A grant no longer enables a disabled person.** Every grant path set
+  `requesters.enabled` back to true. So a grant reopened a person that an admin or the
+  People sync disabled. Now QueryHub refuses the grant and writes nothing. The web
+  answers 409 `person_disabled` with a `disabled` list. The Slack grant form shows the
+  error beside the people box. The service door answers 403 `needs_human`. An
+  access-request approval writes no grant and says why. A grant to a new person still
+  creates the person. A disabled requester who is an admin still gets the grant. To
+  grant access, enable the person on the People screen first. The person picker shows a
+  "Disabled" tag, and a grant form does not let you pick that person.
+
+  | Before | After |
+  |---|---|
+  | ![The person picker of the bulk grant panel. A disabled person looks the same as the others and can be picked.](docs/whatsnew/grant-disabled-person-before.png) | ![The same picker. The disabled person is gray, has a Disabled tag, and the hover label says to enable the person first.](docs/whatsnew/grant-disabled-person-after.png) |
+
 - **Generated scripts and resubmits use the table, rows and target that ran.** "Generate
   script as" writes only the cells that you selected in each row. The script folds an
   unquoted PostgreSQL name to lower case and adds the schema that the query ran in. A

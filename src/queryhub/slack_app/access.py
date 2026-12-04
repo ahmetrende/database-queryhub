@@ -410,6 +410,12 @@ def approval_texts(updated: dict, decided_by: str) -> tuple[str, str]:
                       "grant tables. An access request cannot grant it.")
         requester_note = ("\n\nAn access request cannot grant this "
                           "connection.")
+    elif ag.get("reason") == "person_disabled":
+        grant_line = ("\n:no_entry: Auto-grant refused: this person is disabled "
+                      "in QueryHub. Enable the person first, then grant access "
+                      "manually.")
+        requester_note = ("\n\nQueryHub granted no access. A DBA will contact "
+                          "you.")
     elif ag.get("reason") == "no_target":
         grant_line = ("\n:warning: Auto-grant skipped: the request names no "
                       "connection. Match the typed server to a connection, "

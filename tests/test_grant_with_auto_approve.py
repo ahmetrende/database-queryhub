@@ -62,6 +62,9 @@ class Cur:
     def fetchone(self):
         return self._row
 
+    def fetchall(self):
+        return []                              # nobody is disabled here
+
 
 @pytest.fixture
 def env(monkeypatch):

@@ -130,6 +130,7 @@ def slack(monkeypatch):
     monkeypatch.setattr(handlers.grants, "authz", lambda uid: {"super": True, "max_tier": None})
     monkeypatch.setattr(handlers.grants, "control_plane_target_ids", lambda: {99})
     monkeypatch.setattr(handlers.grants, "grant", grant)
+    monkeypatch.setattr(handlers.grants, "find_disabled_people", lambda ids: [])
     monkeypatch.setattr(handlers.grants, "notify_grantee",
                         lambda gid, *a, **k: st.notified.append((gid, k.get("auto_approve_tier"))))
     monkeypatch.setattr(handlers, "_granter_scope_target_ids", lambda uid: None)

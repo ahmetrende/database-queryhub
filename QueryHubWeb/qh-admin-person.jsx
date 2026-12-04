@@ -97,7 +97,19 @@ function BulkGrantPanel({ st, actor, onDone }) {
       .then(() => onDone())
       // The refusal names the id it choked on and nothing was written, so the
       // picker stays open with the list intact — one thing to fix, in place.
-      .catch(e => { setErr((e && e.message) || 'QueryHub wrote nothing.'); setBusy(false); });
+      // `person_disabled` (409) carries `disabled: [{principal, name}]`. With
+      // several chips, "this person" does not say which one, so the panel
+      // names them. The chips stay as they are.
+      .catch(e => {
+        const off = (e && e.code === 'person_disabled' && e.disabled) || [];
+        const names = off.map(x => x && (x.name || x.principal)).filter(Boolean);
+        setErr(names.length === 1
+          ? names[0] + ' is disabled. Enable the person first, then grant access.'
+          : names.length > 1
+            ? 'These people are disabled: ' + names.join(', ') + '. Enable them first, then grant access.'
+            : ((e && e.message) || 'QueryHub wrote nothing.'));
+        setBusy(false);
+      });
   };
   return (
     <div className="qh-bulk">
@@ -111,7 +123,7 @@ function BulkGrantPanel({ st, actor, onDone }) {
             <button className="qh-bulk-chipx" onClick={() => setSubs(subs.filter(x => x !== h))} aria-label={'Remove ' + label(h)}><PerIcon.x /></button>
           </span>
         ))}
-        <div className="qh-bulk-pick"><PersonPick people={people} value="" onChange={add} resolve={st.resolvePerson} /></div>
+        <div className="qh-bulk-pick"><PersonPick people={people} value="" onChange={add} resolve={st.resolvePerson} refuseDisabled /></div>
       </div>
       <div className="qh-bulk-what">
         <select className="qh-select" value={f.connectionId} onChange={e => setF({ ...f, connectionId: e.target.value, databases: ['*'] })}>

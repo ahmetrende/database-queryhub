@@ -2261,6 +2261,10 @@ def admin_create_grant(body: GrantIn, claims: dict = Depends(deps.current_user))
         # The waiver's end or tier, refused by grants before anything was
         # written. The checks above refuse it first, so this is the backstop.
         raise deps._error(400, e.code, e.message) from e
+    except grants.PersonDisabled as e:
+        # A grant never enables anyone. Nothing was written.
+        raise deps._error(409, "person_disabled", e.message,
+                          disabled=e.people) from e
     except ValueError as e:
         # The waiver tier, refused by grants before anything was written.
         raise deps._error(400, "bad_request", str(e))
@@ -4148,8 +4152,7 @@ def admin_add_person(body: NewPersonIn, claims: dict = Depends(deps.current_user
             "                        added_at, added_by) "
             "VALUES (%s, %s, %s, %s, TRUE, NOW(), %s) "
             "ON CONFLICT (slack_user_id) DO UPDATE "
-            "  SET enabled = TRUE, "
-            "      name  = COALESCE(requesters.name,  EXCLUDED.name), "
+            "  SET name  = COALESCE(requesters.name,  EXCLUDED.name), "
             "      email = COALESCE(requesters.email, EXCLUDED.email), "
             "      tz    = COALESCE(requesters.tz,    EXCLUDED.tz)",
             (principal, prof.get("name"), prof.get("email"), prof.get("tz"), uid))
@@ -4183,12 +4186,18 @@ def admin_add_person(body: NewPersonIn, claims: dict = Depends(deps.current_user
             _insert_team(cur, nt["name"], None, [principal], uid, actor_name,
                          lead_ids=(principal,) if nt["lead"] else ())
         for g in grant_list:
-            grants._write_grant(
-                cur, granter_id=uid, granter_name=actor_name,
-                grantee_id=principal, grantee_profile=prof,
-                target_id=g["target_id"], mode=g["tier"],
-                databases=g["databases"], reason="added with the person",
-                expires_at=g["expires_at"])
+            try:
+                grants._write_grant(
+                    cur, granter_id=uid, granter_name=actor_name,
+                    grantee_id=principal, grantee_profile=prof,
+                    target_id=g["target_id"], mode=g["tier"],
+                    databases=g["databases"], reason="added with the person",
+                    expires_at=g["expires_at"])
+            except grants.PersonDisabled as e:
+                # A known person is refused earlier, so this is a backstop.
+                # The error leaves the transaction, so nothing is kept.
+                raise deps._error(409, "person_disabled", e.message,
+                                  disabled=e.people) from e
         role_id = None
         if role_spec is not None:
             role_id = _write_role(
@@ -4267,12 +4276,11 @@ def admin_copy_access(slack_id: str, body: CopyAccessIn,
 
     try:
         with db.transaction() as cur:
-            # The copy writes `enabled = TRUE`, so on a person that another
-            # admin turned off after the preview it would turn them on again.
-            # Read the state in the same transaction and lock the row: a
-            # concurrent disable waits for this copy, and a person who is off
-            # now is refused. A person with no row yet is a new person: the
-            # copy creates the row, which is the intent.
+            # The copy never enables a person. Read the state in the same
+            # transaction and lock the row: a concurrent disable waits for
+            # this copy, and a person who is off now is refused. A person
+            # with no row yet is a new person: the copy creates the row,
+            # which is the intent.
             cur.execute(
                 "SELECT enabled FROM requesters WHERE slack_user_id = %s "
                 "FOR UPDATE", (slack_id,))
@@ -4280,7 +4288,7 @@ def admin_copy_access(slack_id: str, body: CopyAccessIn,
             if row is not None and not row["enabled"]:
                 raise deps._error(
                     409, "person_disabled",
-                    "This person is turned off. Turn the person on first, "
+                    "This person is disabled. Enable the person first, "
                     "then copy the access.")
             return _copy_access_core(cur, slack_id, body, uid, claims.get("name"))
     except _CopyPreview as preview:
@@ -4318,8 +4326,7 @@ def _copy_access_core(cur, slack_id: str, body: CopyAccessIn, uid: str,
         "                        added_at, added_by) "
         "VALUES (%s, %s, %s, %s, TRUE, NOW(), %s) "
         "ON CONFLICT (slack_user_id) DO UPDATE "
-        "  SET enabled = TRUE, "
-        "      name  = COALESCE(requesters.name,  EXCLUDED.name), "
+        "  SET name  = COALESCE(requesters.name,  EXCLUDED.name), "
         "      email = COALESCE(requesters.email, EXCLUDED.email), "
         "      tz    = COALESCE(requesters.tz,    EXCLUDED.tz)",
         (slack_id, prof.get("name"), prof.get("email"), prof.get("tz"),
