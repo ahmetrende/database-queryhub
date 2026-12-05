@@ -2248,15 +2248,28 @@ def dm_admins_auto_approved(
     """FYI when an auto-approve grant short-circuits the approval flow.
     RO grants route to the quiet feed channel; RW/DDL always DM admins.
     `grant` is what `auto_approve.decision` returned: a waiver, or the archive
-    rule's basis, which names the role instead of a grant."""
+    rule's basis, which names the role instead of a grant.
+
+    The tier in the header and the routing come from the QUERY
+    (`required_tier`), not from the grant. A grant's tier is only its
+    ceiling: an RW grant also auto-approves a SELECT. The header used to show
+    the grant's tier, so a SELECT read as "RW", and the SELECT went to every
+    admin's DM instead of the quiet feed. A row without `required_tier` falls
+    back to the grant's tier."""
     requester = request["requester_slack_id"]
+    grant_tier = (grant.get("max_tier") or "").lower()
+    query_tier = (request.get("required_tier") or grant_tier).lower()
+    basis = auto_approve.basis_label(grant)
+    if query_tier == grant_tier:
+        why = f"{query_tier.upper()} via {basis}"
+    else:
+        why = f"{query_tier.upper()} query via {basis}, which allows up to {grant_tier.upper()}"
     header = (
         f":zap: *Auto-approved* — query `#{request['id']}` "
         f"from <@{requester}> on `{target.alias}/{request['database_name']}` "
-        f"({grant['max_tier'].upper()} via {auto_approve.basis_label(grant)})."
+        f"({why})."
     )
-    deliver_auto_approve_fyi(
-        client, request, header, quiet=(grant.get("max_tier") == "ro"))
+    deliver_auto_approve_fyi(client, request, header, quiet=(query_tier == "ro"))
 
 
 def dm_admins_auto_approved_fingerprint(
