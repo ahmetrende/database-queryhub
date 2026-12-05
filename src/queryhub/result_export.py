@@ -20,6 +20,7 @@ import json
 import re
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
+from typing import TypeVar
 
 _TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
 
@@ -84,7 +85,10 @@ def _check_columns(columns: list[str]) -> None:
         raise ValueError("columns must not be empty")
 
 
-def _fit(rows: Iterable[Sequence[str]], width: int) -> Iterator[list[str]]:
+_Cell = TypeVar("_Cell", str, "str | None")
+
+
+def _fit(rows: Iterable[Sequence[_Cell]], width: int) -> Iterator[list[_Cell]]:
     """Yield each row padded with "" or cut to exactly `width` cells."""
     for row in rows:
         cells = list(row[:width])

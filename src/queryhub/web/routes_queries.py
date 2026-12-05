@@ -1626,7 +1626,7 @@ def _write_rows_xlsx(columns: list[str], rows, out_path: str) -> None:
 
 
 def _bundle_stream(fmt: str, columns: list[str], rows,
-                   nulls: result_export.RowNulls):
+                   nulls: result_export.RowNulls | _ShiftNulls):
     """The bytes of one combined or per-database file in a text format."""
     if fmt in ("csv", "csv-bom"):
         return result_export.stream_delimited(columns, rows, bom=fmt == "csv-bom")
