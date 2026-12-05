@@ -66,9 +66,6 @@ test('a schema set in another browser tab comes over in the merge', () => {
 test('the submit sends defaultSchema only when the tab has one', () => {
   assert.match(app, /const defSchema = qhTabDefaultSchema\(conns\.find\(c => c\.id === cur\.conn\), cur\.schema\);/);
   assert.match(app, /\.\.\.\(defSchema \? \{ defaultSchema: defSchema \} : null\),/);
-  // A batch item keeps its tab's schema too, sent only when set.
-  const batch = app.slice(app.indexOf('const submitBatch = '), app.indexOf('const submitBatch = ') + 1500);
-  assert.match(batch, /\.\.\.\(ds \? \{ defaultSchema: ds \} : null\)/);
 });
 
 test('a new target clears the schema, and the bar gets the schema props', () => {
@@ -76,10 +73,12 @@ test('a new target clears the schema, and the bar gets the schema props', () => 
   assert.match(app, /schemas=\{qhIsPostgresConn\(conn\) \? qhSchemaChoices\(editorSchema\.schemas\) : null\}/);
   assert.match(app, /schema=\{qhTabDefaultSchema\(conn, tab\.schema\)\} onSchema=\{\(v\) => patch\(activeId, \{ schema: v \}\)\}/);
   assert.match(app, /const showSchema = !!\(onSchema && conn && db && schemas && \(schemas\.length > 1 \|\| schema\)\);/);
-  // The control sits after the database name, before the tier badge.
+  // The control sits after the database name. The tier badge left the strip
+  // on 2026-12-05: the "can I run this?" chip says the tier.
   const strip = app.slice(app.indexOf('<div className="qh-target">'), app.indexOf('<div className="qh-ab-spacer" />'));
-  const db = strip.indexOf('qh-target-db'), pick = strip.indexOf('<QhSchemaPick'), tier = strip.indexOf('qh-target-tier');
-  assert.ok(db > 0 && pick > db && tier > pick);
+  const db = strip.indexOf('qh-target-db'), pick = strip.indexOf('<QhSchemaPick');
+  assert.ok(db > 0 && pick > db);
+  assert.equal(strip.indexOf('qh-target-tier'), -1);
 });
 
 // ---------- the action bar ----------

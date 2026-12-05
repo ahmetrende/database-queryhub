@@ -2762,6 +2762,35 @@ const qhApi = {
       sql: recs.length && texts.size === 1 ? recs[0].sql : null, counts,
       done: counts.running === 0 && counts.waiting === 0, items };
   }, 120),
+  // The combined table of a fleet run, as GET /bundles/{id}/results sends it.
+  bundleResults: (id, o) => mockDelay(() => {
+    const recs = Object.values(MOCK.requests).filter(r => r.bundleId === String(id))
+      .sort((x, y) => (x.pos || 0) - (y.pos || 0));
+    if (!recs.length) return mockFail('No such bundle.', 404, 'not_found');
+    const parts = [], leftOut = [];
+    recs.forEach(rec => {
+      if (statusOf(rec).status !== 'done') return;
+      const r = resultFor(rec, 1);
+      const base = { queryId: rec.id, server: rec.conn, database: rec.db };
+      if (r.kind !== 'table') { leftOut.push({ ...base, reason: 'no_table' }); return; }
+      parts.push({ base, r });
+    });
+    const union = [];
+    parts.forEach(p => p.r.cols.forEach(c => { if (union.indexOf(c) < 0) union.push(c); }));
+    const differ = parts.filter(p => p.r.cols.length !== union.length).length;
+    const all = [];
+    parts.forEach(p => p.r.slice(0, p.r.total).forEach(row => {
+      const get = (c) => Array.isArray(row) ? row[p.r.cols.indexOf(c)] : row[c];
+      const out = { server: p.base.server, database: p.base.database };
+      union.forEach(c => { out[c] = p.r.cols.indexOf(c) < 0 ? null : get(c); });
+      all.push(out);
+    }));
+    const offset = (o && o.offset) || 0, limit = (o && o.limit) || 500;
+    return { bundleId: String(id), statement: 1, cols: ['server', 'database'].concat(union),
+      rows: all.slice(offset, offset + limit), offset, limit, total: all.length, differentColumns: differ,
+      items: parts.map(p => ({ ...p.base, rows: p.r.total })), leftOut };
+  }, 160),
+  bundleResultsUrl: () => 'data:text/csv;charset=utf-8,' + encodeURIComponent('server,database\n'),
   status: (id) => mockDelay(() => {
     mockSeedLifecycle();
     const rec = MOCK.requests[id];

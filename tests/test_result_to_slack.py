@@ -218,7 +218,8 @@ def test_the_box_shows_only_when_slack_can_reach_the_person():
     src = (ROOT / "QueryHubWeb" / "qh-app.jsx").read_text()
     # The choice is sent only when /api/me allows it and the box is ticked.
     assert "const toSlackOn = !!(user && user.slackResultAvailable) && toSlack;" in src
-    assert src.count("...(toSlackOn ? { resultToSlack: true } : null)") == 2
+    # One send path is left since the web Batch dialog went (2026-12-05).
+    assert src.count("...(toSlackOn ? { resultToSlack: true } : null)") == 1
     # The box itself renders only behind the same flag. Off by default.
     assert "{slackResult && (" in src
     assert "slackResult={!!(user && user.slackResultAvailable)}" in src

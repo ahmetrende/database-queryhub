@@ -362,7 +362,6 @@ function App() {
   // Asking to skip review from the web (design 2026-09-22 §3). Slack was the
   // only door; the ask still goes to a DBA — granting stays an admin action.
   const [autoReqOpen, setAutoReqOpen] = useState(false);
-  const [batchOpen, setBatchOpen] = useState(false);
   // false, or the key of the tab (id, target, schema, SQL) the modal opened on.
   const [fleetOpen, setFleetOpen] = useState(false);
   const [closePrompt, setClosePrompt] = useState(null);
@@ -2252,39 +2251,6 @@ function App() {
     submitToServer(activeId, null, t);
   };
 
-  // Batch — one bundle = one approval round (the server groups them). Each tab
-  // is patched to pending, then tracked by the request id the bundle returns
-  // (items come back in submit order).
-  const submitBatch = (ids, bundleWhy) => {
-    if (killed) { pushToast('The kill switch is on. No query can run.'); return; }
-    const valid = ids.filter(id => { const x = tabs.find(t => t.id === id); return x && x.sql.trim() && x.conn; });
-    if (!valid.length) return;
-    const hid = valid.map(id => tabs.find(t => t.id === id)).filter(x => redactedIn(x.sql).length);
-    if (hid.length) { pushToast('“' + hid[0].name + '” still has a hidden password — type it in again before submitting the batch.'); return; }
-    const pRefuse = paramsRefusal(valid.map(id => tabs.find(t => t.id === id)));
-    if (pRefuse) { pushToast(pRefuse); return; }
-    setBatchOpen(false); setActiveId(valid[0]); setResTab('messages');
-    // Each item keeps its tab's default schema, as a single run does.
-    const items = valid.map(id => { const x = tabs.find(t => t.id === id); const ds = qhTabDefaultSchema(conns.find(c => c.id === x.conn), x.schema);
-      return { connectionId: x.conn, databaseId: x.db, sql: x.sql, name: x.name, ...(ds ? { defaultSchema: ds } : null) }; });
-    valid.forEach(id => patch(id, { status: 'pending', result: null,
-      messages: [{ kind: 'info', text: 'Submitted in a batch — one approval round.', time: nowTime() }] }));
-    qhApi.submitBatch({ items, justification: (bundleWhy || '').trim() || null,
-      ...(toSlackOn ? { resultToSlack: true } : null) }).then(r => {
-      (r.items || []).forEach((it, i) => {
-        const tabId = valid[i];
-        if (tabId) { patch(tabId, { qid: it.queryId, status: it.status }); track(tabId, it.queryId); }
-      });
-      refreshHistory();
-      if (bundleWhy) setReasons(rs => qhSaveReason(rs, bundleWhy));
-      pushToast(valid.length + ' queries submitted as one batch (B#' + r.bundleId + ').');
-    }).catch(e => {
-      valid.forEach(id => patch(id, { status: null,
-        messages: [{ kind: 'err', text: (e && e.message) || 'Batch submit failed.', time: nowTime() }] }));
-      pushToast((e && e.message) || 'Batch submit failed.');
-    });
-  };
-
   // Fleet run: one SQL text on many (connection, database) pairs, one bundle.
   // Returns a promise: null on success, the server message on a refusal, so the
   // modal can show it and stay open. No tab per item: the fleet run tab shows
@@ -2298,7 +2264,7 @@ function App() {
     // The modal showed one tab state. A tab that changed under it (another
     // window moved its target, schema or SQL) is refused, not sent.
     if (fleetOpen && fleetOpen !== qhFleetTabKey(tab)) {
-      const m = 'This tab changed while the fleet window was open. Close the window and open it again.';
+      const m = 'This tab changed while the window was open. Close the window and open it again.';
       pushToast(m); return Promise.resolve(m);
     }
     const pRefuse = paramsRefusal([tab]);
@@ -2307,14 +2273,14 @@ function App() {
     const tabId = activeId;
     return qhApi.submitBatch({ items, justification: (fleetWhy || '').trim() || null, fleet: true, onFailure }).then(r => {
       setFleetOpen(false);
-      const text = 'Fleet run B#' + r.bundleId + ' submitted: ' + items.length + ' databases. One approval covers all of them. The fleet run tab shows each result.';
+      const text = qhBundleTitle('fleet', String(r.bundleId)) + ' submitted: ' + items.length + ' databases. One approval covers all of them. Its tab shows each result.';
       patch(tabId, { messages: [...((tabs.find(t => t.id === tabId) || {}).messages || []), { kind: 'info', text, time: nowTime() }] });
       refreshHistory();
       if (fleetWhy) setReasons(rs => qhSaveReason(rs, fleetWhy));
       openBundle(r.bundleId, qhBundleTitle('fleet', String(r.bundleId)));
-      pushToast('Fleet run B#' + r.bundleId + ' submitted for ' + items.length + ' databases.');
+      pushToast(qhBundleTitle('fleet', String(r.bundleId)) + ' submitted for ' + items.length + ' databases.');
       return null;
-    }, e => (e && e.message) || 'The fleet run failed.');
+    }, e => (e && e.message) || 'The run failed.');
   };
 
   const refreshScheduled = () => qhApi.scheduled().then(r => setScheduled((r.scheduled || []).map(s => ({
@@ -2719,7 +2685,6 @@ function App() {
                 hasSql={!!tab.sql.trim()} onPrimary={primary} onExplain={explain} killed={killed}
                 riskHints={riskHints} riskTop={riskTop} onCancelRun={cancelRun}
                 redacted={redactedIn(tab.sql).length} onRevealRedacted={revealRedacted}
-                tabCount={queryTabsForBar.length} onOpenBatch={() => setBatchOpen(true)}
                 isAdminUser={isAdminUser} onOpenFleet={() => setFleetOpen(qhFleetTabKey(tab))}
                 schedOpen={schedOpen} setSchedOpen={setSchedOpen} onSchedule={schedule}
                 why={why} onWhy={setWhy} whyNeedSched={needWhySched} whyErr={whyErr}
@@ -2792,9 +2757,6 @@ function App() {
       {paramAsk && <QhParamsDialog key={paramAsk.id + '|' + paramAsk.text} names={paramAsk.names}
         initial={paramVals.current[paramAsk.id] || {}} engineId={paramAsk.engineId} sql={paramAsk.text}
         onContinue={paramAskGo} onCancel={paramAskCancel} />}
-      {batchOpen && (
-        <BatchModal tabs={tabs} activeId={activeId} onClose={() => setBatchOpen(false)} onSubmit={submitBatch} recent={reasons} />
-      )}
       {fleetOpen && (
         <FleetModal tab={tab} connections={conns} onClose={() => setFleetOpen(false)} onSubmit={submitFleet} recent={reasons} />
       )}
@@ -3408,13 +3370,14 @@ function qhFitActionBar(el, overflows = qhActionBarOverflows, max = 3) {
   return level;
 }
 
-function ActionBar({ timeline, onSave, canSave, pickHint, paramHint, redacted, onRevealRedacted, why, onWhy, whyNeedSched, whyErr, conn, db, connAlias, dbAlias, dbTier, classify, pii, autoApprove, tierExceedsGrant, busy, status, hasSql, onPrimary, killed, riskHints, riskTop, onExplain, tabCount, onOpenBatch, isAdminUser, onOpenFleet, schedOpen, setSchedOpen, onSchedule, onCancelRun, isSuper, unmasked, onUnmask, runOnConn, runOn, onRunOn, selLines, slackResult, toSlack, onToSlack, schemas, schema, onSchema }) {
+function ActionBar({ timeline, onSave, canSave, pickHint, paramHint, redacted, onRevealRedacted, why, onWhy, whyNeedSched, whyErr, conn, db, connAlias, dbAlias, dbTier, classify, pii, autoApprove, tierExceedsGrant, busy, status, hasSql, onPrimary, killed, riskHints, riskTop, onExplain, isAdminUser, onOpenFleet, schedOpen, setSchedOpen, onSchedule, onCancelRun, isSuper, unmasked, onUnmask, runOnConn, runOn, onRunOn, selLines, slackResult, toSlack, onToSlack, schemas, schema, onSchema }) {
   // The schema control shows on a PostgreSQL database with two or more
   // schemas. It also shows while a schema is set, so a schema that is sent is
   // always on screen.
   const showSchema = !!(onSchema && conn && db && schemas && (schemas.length > 1 || schema));
   const runOnConflict = !!(runOnConn && runOn && runOn.mode === 'replica' && hasSql && !classify.empty && classify.tier !== 'RO');
-  const tierLabel = qhTierProse(classify.tier);
+  const where = conn && db ? conn.name + ' / ' + db.name : '';
+  const verdict = qhTierVerdict(classify.tier, dbTier, tierExceedsGrant, where);
   const highRisks = (riskHints || []).filter(h => h.level !== 'low');
   const schedBtnRef = useRef(null);
   const [schedPos, setSchedPos] = useState(null);
@@ -3552,16 +3515,12 @@ function ActionBar({ timeline, onSave, canSave, pickHint, paramHint, redacted, o
             difference between a broken tab and an answerable one. */}
         <span className={'qh-target-conn' + (!conn && connAlias ? ' is-gone' : '')}>{conn ? conn.name : (connAlias || '—')}</span>
         <span className="qh-target-slash">/</span>
-        <span className={'qh-target-db' + (!db && dbAlias ? ' is-gone' : '')}>{db ? db.name : (dbAlias || '—')}</span>
+        {/* 2026-12-05: the badge of the person's own tier left the strip. The
+            "can I run this?" chip on the right says it, and the database name
+            keeps it on hover. */}
+        <span className={'qh-target-db' + (!db && dbAlias ? ' is-gone' : '')}
+          title={db ? 'You have ' + qhTierProse(dbTier) + ' on ' + where : undefined}>{db ? db.name : (dbAlias || '—')}</span>
         {showSchema && <QhSchemaPick schemas={schemas} schema={schema || null} onSchema={onSchema} />}
-        {/* The badge is the tier YOU are granted here (the chip further right is
-            what the query you wrote classifies as). The label used to be spelled
-            out next to it and read as noise, so it moved to the hover. */}
-        <span className="qh-target-tier" title={'You have ' + dbTier + ' permission'
-          + { RO: ' (read-only)', RW: ' (read/write)', DDL: ' (schema changes)' }[dbTier]
-          + (conn && db ? ' on ' + conn.name + '/' + db.name : '')}>
-          <TierBadge tier={dbTier} sm />
-        </span>
         {pickHint && <span className="qh-target-hint" title={QH_PICK_HINT}>{QH_PICK_HINT}</span>}
         {paramHint && <span className="qh-target-hint qh-params-hint" title={paramHint}>{paramHint}</span>}
       </div>
@@ -3570,9 +3529,16 @@ function ActionBar({ timeline, onSave, canSave, pickHint, paramHint, redacted, o
 
       {hasSql && !classify.empty && (
         <div className="qh-sec">
-          <span className={'qh-sec-badge tier-' + classify.tier.toLowerCase()} title={tierLabel}>
-            <span className="qh-sec-dot" />{classify.tier}
-            <span className="qh-sec-label">{tierLabel}</span>
+          {/* One chip answers "can I run this?" (2026-12-05). Green: the grant
+              covers the query. Red: it does not, and the chip says what the
+              query needs and what you have. It took the place of the tier code
+              badge and the separate "exceeds your grant" warning. */}
+          <span className={'qh-sec-badge qh-verdict ' + (verdict.ok ? 'is-ok' : 'is-over')} title={verdict.title} role="status">
+            {verdict.ok
+              ? <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+              : <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>}
+            <span className="qh-sec-label">{verdict.text}</span>
+            <span className="qh-ab-short">{verdict.short}</span>
           </span>
           {classify.multi && <span className="qh-sec-multi">{classify.statements.length} statements</span>}
           {/* Said before Run, not after a 422 (CODE 2026-09-23 §5). */}
@@ -3607,28 +3573,20 @@ function ActionBar({ timeline, onSave, canSave, pickHint, paramHint, redacted, o
         </div>
       )}
 
-      {tierExceedsGrant && (
-        <span className="qh-grant-warn">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L14.7 3.9a2 2 0 00-3.4 0z"/></svg>
-          {classify.tier} exceeds your {dbTier} grant
-        </span>
-      )}
-
       <div className="qh-ab-actions">
-        <button className="qh-btn qh-btn-ghost" onClick={onExplain} disabled={!hasSql || busy || (classify && !['RO', 'RW'].includes(classify.tier))} title={classify && classify.tier === 'DDL' ? "EXPLAIN can't plan DDL (ALTER/CREATE/DROP) — only RO & RW queries" : "EXPLAIN + risk hints — plans the query, never executes"}>
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M11 8v6M8 11h6"/></svg>
+        <button className="qh-btn qh-btn-ghost qh-ab-framed" onClick={onExplain} disabled={!hasSql || busy || (classify && !['RO', 'RW'].includes(classify.tier))} title={classify && classify.tier === 'DDL' ? "EXPLAIN can't plan DDL (ALTER/CREATE/DROP) — only RO & RW queries" : "EXPLAIN + risk hints — plans the query, never executes"}>
+          {/* A plan tree, as EXPLAIN output is a tree (2026-12-05). The
+              magnifier read as zoom. */}
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="4" rx="1"/><rect x="3" y="17" width="6" height="4" rx="1"/><rect x="15" y="17" width="6" height="4" rx="1"/><path d="M12 7v5M6 17v-2.5h12V17"/></svg>
           <span className="qh-ab-blabel">Explain</span>
         </button>
-        {tabCount > 1 && (
-          <button className="qh-btn qh-btn-ghost" onClick={onOpenBatch} disabled={busy || killed} title="Submit several queries in one approval round">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/></svg>
-            <span className="qh-ab-blabel">Batch</span>
-          </button>
-        )}
+        {/* Admins only. The web Batch button left on 2026-12-05: nobody used it
+            from the web, and it sent every open tab by default. Slack keeps
+            /sql batch. */}
         {isAdminUser && (
-          <button className="qh-btn qh-btn-ghost" onClick={onOpenFleet} disabled={!hasSql || busy || killed} title={hasSql ? 'Run this SQL text on many databases with one approval' : 'Write SQL in this tab first'}>
+          <button className="qh-btn qh-btn-ghost qh-ab-framed" onClick={onOpenFleet} disabled={!hasSql || busy || killed} title={hasSql ? 'Run this query on several databases with one approval. Admins only.' : 'Write SQL in this tab first'}>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>
-            <span className="qh-ab-blabel">Fleet run</span>
+            <span className="qh-ab-blabel">Run on several databases</span>
           </button>
         )}
         <button ref={schedBtnRef} className="qh-btn qh-btn-ghost" onClick={toggleSched} disabled={!hasSql || busy} title="Schedule this query to run later">
@@ -4021,80 +3979,6 @@ function FeedbackModal({ user, view, onClose, onSubmit }) {
   );
 }
 
-// ---------- Batch / bundle modal ----------
-function BatchModal({ tabs, activeId, onClose, onSubmit, recent }) {
-  const eligible = tabs.filter(x => x.sql.trim());
-  const [sel, setSel] = useState(() => eligible.map(x => x.id));
-  const [why, setWhy] = useState('');
-  const [err, setErr] = useState(false);
-  // One reason for the whole bundle — the API takes a single bundle-level
-  // field and Slack shows one. Whether it is required is the server's call,
-  // not ours: a bundle always meets a human approver, which is the same
-  // question requiresJustificationWhenReviewed already answers.
-  const [verd, setVerd] = useState({});
-  useEffect(() => {
-    let live = true;
-    Promise.all(eligible.map(x => qhApi.classify({ connectionId: x.conn, databaseId: x.db, sql: x.sql })
-      .then(r => [x.id, r], () => [x.id, null])))
-      .then(pairs => { if (!live) return; const m = {}; pairs.forEach(p => { m[p[0]] = p[1]; }); setVerd(m); });
-    return () => { live = false; };
-  }, []);
-  const need = sel.some(id => qhNeedsWhyWhenReviewed(verd[id]));
-  const go = () => { if (need && !why.trim()) { setErr(true); return; } onSubmit(sel, why.trim()); };
-  const chips = (recent || []).filter(r => r !== why).slice(0, 2);
-  const toggle = (id) => setSel(s => s.includes(id) ? s.filter(x => x !== id) : [...s, id]);
-  return (
-    <QhModal onClose={onClose}>
-      <div className="qh-modal-head">
-        <div>
-          <div className="qh-modal-title">Submit as a batch</div>
-          <div className="qh-modal-sub">Queue several queries into one approval round. A DBA approves (or denies) the whole bundle at once in Slack; each result comes back here.</div>
-        </div>
-        <button className="qh-icon-btn" onClick={onClose} aria-label="Close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-      </div>
-      <div className="qh-modal-body">
-        {/* A bundle carries no Runs on: said here rather than dropped silently. */}
-        {eligible.some(x => sel.includes(x.id) && x.runOn) && (
-          <div className="qh-batch-note">A batch always runs on Auto — a Runs on choice made in a tab is not sent with it.</div>
-        )}
-        <div className="qh-batch-list">
-          {eligible.map(x => {
-            const cl = qhClassify(x.sql);
-            return (
-              <label key={x.id} className={'qh-batch-item' + (sel.includes(x.id) ? ' is-on' : '')}>
-                <input type="checkbox" checked={sel.includes(x.id)} onChange={() => toggle(x.id)} />
-                <span className="qh-qcheck-box"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span>
-                <span className="qh-batch-name">{x.name}</span>
-                <span className="qh-batch-target">{x.conn}/{x.db}</span>
-                <TierBadge tier={cl.tier} sm />
-              </label>
-            );
-          })}
-        </div>
-        <div className={'qh-field' + (err ? ' is-err' : '')}>
-          <div className="qh-field-lbl">Reason{need ? '' : ' (optional)'}</div>
-          <input className="qh-input" value={why} placeholder="One line for the whole bundle — the DBA reads it once"
-            onChange={(e) => { if (err) setErr(false); setWhy(e.target.value); }}
-            onKeyDown={(e) => { if (e.key === 'Enter' && sel.length) go(); }} />
-          {err && <div className="qh-field-err">Required — this bundle needs a person to approve it.</div>}
-          {!err && !why && chips.length > 0 && (
-            <div className="qh-why-chips">
-              {chips.map(r => <button key={r} type="button" className="qh-why-chip" title={'Reuse: ' + r} onClick={() => setWhy(r)}>{r}</button>)}
-            </div>
-          )}
-        </div>
-      </div>
-      <div className="qh-modal-foot">
-        <button className="qh-btn qh-btn-ghost" onClick={onClose}>Cancel</button>
-        <button className="qh-btn qh-btn-primary is-approval" disabled={!sel.length} onClick={go}>
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 2 11 13M22 2l-7 20-4-9-9-4z"/></svg>
-          Submit {sel.length} as one bundle
-        </button>
-      </div>
-    </QhModal>
-  );
-}
-
 // ---------- Fleet run modal ----------
 // One SQL text on many (connection, database) pairs, one bundle, one approval.
 // The selection is a Set of pair keys. Filters change only what is shown, never
@@ -4161,21 +4045,21 @@ function FleetModal({ tab, connections, onClose, onSubmit, recent }) {
     if (needWhy && !why.trim()) { setWhyErr(true); return; }
     setBusy(true); setErr('');
     Promise.resolve(onSubmit({ pairs: chosen.slice(), onFailure, why: why.trim() }))
-      .then(m => { if (m) { setErr(m); setBusy(false); } }, e => { setErr((e && e.message) || 'The fleet run failed.'); setBusy(false); });
+      .then(m => { if (m) { setErr(m); setBusy(false); } }, e => { setErr((e && e.message) || 'The run failed.'); setBusy(false); });
   };
   const opts = (xs) => xs.map(x => <option key={x} value={x}>{x}</option>);
   return (
     <QhModal onClose={onClose} panelClass="qh-fleetm-panel">
       <div className="qh-modal-head">
         <div>
-          <div className="qh-modal-title">Fleet run</div>
+          <div className="qh-modal-title">Run on several databases</div>
           <div className="qh-modal-sub">One SQL text on many databases. One approval covers all of them.</div>
         </div>
         <button className="qh-icon-btn" onClick={onClose} aria-label="Close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
       <div className="qh-modal-body">
         <pre className="qh-fleetm-sql">{tab.sql}</pre>
-        {fleetSchema && <div className="qh-modal-sub qh-fleetm-schema">Fleet runs ignore the default schema of this tab ({fleetSchema}). Use schema-qualified names.</div>}
+        {fleetSchema && <div className="qh-modal-sub qh-fleetm-schema">This run ignores the default schema of this tab ({fleetSchema}). Use schema-qualified names.</div>}
         <div className="qh-fleetm-filters">
           <input className="qh-input" value={f.glob} placeholder="Server name (glob, for example exc-*)" aria-label="Server name filter" onChange={(e) => setFilter('glob', e.target.value)} />
           <select className="qh-input" value={f.engine} aria-label="Engine" onChange={(e) => setFilter('engine', e.target.value)}><option value="">Engine</option>{opts(engines)}</select>
@@ -4212,9 +4096,9 @@ function FleetModal({ tab, connections, onClose, onSubmit, recent }) {
         </div>
         <div className={'qh-field' + (whyErr ? ' is-err' : '')}>
           <div className="qh-field-lbl">Reason{needWhy ? '' : ' (optional)'}</div>
-          <textarea className="qh-input qh-fleetm-why-in" rows={2} value={why} placeholder="One line for the whole fleet run. The DBA reads it once."
+          <textarea className="qh-input qh-fleetm-why-in" rows={2} value={why} placeholder="One line for the whole run. The DBA reads it once."
             onChange={(e) => { if (whyErr) setWhyErr(false); setWhy(e.target.value); }} />
-          {whyErr && <div className="qh-field-err">Required. A person must approve this fleet run.</div>}
+          {whyErr && <div className="qh-field-err">Required. A person must approve this run.</div>}
           {!whyErr && !why && chips.length > 0 && (
             <div className="qh-why-chips">
               {chips.map(r => <button key={r} type="button" className="qh-why-chip" title={'Reuse: ' + r} onClick={() => setWhy(r)}>{r}</button>)}
@@ -4232,7 +4116,7 @@ function FleetModal({ tab, connections, onClose, onSubmit, recent }) {
       <div className="qh-modal-foot">
         <button className="qh-btn qh-btn-ghost" onClick={onClose}>Cancel</button>
         <button className="qh-btn qh-btn-primary is-approval qh-fleetm-go" disabled={!n || !confirmed || busy} onClick={go}>
-          Submit fleet run ({n})
+          Submit for {n} databases
         </button>
       </div>
     </QhModal>
@@ -4262,11 +4146,164 @@ function qhFleetCols() {
     { key: 'open', label: '', head: <span className="qh-sr-only">Open</span> },
   ];
 }
+// The formats of a fleet run download (2026-12-05). The server builds every file
+// from the stored, masked results. A function, so that a test can cut it out of
+// this file with FleetRunPage.
+function qhFleetFormats() {
+  return [
+    { key: 'csv', label: 'CSV', ext: '.csv' },
+    { key: 'csv-bom', label: 'CSV for Excel', ext: '.csv' },
+    { key: 'tsv', label: 'TSV', ext: '.tsv' },
+    { key: 'xlsx', label: 'Excel', ext: '.xlsx' },
+    { key: 'json', label: 'JSON', ext: '.json' },
+    { key: 'md', label: 'Markdown', ext: '.md' },
+    { key: 'sql', label: 'SQL INSERT', ext: '.sql' },
+  ];
+}
+// The Export menu of a fleet run: all results as one file, or one file per
+// database in a ZIP. A ZIP of CSV files has no row cap, so it downloads through
+// a plain link. Every other file goes through fetch, so that a refusal (too many
+// rows) shows as a message and is never saved as a file.
+function FleetExportMenu({ bundleId, onNote }) {
+  const [open, setOpen] = useState(false);
+  const [zipFmt, setZipFmt] = useState('csv');
+  const ref = React.useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const off = (e) => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+    const esc = (e) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', off);
+    document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('mousedown', off); document.removeEventListener('keydown', esc); };
+  }, [open]);
+  const fmts = qhFleetFormats();
+  const zf = fmts.find(f => f.key === zipFmt) || fmts[0];
+  const get = (shape, f) => {
+    setOpen(false);
+    const url = qhApi.bundleResultsUrl(bundleId, shape, f.key);
+    const zip = shape === 'zip';
+    const name = 'queryhub_bundle_' + bundleId + (zip ? '_' + f.key + '.zip' : f.ext);
+    const what = zip ? 'one ' + f.label + ' file per database (ZIP)' : 'all results as ' + f.label;
+    if (zip && (f.key === 'csv' || f.key === 'csv-bom')) {
+      const a = document.createElement('a'); a.href = url; a.rel = 'noopener'; a.click();
+      onNote('Downloading ' + what + '…');
+      return;
+    }
+    onNote('Preparing ' + what + '…');
+    Promise.resolve(qhDownloadResultFile(url, name)).then(r => onNote(r && r.ok
+      ? 'Downloaded ' + what + '.' : (r && r.message) || 'The download failed.'));
+  };
+  return (
+    <div className="qh-export qh-fleetx" ref={ref}>
+      <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" aria-haspopup="menu" aria-expanded={open}
+        onClick={() => setOpen(o => !o)} title="Download the results of all databases">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
+        Export
+      </button>
+      {open && (
+        <div className="qh-export-menu qh-fleetx-menu" role="menu" aria-label="Export the results">
+          <div className="qh-fleetx-h">All results as one file</div>
+          {fmts.map(f => (
+            <button key={f.key} type="button" role="menuitem" className="qh-fleetx-item" onClick={() => get('combined', f)}>
+              <span>{f.label}</span><small>{f.ext}</small>
+            </button>
+          ))}
+          <div className="qh-ctx-sep" />
+          <div className="qh-fleetx-h">One file per database</div>
+          <div className="qh-fleetx-zip">
+            <select className="qh-input qh-fleetx-fmt" aria-label="Format of each file" value={zipFmt} onChange={(e) => setZipFmt(e.target.value)}>
+              {fmts.map(f => <option key={f.key} value={f.key}>{f.label}</option>)}
+            </select>
+            <button type="button" role="menuitem" className="qh-fleetx-zipgo" onClick={() => get('zip', zf)}>Download ZIP</button>
+          </div>
+          <div className="qh-fleetx-hint">File names: server__database{zf.ext}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+// "All results" of a fleet run: one table, like a multi-server query in SSMS.
+// The first columns are server and database, then every column that any
+// database returned. A failed database is not in this table: the failures list
+// above it names it. `version` changes when the run finishes more items.
+const QH_FLEET_PAGE_ROWS = 500;
+function FleetAllResults({ bundleId, version }) {
+  const [pageNo, setPageNo] = useState(0);
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    let live = true;
+    Promise.resolve().then(() => qhApi.bundleResults(bundleId, { offset: pageNo * QH_FLEET_PAGE_ROWS, limit: QH_FLEET_PAGE_ROWS })).then(
+      r => { if (live) { setData(r || null); setErr(''); } },
+      e => { if (live) setErr((e && e.message) || 'Could not read the results of this run.'); });
+    return () => { live = false; };
+  }, [bundleId, pageNo, version]);
+  if (err) return <div className="qh-bpage-err" role="alert"><span>{err}</span></div>;
+  if (!data) return <div className="qh-bpage-status">Reading the results…</div>;
+  const cols = Array.isArray(data.cols) ? data.cols : [];
+  const rows = Array.isArray(data.rows) ? data.rows : [];
+  const items = Array.isArray(data.items) ? data.items : [];
+  const left = Array.isArray(data.leftOut) ? data.leftOut : [];
+  const total = data.total || 0;
+  const offset = data.offset || 0;
+  const pages = Math.max(1, Math.ceil(total / QH_FLEET_PAGE_ROWS));
+  const why = { no_table: 'no result table', expired: 'the result file expired' };
+  const differ = data.differentColumns || 0;
+  const dbs = items.length + ' database' + (items.length === 1 ? '' : 's');
+  return (
+    <div className="qh-fleetall">
+      {left.length > 0 && (
+        <div className="qh-fleetall-note" role="note">
+          Not in this table: {left.map(l => l.server + ' / ' + l.database + ' (' + (why[l.reason] || l.reason) + ')').join(', ')}.
+        </div>
+      )}
+      {differ > 0 && (
+        <div className="qh-fleetall-note" role="note">
+          {differ} database{differ === 1 ? '' : 's'} returned different columns. Missing cells show NULL.
+        </div>
+      )}
+      {!items.length ? <div className="qh-bpage-status">No database of this run returned a table yet.</div> : (
+        <>
+          <div className="qh-bpage-wrap">
+            <table className="qh-bpage-table qh-fleetall-table">
+              <thead><tr>{cols.map((c, i) => <th key={i}>{c}</th>)}</tr></thead>
+              <tbody>
+                {rows.map((r, n) => (
+                  <tr key={offset + n}>
+                    {cols.map((c, i) => {
+                      const v = r ? r[c] : null;
+                      if (v == null) return <td key={i} className="qh-fleetall-null">NULL</td>;
+                      return <td key={i} className={i < 2 ? 'qh-fleetall-key' : 'qh-mono'}>{String(v)}</td>;
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="qh-fleetall-foot">
+            <span role="status">
+              {total === 0 ? 'No rows from ' + dbs + '.'
+                : 'Rows ' + (offset + 1).toLocaleString() + ' to ' + (offset + rows.length).toLocaleString() + ' of ' + total.toLocaleString() + ' from ' + dbs + '. PII columns stay masked.'}
+            </span>
+            {pages > 1 && (
+              <span className="qh-fleetall-pager">
+                <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" disabled={pageNo === 0} onClick={() => setPageNo(p => Math.max(0, p - 1))}>Previous</button>
+                <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" disabled={pageNo >= pages - 1} onClick={() => setPageNo(p => p + 1)}>Next</button>
+              </span>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 function FleetRunPage({ bundleId, onOpenItem, onKind }) {
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
   const [show, setShow] = useState('all');
   const [tick, setTick] = useState(0);
+  const [view, setView] = useState('items');
+  const [note, setNote] = useState('');
   const kindRef = React.useRef(onKind);
   kindRef.current = onKind;
   useEffect(() => {
@@ -4292,6 +4329,10 @@ function FleetRunPage({ bundleId, onOpenItem, onKind }) {
   const kind = data && data.kind;
   const title = qhBundleTitle(kind, bundleId);
   const noun = kind === 'fleet' ? 'database' : 'item';
+  // A fleet run sends one query to many databases, so its results share a shape
+  // and read well as one table. A Slack batch has a different query per item.
+  const hasResults = kind === 'fleet' && c.ok > 0;
+  const allView = hasResults && view === 'all';
   const status = !data ? ''
     : !items.length ? 'This bundle has no items.'
     : !sum.done && finished === 0 && c.running === 0 && waitApproval === sum.total ? 'Waiting for approval. One approval covers all ' + sum.total + ' ' + noun + (sum.total === 1 ? '' : 's') + '.'
@@ -4312,8 +4353,12 @@ function FleetRunPage({ bundleId, onOpenItem, onKind }) {
           {meta.length > 0 && <div className="qh-bpage-meta">{meta.join(' · ')}</div>}
           {data && data.justification && <div className="qh-bpage-meta">Reason: {data.justification}</div>}
         </div>
-        <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => setTick(n => n + 1)} title="Read the state of each item again">Refresh</button>
+        <div className="qh-bpage-tools">
+          {hasResults && <FleetExportMenu bundleId={bundleId} onNote={setNote} />}
+          <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => setTick(n => n + 1)} title="Read the state of each item again">Refresh</button>
+        </div>
       </div>
+      {note && <div className="qh-bpage-note" role="status">{note}</div>}
       {err && (
         <div className="qh-bpage-err" role="alert">
           <span>{err}</span>
@@ -4325,7 +4370,13 @@ function FleetRunPage({ bundleId, onOpenItem, onKind }) {
         <>
           {data.sql && <pre className="qh-bpage-sql">{data.sql}</pre>}
           <div className={'qh-bpage-status' + (sum.done && c.failed ? ' is-bad' : '')} role="status">{status}</div>
-          {items.length > 0 && (
+          {hasResults && (
+            <div className="qh-bpage-view" role="group" aria-label="Show the results">
+              <button type="button" className={'qh-bpage-viewopt' + (!allView ? ' is-on' : '')} aria-pressed={!allView} onClick={() => setView('items')}>By database</button>
+              <button type="button" className={'qh-bpage-viewopt' + (allView ? ' is-on' : '')} aria-pressed={allView} onClick={() => setView('all')}>All results</button>
+            </div>
+          )}
+          {!allView && items.length > 0 && (
             <div className="qh-bpage-chips" role="group" aria-label="Show items by state">
               <button type="button" className={'qh-bpage-chip' + (show === 'all' ? ' is-on' : '')} aria-pressed={show === 'all'} onClick={() => setShow('all')}>All {sum.total}</button>
               {QH_FLEET_STATES.filter(k => c[k] > 0).map(k => {
@@ -4349,7 +4400,8 @@ function FleetRunPage({ bundleId, onOpenItem, onKind }) {
               ))}
             </div>
           )}
-          {items.length > 0 && (
+          {allView && <FleetAllResults bundleId={bundleId} version={tick + ':' + finished} />}
+          {!allView && items.length > 0 && (
             <><QhTableNote t={fleetT} shown={rows.length} total={shown.length} noun="items" />
             <div className="qh-bpage-wrap">
               <table className="qh-bpage-table">
@@ -4425,7 +4477,7 @@ class ErrorBoundary extends React.Component {
   }
 }
 
-Object.assign(window, { App, ErrorBoundary, FleetRunPage, qhFleetCols, DeleteConfirmModal, QhParamsDialog, qhAppParamTag,qhLoadResHeight, qhResHeightKey, qhSideWidthKey, QH_RES_H_DEFAULT });
+Object.assign(window, { App, ErrorBoundary, FleetRunPage, FleetAllResults, FleetExportMenu, qhFleetFormats, qhFleetCols, DeleteConfirmModal, QhParamsDialog, qhAppParamTag,qhLoadResHeight, qhResHeightKey, qhSideWidthKey, QH_RES_H_DEFAULT });
 ReactDOM.createRoot(document.getElementById('root')).render(
   <ErrorBoundary><App /></ErrorBoundary>
 );

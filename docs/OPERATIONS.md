@@ -1086,6 +1086,10 @@ is a name.
 
 ## 18. Batch submissions (`/sql batch`)
 
+The web UI has no Batch button since 2026-12-05. Nobody used it from the web,
+and it sent every open tab by default. Slack keeps `/sql batch`. The API keeps
+`POST /queries/batch`, which the run on several databases also uses.
+
 A user can submit up to N queries in one approval round. Each item becomes
 its own `requests` row, linked by `bundle_id`. The per-item Approve / Reject /
 Changes buttons re-use the existing handlers. The "Approve all remaining" /
@@ -1106,7 +1110,8 @@ write or another pod's server, stays with the admins.
 A fleet run sends one SQL text to many (target, database) pairs as one
 bundle. It is a bundle with `request_bundles.kind = 'fleet'`. The web API
 starts it with `fleet: true` on `POST /queries/batch`. It needs
-`batch_enabled = 'on'`. These five rules apply:
+`batch_enabled = 'on'`. In the web UI the button is "Run on several databases".
+Only admins see it. These five rules apply:
 
 1. Only an admin can start it. An approver-only person gets 403.
 2. The submit freezes the list of pairs. The bundle stores the items, not a pattern.
@@ -1132,7 +1137,7 @@ It does not read as a withdrawal.
 
 #### Results per target
 
-After the submit, the web opens a "Fleet run B#N" tab. It reads
+After the submit, the web opens a "Several databases B#N" tab. It reads
 `GET /bundles/{id}` every 3 seconds until no item waits or runs.
 
 - Each item has one state: `ok`, `failed`, `not_run`, `running` or `waiting`.
@@ -1140,6 +1145,32 @@ After the submit, the web opens a "Fleet run B#N" tab. It reads
 - The tab shows the count per state and names each failed item with its error.
 - "Open" on a row opens that item's request in a query tab, with its result.
 - Only the submitter can read the bundle. Any other id gives 404.
+
+#### All results and export
+
+A fleet run with at least one result shows "By database | All results".
+"All results" is one table, like a multi-server query in SSMS:
+
+1. The columns are `server`, `database`, then every column that any database
+   returned. A cell that a database did not return shows NULL.
+2. A failed database is not in the table. The failures list names it.
+   A note above the table names a write (no table) and an expired result file.
+3. `GET /bundles/{id}/results?offset=&limit=` sends one page (at most 2000 rows).
+   Reading the grid writes no audit row, as `GET /queries/{id}/result` writes none.
+
+Export downloads the same table. The server builds every file from the stored,
+masked results:
+
+- `GET /bundles/{id}/results.<ext>` gives one file: `csv`, `tsv`, `xlsx`,
+  `json`, `md` or `sql`. `results.csv?format=csv-bom` gives a CSV for Excel.
+- `GET /bundles/{id}/results.zip?format=<format>` gives one file per database,
+  named `<server>__<database>.<ext>`.
+- `result_export_max_rows` caps the rows of all databases together. A ZIP of
+  CSV files has no cap, as a single CSV download has none.
+- Each download writes one `web_result_downloaded` audit row per database, with
+  `shape` set to `combined` or `zip`.
+
+A single result also downloads as TSV: `GET /queries/{id}/result.tsv`.
 
 ```sql
 -- Cap the pairs in one fleet run (default 50).
