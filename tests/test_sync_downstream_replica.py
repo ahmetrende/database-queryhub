@@ -201,6 +201,10 @@ def test_the_replica_pr_checks_survive_the_sync(world, capsys):
         ".github/workflows/pr-comments-resolved.yml",
         ".github/workflows/gitleaks.yml",
         ".gitleaks.toml",
+        ".github/workflows/pr-conflict-label.yml",
+        ".github/workflows/pr-auto-assign.yml",
+        ".github/workflows/close-stale-prs.yaml",
+        ".github/workflows/image-scan.yml",
     )}
     _commit(rep, "add the PR checks", files)
     assert _run(rep) == 0

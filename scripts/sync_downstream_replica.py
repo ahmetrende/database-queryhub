@@ -83,6 +83,14 @@ LOCAL_OPTIONAL: tuple[tuple[str, str], ...] = (
      "the downstream secret scan of the working tree"),
     (".gitleaks.toml",
      "the known false positives that the downstream secret scan allows"),
+    (".github/workflows/pr-conflict-label.yml",
+     "labels downstream pull requests that have merge conflicts"),
+    (".github/workflows/pr-auto-assign.yml",
+     "assigns a new downstream pull request to its author"),
+    (".github/workflows/close-stale-prs.yaml",
+     "marks and then closes downstream pull requests without activity"),
+    (".github/workflows/image-scan.yml",
+     "the downstream Trivy scan of the image built from .cd/docker"),
 )
 
 # The replica's Branch Guard checks every commit subject in a pull request
