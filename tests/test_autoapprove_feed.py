@@ -104,3 +104,39 @@ def test_grant_ro_is_quiet_rw_is_not(wired):
                     "requester_slack_id": "U"}, _T(),
         {"id": 10, "max_tier": "ddl"})
     assert _channels(posts) == ["D_A1", "D_A2", "D_A3"]
+
+
+def test_a_select_under_an_rw_grant_reads_ro_and_is_quiet(wired, monkeypatch):
+    """Request 20078: a SELECT that an RW team grant auto-approved. The
+    header said "RW" and the post went to every admin's DM."""
+    posts, state = wired
+    state["feed"] = "C_FEED"
+    headers = []
+    real = notifications.deliver_auto_approve_fyi
+
+    def spy(client, request, header, *, quiet):
+        headers.append(header)
+        return real(client, request, header, quiet=quiet)
+    monkeypatch.setattr(notifications, "deliver_auto_approve_fyi", spy)
+
+    class _T:
+        alias = "t"
+    notifications.dm_admins_auto_approved(
+        _Client(), {"id": 7, "query": "select 1", "database_name": "d",
+                    "requester_slack_id": "U", "required_tier": "ro"}, _T(),
+        {"id": "ag:1061", "max_tier": "rw"})
+    assert _channels(posts) == ["C_FEED"]
+    assert "(RO query via grant #ag:1061, which allows up to RW)" in headers[0]
+
+
+def test_a_write_under_an_rw_grant_still_dms_the_admins(wired):
+    posts, state = wired
+    state["feed"] = "C_FEED"
+
+    class _T:
+        alias = "t"
+    notifications.dm_admins_auto_approved(
+        _Client(), {"id": 8, "query": "update t set a = 1", "database_name": "d",
+                    "requester_slack_id": "U", "required_tier": "rw"}, _T(),
+        {"id": "ag:1061", "max_tier": "rw"})
+    assert _channels(posts) == ["D_A1", "D_A2", "D_A3"]
