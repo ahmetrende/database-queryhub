@@ -50,10 +50,10 @@ test('the PROD tab has the class and the tooltip word, the others do not', jsdom
   ], 'shop (srv-beta)');
   const el = ui.all('.qh-tab');
   assert.deepEqual(el.map(e => e.classList.contains('is-prod')), [true, false, false, true]);
-  assert.equal(el[0].getAttribute('title'), 'shop (srv-alpha) · request #4211 · PROD');
+  assert.equal(el[0].getAttribute('title'), 'shop (srv-alpha) · request #4211 · Production database');
   assert.equal(el[1].getAttribute('title'), 'shop (srv-beta)');
   assert.equal(el[2].getAttribute('title'), 'New query');
-  assert.equal(el[3].getAttribute('title'), 'shop (srv-gamma) · PROD');
+  assert.equal(el[3].getAttribute('title'), 'shop (srv-gamma) · Production database');
   assert.ok(el[1].classList.contains('is-active'), 'the active marker stays');
   assert.ok(el[0].querySelector('.qh-tab-dot.tier-ro'), 'the tier dot stays');
 });
@@ -70,9 +70,22 @@ test('the top line uses the PROD chip colour, in light and in dark', () => {
   const chipLight = html.match(/\.qh-envtag-sm\.env-production \{ background: (var\(--[a-z-]+\))/);
   const chipDark = html.match(/\[data-theme='dark'\] \.qh-envtag-sm\.env-production \{ background: (var\(--[a-z-]+\))/);
   assert.ok(chipLight && chipDark, 'the PROD chip rules exist');
-  const lineLight = html.match(/\n\s*\.qh-tab\.is-prod::before \{[^}]*top: 0; height: 2px; background: (var\(--[a-z-]+\))/);
+  const lineLight = html.match(/\n\s*\.qh-tab\.is-prod::before \{[^}]*top: 0; height: 3px; background: (var\(--[a-z-]+\))/);
   const lineDark = html.match(/\[data-theme='dark'\] \.qh-tab\.is-prod::before \{ background: (var\(--[a-z-]+\))/);
   assert.ok(lineLight && lineDark, 'the tab rules exist');
   assert.equal(lineLight[1], chipLight[1], 'light: the same token as the chip');
   assert.equal(lineDark[1], chipDark[1], 'dark: the same token as the chip');
+});
+
+// 2026-12-05: the PROD marker is a tint and a 3 px band. It must not change the
+// width of the tab: a "PROD" word made the tab longer.
+test('the PROD tab rules tint the tab and never change its size', () => {
+  const html = web('QueryHub.html');
+  const rules = [...html.matchAll(/\n\s*((?:\[data-theme='dark'\] )?\.qh-tab\.is-prod[^{]*)\{([^}]*)\}/g)];
+  assert.ok(rules.length >= 4, 'the PROD tab rules exist');
+  for (const [, sel, body] of rules) {
+    assert.doesNotMatch(body, /(?:^|;)\s*(?:padding|width|min-width|max-width|margin|border|font-size|letter-spacing)\s*:/, sel + 'changes no size');
+  }
+  assert.match(html, /\n\s*\.qh-tab\.is-prod \{ background: var\(--warning-adaptive-light\)/);
+  assert.match(html, /\n\s*\.qh-tab\.is-prod\.is-active \{ background: var\(--warning-adaptive-medium\)/);
 });

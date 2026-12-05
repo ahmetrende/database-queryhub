@@ -1059,6 +1059,22 @@ function qhTierProse(tier) {
   const t = String(tier == null ? '' : tier).toUpperCase();
   return QH_TIER_PROSE[t] || String(tier == null ? '' : tier);
 }
+// The one "can I run this?" chip of the action bar (2026-12-05). The query's
+// tier and the person's grant used to be two badges, and nobody knew which was
+// which. The chip says the query's tier in a word and whether the grant covers
+// it. `exceeds` is the server's answer (tierExceedsGrant), never re-derived.
+const QH_TIER_RUN_WORD = { RO: 'Read', RW: 'Write', DDL: 'Schema change' };
+const QH_TIER_DOES = { RO: 'This query only reads data.', RW: 'This query changes data.', DDL: 'This query changes the schema.' };
+function qhTierVerdict(queryTier, myTier, exceeds, where) {
+  const q = String(queryTier == null ? '' : queryTier).toUpperCase();
+  const m = String(myTier == null ? '' : myTier).toUpperCase();
+  const word = QH_TIER_RUN_WORD[q] || q;
+  const title = (QH_TIER_DOES[q] || '') + (m ? ' You have ' + qhTierProse(m) + (where ? ' on ' + where : '') + '.' : '');
+  if (exceeds) {
+    return { ok: false, text: word + ' · needs ' + q + ', you have ' + qhTierProse(m), short: 'Needs ' + q, title: title.trim() };
+  }
+  return { ok: true, text: word + ' · allowed', short: word, title: title.trim() };
+}
 const QH_TIER_BLURB = {
   RO: 'Runs SELECT statements. Nothing can change.',
   RW: 'Also changes rows with INSERT, UPDATE and DELETE.',
@@ -1646,7 +1662,7 @@ const QH_OUTCOMES = {
   expired:           { label: 'Expired',           cls: 'st-expired',   title: 'Nobody decided in time, so the request closed.' },
   changes_requested: { label: 'Changes requested', cls: 'st-changes',   title: 'A DBA asked for changes. Edit the SQL and submit it again.' },
   // A fleet run that stops at the first failure skips the items after it (M12c).
-  skipped:           { label: 'Skipped',           cls: 'st-withdrawn', title: 'Not run: an earlier item of the fleet run failed.' },
+  skipped:           { label: 'Skipped',           cls: 'st-withdrawn', title: 'Not run: an earlier item of this run failed.' },
 };
 function qhOutcomeInfo(outcome) { return QH_OUTCOMES[outcome] || null; }
 
@@ -2209,7 +2225,7 @@ function qhFleetSummary(items) {
 
 // The page title. A batch and a fleet run both have a bundle id.
 function qhBundleTitle(kind, id) {
-  return (kind === 'fleet' ? 'Fleet run' : kind === 'batch' ? 'Batch' : 'Bundle') + ' B#' + id;
+  return (kind === 'fleet' ? 'Several databases' : kind === 'batch' ? 'Batch' : 'Bundle') + ' B#' + id;
 }
 
 // ----- Open tabs shared by two browser tabs (qh.workspace.v1) -----
@@ -2612,7 +2628,7 @@ Object.assign(window, { qhFoldText, qhHistoryRunTab, qhPollDelay, QH_POLL_FAST_M
   qhColumnsFor, qhIndexesFor, qhViewsFor, qhSplitRelations, qhAgo, qhEndState, qhPersonName, qhIsHandleName, QH_ROLE_PREFIXES,
   qhRiskHints, qhWriteWithoutWhere, qhExplainPlan, qhQuoteIdent, qhQuoteList, qhApproxRows, qhFmtRows,
   QH_SHOW_ENV_TAGS, qhEnvChipWord,
-  qhThemeFor, qhApplyTheme, QH_TIER_PROSE, qhTierProse, QH_TIER_BLURB, qhTierLockWhy,
+  qhThemeFor, qhApplyTheme, QH_TIER_PROSE, qhTierProse, QH_TIER_RUN_WORD, qhTierVerdict, QH_TIER_BLURB, qhTierLockWhy,
   qhAskWaiting, qhAskAt, qhAskWindowLabel, qhAskFor, qhAskWindowEnds,
   QH_ENGINES, qhEngineId, qhEngine, QH_SCHEMA_NAME_RE, qhIsPostgresConn, qhIsSchemaName, qhSchemaChoices, qhTabDefaultSchema, qhIsReservedWord, qhEngineReadOnly, qhEngineBadge, qhEngineLogo, qhQuoteIdentFor, qhServerRoles,
   QH_PROVIDERS, QH_TAG_KEYS, QH_TAG_RESERVED, qhProviderLogo, qhProvider, qhTags, qhHosting, qhHostingFull, qhEndpointHover,

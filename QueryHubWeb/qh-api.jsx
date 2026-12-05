@@ -191,6 +191,15 @@ const qhApi = {
   status:      (id)    => qhFetch('/queries/' + id),
   // One batch or fleet run: the state of each item, for the fleet run page.
   bundle:      (id)    => qhFetch('/bundles/' + encodeURIComponent(id)),
+  // The combined table of a fleet run ("All results"): server, database, then
+  // the union of the result columns. One page per call, like rows().
+  bundleResults: (id, o) => qhFetch('/bundles/' + encodeURIComponent(id) + '/results?offset='
+                 + ((o && o.offset) || 0) + '&limit=' + ((o && o.limit) || 500)),
+  // The same table as one file (`shape` 'combined'), or a ZIP with one file per
+  // database (`shape` 'zip'). `format`: csv, csv-bom, tsv, xlsx, json, md, sql.
+  bundleResultsUrl: (id, shape, format) => API_BASE + '/bundles/' + encodeURIComponent(id) + '/results.'
+                 + (shape === 'zip' ? 'zip' : (format === 'csv-bom' ? 'csv' : format))
+                 + '?format=' + encodeURIComponent(format),
   // The v3 results grid is paged: it reads result.total + result.cols +
   // result.piiCols and pulls each page via result.slice(offset, count).
   // Server rows are already PII-masked, so the grid never re-masks. Until

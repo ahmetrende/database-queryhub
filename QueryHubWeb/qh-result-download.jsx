@@ -8,6 +8,7 @@
 
 const QH_RESULT_FORMATS = {
   'csv-bom': { ext: 'csv', label: 'CSV for Excel', viaLink: true },
+  tsv: { ext: 'tsv', label: 'TSV', viaLink: false },
   json: { ext: 'json', label: 'JSON', viaLink: false },
   md: { ext: 'md', label: 'Markdown table', viaLink: false },
   sql: { ext: 'sql', label: 'SQL INSERT', viaLink: false },

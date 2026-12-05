@@ -78,11 +78,11 @@ test('the selection survives a filter change, and select all shown picks only co
 test('RW needs the typed count before submit enables', opts, async () => {
   const ui = mount({ tier: 'RW' });
   await ui.flush();
-  const submit = () => btn(ui, 'Submit fleet run');
+  const submit = () => btn(ui, 'Submit for');
   assert.equal(submit().disabled, true, 'nothing selected');
   ui.click(box(rows(ui)[0]));
   ui.click(box(rows(ui)[2]));
-  assert.equal(submit().textContent, 'Submit fleet run (2)');
+  assert.equal(submit().textContent, 'Submit for 2 databases');
   assert.equal(submit().disabled, true, 'the count is not typed yet');
   setVal(ui, ui.doc.querySelector('.qh-fleetm-confirm'), '1');
   assert.equal(submit().disabled, true);
@@ -105,7 +105,7 @@ test('onSubmit receives the frozen pair list, the failure choice and the reason'
   ui.click(ui.all('input[name=qh-fleetm-of]')[1]);
   setVal(ui, ui.doc.querySelector('textarea'), 'Roll out the fix');
   setVal(ui, ui.doc.querySelector('.qh-fleetm-confirm'), '2');
-  ui.click(btn(ui, 'Submit fleet run'));
+  ui.click(btn(ui, 'Submit for'));
   assert.equal(ui.calls.length, 1);
   assert.deepEqual(ui.calls[0].pairs.map(p => p.key), ['a|x', 'b|z']);
   assert.equal(ui.calls[0].onFailure, 'continue');
@@ -117,7 +117,7 @@ test('a server refusal shows verbatim, keeps the modal open and keeps the select
   await ui.flush();
   ui.click(box(rows(ui)[0]));
   setVal(ui, ui.doc.querySelector('.qh-fleetm-confirm'), '1');
-  ui.click(btn(ui, 'Submit fleet run'));
+  ui.click(btn(ui, 'Submit for'));
   await ui.flush();
   assert.equal(ui.doc.querySelector('.qh-fleetm-err').textContent, 'Refused: exc-a / x has no access.');
   assert.equal(box(rows(ui)[0]).checked, true);

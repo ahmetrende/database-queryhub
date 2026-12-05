@@ -80,5 +80,5 @@ test('each chip that gets short keeps a long and a short label side by side', ()
   assert.match(mask, /<span className="qh-ab-long">\{label\}<\/span><span className="qh-ab-short">\{short\}<\/span>/);
   assert.match(app, /<span className="qh-ab-long">Also send the result to Slack<\/span><span className="qh-ab-short">Slack too<\/span>/);
   assert.match(app, /className="qh-sel-lines qh-sel-count"/);
-  assert.match(app, /className=\{'qh-sec-badge tier-' \+ classify\.tier\.toLowerCase\(\)\} title=\{tierLabel\}/);
+  assert.match(app, /<span className="qh-sec-label">\{verdict\.text\}<\/span>\n\s*<span className="qh-ab-short">\{verdict\.short\}<\/span>/);
 });

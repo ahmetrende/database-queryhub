@@ -23,16 +23,18 @@ test('resultFormatUrl builds the address of each shape, with the statement when 
   assert.equal(url(7, 'md'), base + '/queries/7/result.md');
   assert.equal(url(7, 'sql'), base + '/queries/7/result.sql');
   assert.equal(url(7, 'csv-bom'), base + '/queries/7/result.csv?bom=1');
+  assert.equal(url(7, 'tsv'), base + '/queries/7/result.tsv');
   assert.equal(url(7, 'json', 2), base + '/queries/7/result.json?statement=2');
   assert.equal(url(7, 'csv-bom', 2), base + '/queries/7/result.csv?bom=1&statement=2');
 });
 
 test('the format table says which shape is a plain link and which goes through fetch', () => {
   const f = dl.QH_RESULT_FORMATS;
-  assert.deepEqual(Object.keys(f).sort(), ['csv-bom', 'json', 'md', 'sql']);
-  assert.deepEqual(['csv-bom', 'json', 'md', 'sql'].map(k => f[k].ext), ['csv', 'json', 'md', 'sql']);
+  assert.deepEqual(Object.keys(f).sort(), ['csv-bom', 'json', 'md', 'sql', 'tsv']);
+  assert.deepEqual(['csv-bom', 'tsv', 'json', 'md', 'sql'].map(k => f[k].ext), ['csv', 'tsv', 'json', 'md', 'sql']);
   assert.equal(f['csv-bom'].viaLink, true);
-  assert.deepEqual(['json', 'md', 'sql'].map(k => f[k].viaLink), [false, false, false]);
+  // TSV has the row cap of the other conversions, so a refusal must show as a message.
+  assert.deepEqual(['tsv', 'json', 'md', 'sql'].map(k => f[k].viaLink), [false, false, false, false]);
 });
 
 function fakeEnv(res) {
@@ -83,7 +85,7 @@ test('an error that is not JSON, and a network failure, each get a plain message
   assert.equal(b.anchor.clicks, 0);
 });
 
-test('the Export menu lists the four new shapes and each one calls onExport with its own name', opts, () => {
+test('the Export menu lists the server shapes and each one calls onExport with its own name', opts, () => {
   const ui = page(FILES);
   const rows = [{ a: '1' }, { a: '2' }];
   const result = { kind: 'table', cols: ['a'], piiCols: [], rows, total: 2, truncated: false, statement: 1, statementCount: 1,
@@ -95,14 +97,14 @@ test('the Export menu lists the four new shapes and each one calls onExport with
   ui.click(ui.doc.querySelector('.qh-export > button'));
   const items = ui.all('.qh-export-menu button');
   assert.deepEqual(items.map(b => b.textContent), [
-    'Download CSV (.csv)', 'Download Excel (.xlsx)', 'Download CSV for Excel (.csv)', 'Download JSON (.json)',
+    'Download CSV (.csv)', 'Download Excel (.xlsx)', 'Download CSV for Excel (.csv)', 'Download TSV (.tsv)', 'Download JSON (.json)',
     'Download Markdown table (.md)', 'Download SQL INSERT (.sql)', 'Copy all as CSV', 'Copy all as TSV']);
-  for (const label of ['Download CSV for Excel (.csv)', 'Download JSON (.json)', 'Download Markdown table (.md)', 'Download SQL INSERT (.sql)']) {
+  for (const label of ['Download CSV for Excel (.csv)', 'Download TSV (.tsv)', 'Download JSON (.json)', 'Download Markdown table (.md)', 'Download SQL INSERT (.sql)']) {
     if (!ui.doc.querySelector('.qh-export-menu')) ui.click(ui.doc.querySelector('.qh-export > button'));
     ui.click(ui.all('.qh-export-menu button').find(b => b.textContent === label));
     assert.equal(ui.doc.querySelector('.qh-export-menu'), null, label + ' closes the menu');
   }
-  assert.deepEqual(calls, ['csv-bom', 'json', 'md', 'sql']);
+  assert.deepEqual(calls, ['csv-bom', 'tsv', 'json', 'md', 'sql']);
 });
 
 // The panel sits at the bottom of the window, so the long menu has to open upward there.

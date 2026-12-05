@@ -7087,8 +7087,8 @@ function EditorTabs({ tabs, activeId, onSelect, onClose, onNew, wrap, onToggleWr
           onKeyDown={(e) => onTabKey(e, t)}
           // 2026-11-09: the request id is no longer in the strip. Every tab, the
           // active one too, has the full name and the request id on hover,
-          // because a narrow tab cuts its name. A PROD tab adds "PROD".
-          title={t.name + (!t.kind && t.reqId ? ' · request #' + t.reqId : '') + (qhTabIsProd(t) ? ' · PROD' : '')}
+          // because a narrow tab cuts its name. A PROD tab adds "Production database".
+          title={t.name + (!t.kind && t.reqId ? ' · request #' + t.reqId : '') + (qhTabIsProd(t) ? ' · Production database' : '')}
           draggable={editId !== t.id}
           onDragStart={(e) => { setDragId(t.id); e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/x-qh-tab', t.id); } catch (err) {} }}
           onDragOver={(e) => { if (dragId && dragId !== t.id) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; if (overId !== t.id) setOverId(t.id); } }}

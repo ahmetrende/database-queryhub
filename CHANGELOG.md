@@ -46,6 +46,18 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Changed
 
+- **The editor bar shows one verdict chip and a tinted production tab.** One chip says
+  what the query needs and if you may run it, for example "Write · allowed" or
+  "Schema change · needs DDL, you have Read/write". It replaces the tier badge, the grant
+  label and the grant warning. The database name hover says your access. Explain has a
+  plan-tree icon. A tab on a production database has an orange background and a top band.
+  The web Batch button and its dialog are gone. Slack `/sql batch` stays. Fleet run is
+  now "Run on several databases", and its tab is "Several databases B#N".
+
+  | Before | After |
+  |---|---|
+  | ![The editor bar with a RW Read/write badge, an RO tag after the database and a magnifier Explain button. The production tab looks like the other tabs.](docs/whatsnew/editor-actionbar-before.png) | ![The editor bar with one Write · allowed chip and a plan-tree Explain button. The production tab has an orange background.](docs/whatsnew/editor-actionbar-after.png) |
+
 - **A database can have its own owner team.** A target has no owner or one owner, and
   that team owns every database on it. An admin can give one database to another team on
   the Connections screen. The lead of that team then approves the requests to that
@@ -214,6 +226,18 @@ frontend and the endpoints it calls are explicitly outside it.
   on, an exact alias resolves again. The default is `off`. Migration 197 seeds the key.
 
 ### Added
+
+- **A fleet run shows all results as one table.** "By database | All results" shows on
+  a fleet run with at least one result. "All results" lists server, database, then every
+  column that any database returned, like a multi-server query in SSMS. A missing cell
+  shows NULL. Export downloads the table as one file (CSV, CSV for Excel, TSV, Excel,
+  JSON, Markdown or SQL INSERT), or one file per database in a ZIP. New API:
+  `GET /bundles/{id}/results`, `GET /bundles/{id}/results.{ext}` and
+  `GET /queries/{id}/result.tsv`. A single result also downloads as TSV.
+
+  | After |
+  |---|
+  | ![The Several databases page with All results on. One table lists server, database, status, orders, last_order_at and region. The region cells of prod-main show NULL.](docs/whatsnew/fleet-all-results-after.png) |
 
 - **The approval queue shows the kill switch.** While queries are paused, a red banner
   above the queue names who paused them, when and why. A DBA or a super-admin can resume

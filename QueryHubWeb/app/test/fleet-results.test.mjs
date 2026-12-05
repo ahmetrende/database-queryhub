@@ -29,8 +29,11 @@ function mount(answers, props = {}) {
   w.useState = ui.React.useState;
   w.useEffect = ui.React.useEffect;
   w.QH_BUNDLE_POLL_MS = 15;
+  w.QH_FLEET_PAGE_ROWS = 500;
   const asked = [];
   w.qhApi = {
+    bundleResults: () => Promise.resolve({ cols: [], rows: [], items: [], leftOut: [], total: 0, offset: 0 }),
+    bundleResultsUrl: () => 'about:blank',
     bundle: (id) => {
       asked.push(id);
       const a = answers[Math.min(asked.length, answers.length) - 1];
@@ -38,6 +41,9 @@ function mount(answers, props = {}) {
     },
   };
   sliceFunction('qh-app.jsx', 'qhFleetCols', w);
+  sliceFunction('qh-app.jsx', 'qhFleetFormats', w);
+  sliceFunction('qh-app.jsx', 'FleetExportMenu', w);
+  sliceFunction('qh-app.jsx', 'FleetAllResults', w);
   const Page = sliceFunction('qh-app.jsx', 'FleetRunPage', w);
   const opened = [], kinds = [];
   ui.render(ui.React.createElement(Page, { bundleId: '7', onOpenItem: (i) => opened.push(i), onKind: (k) => kinds.push(k), ...props }));
@@ -58,7 +64,7 @@ test('qhFleetSummary counts every state and names only the ones with items', opt
   assert.equal(t.counts.waiting, 1);
   assert.equal(t.done, false);
   assert.equal(ui.win.qhFleetSummary([]).done, true);
-  assert.equal(ui.win.qhBundleTitle('fleet', '7'), 'Fleet run B#7');
+  assert.equal(ui.win.qhBundleTitle('fleet', '7'), 'Several databases B#7');
   assert.equal(ui.win.qhBundleTitle('batch', '7'), 'Batch B#7');
   assert.equal(ui.win.qhBundleTitle(null, '7'), 'Bundle B#7');
 });
@@ -66,7 +72,7 @@ test('qhFleetSummary counts every state and names only the ones with items', opt
 test('a finished run with a failure names the failure first, with its error', opts, async () => {
   const ui = mount([FINISHED]);
   await ui.flush();
-  assert.equal(ui.doc.querySelector('.qh-bpage-title').textContent, 'Fleet run B#7');
+  assert.equal(ui.doc.querySelector('.qh-bpage-title').textContent, 'Several databases B#7');
   assert.deepEqual(ui.kinds, ['fleet']);
   const status = ui.doc.querySelector('.qh-bpage-status');
   assert.equal(status.textContent, 'Finished: 1 ok · 1 failed · 1 not run.');
@@ -95,7 +101,7 @@ test('a count chip filters the table, and the failures list stays complete', opt
   assert.equal(bodyRows(ui).length, 3);
   ui.click(btn(ui, 'Not run'));
   assert.equal(bodyRows(ui).length, 1);
-  ui.click(btn(ui, 'All'));
+  ui.click(btn(ui, 'All 3'));
   assert.equal(bodyRows(ui).length, 3);
 });
 
@@ -113,7 +119,7 @@ test('the item table filters by column and sorts from its header', opts, async (
   // A chip that keeps no row of the filter shows the empty row, not an empty table.
   ui.click(btn(ui, 'OK'));
   assert.match(ui.doc.querySelector('.qh-st-nomatch').textContent, /No rows pass the column filters/);
-  ui.click(btn(ui, 'All'));
+  ui.click(btn(ui, 'All 3'));
   ui.click(ui.doc.querySelector('.qh-st-note .qh-linkbtn'));
   assert.equal(bodyRows(ui).length, 3);
   // A number sorts largest first, then smallest first, then the order of the screen.
@@ -184,7 +190,7 @@ test('the app opens a bundle tab after a fleet submit, and from History', () => 
   // The workspace keeps the bundle id, so a reload reopens the same page.
   // qhWorkspaceSlim writes it, qhWsHydrate reads it, and the reload uses qhWsHydrate.
   const data = loadInto(bareWindow(), 'qh-data.jsx');
-  const stored = data.qhWorkspaceSlim([{ id: 't3', kind: 'bundle', bundleId: 77, name: 'Fleet run B#77' }], 't3');
+  const stored = data.qhWorkspaceSlim([{ id: 't3', kind: 'bundle', bundleId: 77, name: 'Several databases B#77' }], 't3');
   assert.equal(stored.tabs[0].bundleId, 77);
   assert.equal(data.qhWsHydrate(stored.tabs[0]).bundleId, 77);
   assert.equal(data.qhWsHydrate({ id: 't4', kind: 'query', bundleId: 0 }).bundleId, undefined);
