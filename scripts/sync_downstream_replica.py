@@ -24,6 +24,12 @@ pushed. A missing entry is a hard failure, not a warning.
 
     …then open a pull request; this never pushes to the replica's default branch.
 
+The replica's pull-request checks set two formats. The first line of the
+message file must be a conventional-commit subject ("chore: sync the replica
+with abc1234"); the script refuses anything else. The pull-request title must be
+"<type>: [TICKET-1] <summary>"; the script does not open the pull request, so
+the replica's PR Title Guard checks the title.
+
 The remote is taken from the environment or `--remote` and has NO default: a
 mirror's address is deployment configuration, not something a public repository
 should state.
@@ -32,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -62,7 +69,33 @@ LOCAL_OPTIONAL: tuple[tuple[str, str], ...] = (
      "the reusable build-and-deploy job that the downstream deploy calls"),
     (".github/workflows/hadolint.yml",
      "lints the Dockerfile copy under .cd/docker in the downstream CI"),
+    # The downstream org's pull-request checks. They call that org's shared
+    # workflows and enforce its ticket format, so upstream cannot carry them.
+    (".github/workflows/pr-guard.yml",
+     "checks the pull-request title against the downstream ticket format"),
+    (".github/workflows/branch-guard.yml",
+     "checks branch names and commit subjects in the downstream CI"),
+    (".github/workflows/pr-readiness.yml",
+     "sets the downstream PR Readiness status after every other check ends"),
+    (".github/workflows/pr-comments-resolved.yml",
+     "fails a downstream pull request while a review thread is open"),
+    (".github/workflows/gitleaks.yml",
+     "the downstream secret scan of the working tree"),
+    (".gitleaks.toml",
+     "the known false positives that the downstream secret scan allows"),
 )
+
+# The replica's Branch Guard checks every commit subject in a pull request
+# against this pattern (conventional commits). A sync commit that does not match
+# turns that check red, so the sync refuses it here, before anything is pushed.
+COMMIT_SUBJECT = re.compile(
+    r"^(feat|fix|docs|style|refactor|test|chore|perf|ci|build|revert)(\(.+\))?: .+")
+
+
+def subject_ok(msg: str) -> bool:
+    """True when the first line of `msg` is a conventional-commit subject."""
+    first = msg.splitlines()[0] if msg.strip() else ""
+    return bool(COMMIT_SUBJECT.match(first))
 
 # Replica files that are COPIES of an upstream file: (copy, source, reason).
 # Each sync refreshes a copy that the replica already holds, and never creates
@@ -319,7 +352,11 @@ def main(argv: list[str] | None = None) -> int:
           f"local-only file(s) + {len(derived)} refreshed cop(ies)")
 
     msg = (Path(args.message_file).read_text(encoding="utf-8")
-           if args.message_file else f"sync the replica with {base[:7]}\n")
+           if args.message_file else f"chore: sync the replica with {base[:7]}\n")
+    if not subject_ok(msg):
+        sys.exit("REFUSED: the first line of the commit message must be a "
+                 "conventional-commit subject, e.g. 'chore: sync the replica with "
+                 f"{base[:7]}'. The replica's Branch Guard fails on anything else.")
     # The trailer is what makes the NEXT sync able to tell our tree from work
     # written downstream — and what makes the import script able to name a
     # baseline. Appended rather than asked for, because a marker somebody has

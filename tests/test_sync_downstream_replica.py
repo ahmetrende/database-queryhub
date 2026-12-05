@@ -146,6 +146,69 @@ def test_the_remote_is_not_hardcoded():
         "the sync script names a concrete remote — take it from the environment")
 
 
+def test_a_commit_subject_the_branch_guard_rejects_is_refused(world, tmp_path):
+    """The replica's Branch Guard fails a pull request whose commit subject is
+    not a conventional commit. A sync commit cannot be renamed after the push
+    without a force push, so the script refuses it before anything is built."""
+    up, rep = world
+    msg = tmp_path / "msg.txt"
+    msg.write_text("let a database have its own owner team\n")
+    with pytest.raises(SystemExit) as e:
+        _run(rep, extra=("--message-file", str(msg)))
+    assert "REFUSED" in str(e.value)
+    heads = _git(rep, "for-each-ref", "--format=%(refname)", "refs/heads").stdout
+    assert "chore/T-1-sync" not in heads
+
+
+def test_a_conventional_message_file_is_used_as_given(world, tmp_path, capsys):
+    up, rep = world
+    msg = tmp_path / "msg.txt"
+    msg.write_text("chore: sync the replica (owner teams)\n\nbody\n")
+    assert _run(rep, extra=("--message-file", str(msg))) == 0
+    sha = _sha(capsys.readouterr().out)
+    subject = _git(up, "log", "-1", "--format=%s", sha).stdout.strip()
+    assert subject == "chore: sync the replica (owner teams)"
+
+
+def test_the_default_message_passes_the_branch_guard(world, capsys):
+    up, rep = world
+    assert _run(rep) == 0
+    sha = _sha(capsys.readouterr().out)
+    subject = _git(up, "log", "-1", "--format=%s", sha).stdout.strip()
+    assert sync.subject_ok(subject), subject
+
+
+@pytest.mark.parametrize("subject, ok", [
+    ("chore: sync the replica with abc1234", True),
+    ("ci(replica): keep the PR checks", True),
+    ("let a database have its own owner team", False),
+    ("Chore: sync", False),
+    ("chore:sync", False),
+    ("", False),
+])
+def test_subject_ok_matches_the_branch_guard_pattern(subject, ok):
+    assert sync.subject_ok(subject + "\n") is ok
+
+
+def test_the_replica_pr_checks_survive_the_sync(world, capsys):
+    """The PR checks exist only in the replica. A sync that dropped them would
+    switch them off without a word, so each one must come back."""
+    up, rep = world
+    files = {path: f"# {path}\n" for path in (
+        ".github/workflows/pr-guard.yml",
+        ".github/workflows/branch-guard.yml",
+        ".github/workflows/pr-readiness.yml",
+        ".github/workflows/pr-comments-resolved.yml",
+        ".github/workflows/gitleaks.yml",
+        ".gitleaks.toml",
+    )}
+    _commit(rep, "add the PR checks", files)
+    assert _run(rep) == 0
+    sha = _sha(capsys.readouterr().out)
+    for path, text in files.items():
+        assert _git(up, "cat-file", "-p", f"{sha}:{path}").stdout == text, path
+
+
 def test_every_local_only_entry_carries_its_reason():
     entries = [*sync.LOCAL_ONLY, *sync.LOCAL_OPTIONAL,
                *((copy, why) for copy, _, why in sync.DERIVED)]
