@@ -1558,9 +1558,25 @@ def parse_index(idx: dict) -> dict:
     return out
 
 
+def _fk_ref(fk: dict, ref: str) -> str:
+    """The referenced table of one FK as 'schema.table', or 'table' when no
+    schema is known. The def names the schema only when the catalog session
+    could not see the table without it. The `ref_schema` key of newer
+    snapshots fills the gap. Older snapshots keep the bare name."""
+    parts = [p.strip('"') for p in ref.split(".") if p]
+    if not parts:
+        return ""
+    if len(parts) >= 2:
+        return f"{parts[-2]}.{parts[-1]}"
+    schema = fk.get("ref_schema")
+    return f"{schema}.{parts[-1]}" if schema else parts[-1]
+
+
 def fk_map(foreign_keys) -> dict[str, str]:
-    """table.foreign_keys jsonb → {local_col: 'reftable.refcol'} (schema
-    stripped), for the column-level `fk` hint in the schema tree."""
+    """table.foreign_keys jsonb → {local_col: 'schema.reftable.refcol'}, for
+    the column-level `fk` hint. The schema is kept, so a client can tell two
+    tables with one name apart. It is 'reftable.refcol' only when the
+    snapshot does not know the schema."""
     out: dict[str, str] = {}
     for fk in foreign_keys or []:
         m = _FK_RE.search(fk.get("def") or "")
@@ -1568,8 +1584,27 @@ def fk_map(foreign_keys) -> dict[str, str]:
             continue
         locals_ = _split_cols(m.group("cols"))
         refs = _split_cols(m.group("refcols"))
-        ref_tbl = (m.group("ref") or "").split(".")[-1].strip('"')
+        ref_tbl = _fk_ref(fk, m.group("ref") or "")
+        if not ref_tbl:
+            continue
         for i, lc in enumerate(locals_):
             rc = refs[i] if i < len(refs) else (refs[0] if refs else "")
             out[lc] = f"{ref_tbl}.{rc}"
+    return out
+
+
+def fk_groups(foreign_keys) -> dict[str, list[str]]:
+    """table.foreign_keys jsonb → {local_col: [all local cols of its FK]},
+    for FKs with two or more columns only. A client joins on all the pairs
+    of a composite FK, never on a part of it."""
+    out: dict[str, list[str]] = {}
+    for fk in foreign_keys or []:
+        m = _FK_RE.search(fk.get("def") or "")
+        if not m:
+            continue
+        locals_ = _split_cols(m.group("cols"))
+        if len(locals_) < 2:
+            continue
+        for lc in locals_:
+            out[lc] = list(locals_)
     return out

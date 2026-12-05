@@ -403,6 +403,60 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Fixed
 
+- **Related rows open the table of the right schema.** The schema tree dropped the
+  schema of a foreign key, so "Open referenced row" could open a table with the same
+  name in another schema. The `fk` hint now keeps the schema
+  (`schema.table.column`). A foreign key without a schema opens a table only when the
+  catalog has one table of that name. The catalog fills the schema at its next hourly
+  sync.
+- **A join on a composite foreign key uses all its columns.** The join suggestions and
+  the join script used one column of the key. Now they write every pair, joined by
+  AND, or no foreign key condition when a column is missing. A foreign key to a table
+  in another schema is not used. The schema API adds `fkCols` to such columns.
+- **The editor reads E'...' strings, nested comments and dollar tags as one token.**
+  `E'it\'s'`, `/* a /* b */ c */` and `$tag1$` or a non-Latin tag broke star
+  expansion and the statement reader.
+- **Index completion after a schema lists that schema's indexes.** `DROP INDEX
+  archive.` offered the indexes of every schema.
+- **The result grid keeps big integers exact.** Sort, the sum bar and the group
+  totals read numbers as floats. So integers past 2^53 lost their last digits and
+  sorted in the wrong order. Now an exact integer stays a BigInt, and the grid
+  prints every digit.
+- **Group keeps a real NULL apart from the text "(null)".** Both fell into one group.
+  Now they are two groups, and only the real NULL is grey.
+- **A regex find that can match an empty string does not freeze the page.** Next to an
+  emoji, the search did not move forward and the tab hung. Now it moves one full
+  character and finds the real match.
+- **A failed page fetch keeps the pager on the page you see.** The pager moved to the
+  next page and showed the old rows, so Next skipped rows. Now it stays and shows
+  "Could not load that page. Try again."
+- **The plan belongs to the connection, database and schema it ran on.** After you
+  changed one of them, the old plan and its risk points stayed on the screen. Now the
+  plan shows only for its own scope.
+- **"In 1 hour" runs one real hour later.** On a daylight-saving change it added one
+  wall-clock hour, which could be two real hours.
+- **Approve all approves a fleet run in the native admin queue.** A fleet run takes one
+  decision for all its items. "Approve all" sent the items to batch-approve, which skips
+  fleet items, so it answered "Approved 0". Now a batch that is all in the queue goes to
+  `POST /admin/queue/bundles/{id}/decision`. A batch with items outside the queue keeps
+  batch-approve for the items that are there. Deny and Request changes on one fleet item
+  go to the whole run. Approve on one fleet item stays refused, because it would run more
+  than the approver clicked.
+- **An RW auto-approve rule can go on a scope that has an RO rule.** The form refused the
+  row as "already held" when the team had any rule on the same connection and database.
+  The server refuses only the same tier. The form now uses the same rule.
+- **Effective access shows each end date when the databases end at different times.**
+  A row with one tier showed only the earliest end. Now the databases go one per line,
+  each with its own end, under "End differs by database".
+
+  | Before | After |
+  |---|---|
+  | ![Effective access for a person. The prod-replica row lists payments and users with one end date, in 6 days.](docs/whatsnew/effective-end-by-db-before.png) | ![The same row says End differs by database and lists payments, ending in 6 days, and users, ending in 60 days.](docs/whatsnew/effective-end-by-db-after.png) |
+
+- **An AI provider keeps an unsaved Base URL edit when you save its key.** Save key
+  rebuilt the provider card and lost the edit. A change to the provider or its key also
+  removes the old Test result, because that result belongs to the old settings.
+
 - **The server copy of the open tabs no longer holds passwords.** Workspace sync stored
   the SQL of the open tabs as typed. So `ALTER ROLE app PASSWORD 'x'` in an open tab
   reached the metadata database in plain text. Now the browser replaces each password

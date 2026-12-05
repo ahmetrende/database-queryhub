@@ -128,13 +128,20 @@ function effNoLogin(t) {
 // the rest — the databases are listed one per line, each with its own tier and
 // end, instead. `enabled: false` is the CONNECTION being off, which no grant
 // changes, so it is said on the row rather than left for the admin to find.
+// True when the databases of one row end at different times (one of them
+// maybe never). The row's own `expiresAt` is only the earliest of them.
+function effEndsDiffer(t) {
+  const per = t.perDatabase || [];
+  return per.length > 1 && per.some(d => (d.expiresAt || '') !== (per[0].expiresAt || ''));
+}
 function EffAccessRow({ t, notes }) {
-  const split = !!t.mixedTiers && (t.perDatabase || []).length > 1;
+  const endsDiffer = effEndsDiffer(t);
+  const split = (!!t.mixedTiers || endsDiffer) && (t.perDatabase || []).length > 1;
   return (
     <div className={'qh-eff-row' + (t.enabled === false ? ' is-off' : '')}>
       <div className="qh-eff-row-main">
         <span className="qh-eff-conn">{t.connectionId}</span>
-        <span className="qh-eff-dbs">{split ? <span className="qh-eff-mixed">Tier differs by database</span> : <EffDbs all={t.allDatabases} dbs={t.databases} />}</span>
+        <span className="qh-eff-dbs">{split ? <span className="qh-eff-mixed">{t.mixedTiers ? 'Tier differs by database' : 'End differs by database'}</span> : <EffDbs all={t.allDatabases} dbs={t.databases} />}</span>
         {!split && <TierBadge tier={t.tier} sm />}
         {t.enabled === false && <span className="qh-eff-off" title="Nobody reaches a disabled connection, whatever they are granted, until it is enabled again.">connection disabled</span>}
         {t.readOnlyEngine && <span className="qh-eff-src" title="This engine refuses every write, for everyone. So the row shows RO, whatever the grant says.">read-only engine</span>}
@@ -480,7 +487,7 @@ function effHashPerson() {
   if (!m) return '';
   try { return decodeURIComponent(m[1]); } catch (e) { return ''; }
 }
-Object.assign(window, { effHashPerson, effHowText });
+Object.assign(window, { effHashPerson, effHowText, effEndsDiffer });
 function EffectiveAccessView({ st, user }) {
   const full = !!(user && user.role === 'super');
   const [kind, setKind] = useEff('person');

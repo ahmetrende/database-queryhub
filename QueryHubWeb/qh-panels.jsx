@@ -2512,14 +2512,23 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
   // result.fetchPage. The prototype mock has no .rows/.fetchPage, so it always
   // falls through to the synchronous slice. Selection/copy read result.slice.
   const [rows, setRows] = React.useState(() => (isTable && result && result.slice) ? result.slice(0, pageSize) : []);
+  // The page whose rows are on screen. A failed fetch goes back to it, so the
+  // offset stays where the shown rows end and Next asks for the same page again.
+  const shownPageRef = React.useRef(0);
   React.useEffect(() => {
     if (!isTable) { setRows([]); return; }
     const loaded = (result.rows || []).length;
-    if (offset + pageSize <= loaded || !result.fetchPage) { setRows(result.slice(offset, pageSize)); return; }
+    if (offset + pageSize <= loaded || !result.fetchPage) {
+      setRows(result.slice(offset, pageSize)); shownPageRef.current = safePage; return;
+    }
     let alive = true;
     result.fetchPage(offset, pageSize)
-      .then(rs => { if (alive) setRows(rs); })
-      .catch(() => { if (alive) setRows(result.slice(offset, pageSize)); });
+      .then(rs => { if (alive) { setRows(rs); shownPageRef.current = safePage; } })
+      .catch(() => {
+        if (!alive) return;
+        setPage(shownPageRef.current);
+        if (onToast) onToast('Could not load that page. Try again.');
+      });
     return () => { alive = false; };
   }, [result, offset, pageSize, isTable]);
   const cols = isTable ? result.cols : [];
@@ -3031,7 +3040,9 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
     }
     if (n >= 2) sumInfo = { n, agg: qhResAggregate(vals) };
   }
-  const resNum = (x) => Number(x).toLocaleString('en-US', { maximumFractionDigits: 6 });
+  // A BigInt (an exact integer past 2^53, qhResExactInt) prints every digit.
+  const resNum = (x) => (typeof x === 'bigint' ? x.toLocaleString('en-US')
+    : Number(x).toLocaleString('en-US', { maximumFractionDigits: 6 }));
   const resShort = (t) => (String(t).length > 40 ? String(t).slice(0, 40) + '…' : String(t));
   const filterText = tools.filter ? String(tools.filter) : '';
   const peekPretty = peek ? qhPrettyJson(peek.value) : null;
@@ -3279,7 +3290,7 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
                     {grp.groups.map((g, gi) => (
                       <tr key={gi}>
                         {g.key.map((k, ki) => (
-                          <td key={ki} className={k === QH_GROUP_NULL ? 'qh-group-null' : undefined} title={k}>{k}</td>
+                          <td key={ki} className={(g.nulls ? g.nulls[ki] : k === QH_GROUP_NULL) ? 'qh-group-null' : undefined} title={k}>{k}</td>
                         ))}
                         <td className="qh-group-n">{g.count.toLocaleString()}</td>
                         {grpNum && <td className="qh-group-n">{g.sum == null ? '' : resNum(g.sum)}</td>}

@@ -1281,7 +1281,9 @@ function App() {
       const cs = entry ? entry.columns.map(c => c.name) : [];
       const cm = entry ? entry.columns.map(c => ({ name: c.name, type: c.type || '',
         nullable: typeof c.nullable === 'boolean' ? c.nullable : null, pk: !!c.pk, pii: !!c.pii,
-        fk: c.fk ? String(c.fk) : null, comment: c.comment ? String(c.comment) : null })) : [];
+        fk: c.fk ? String(c.fk) : null,
+        fkCols: Array.isArray(c.fkCols) && c.fkCols.length > 1 ? c.fkCols.map(String) : null,
+        comment: c.comment ? String(c.comment) : null })) : [];
       const ti = entry ? { schema: entry.schema || s || null, approxRows: entry.approxRows == null ? null : entry.approxRows,
         indexes: Array.isArray(entry.indexes) ? entry.indexes : [],
         comment: entry.comment ? String(entry.comment) : null } : null;
@@ -2120,7 +2122,7 @@ function App() {
       const planSchema = qhTabDefaultSchema(conn, tab.schema);
       const view = await qhApi.explain({ connectionId: tab.conn, databaseId: tab.db, sql: judged.text.trim(),
         ...(planSchema ? { defaultSchema: planSchema } : null) });
-      patch(activeId, { plan: view });
+      patch(activeId, { plan: view, planScope: qhPlanScope(tab.conn, tab.db, planSchema) });
       setResTab('plan');
     } catch (e) { pushToast((e && e.message) || 'Could not preview the plan.'); }
   };
@@ -2750,7 +2752,7 @@ function App() {
                 title="Drag to resize. Double-click to reset."><span /></div>
               <div style={{ height: resH, flexShrink: 0 }}>
                 <ResultsPanel colMeta={colMeta} tab={resTab} setTab={setResTab} result={tab.result} messages={tab.messages}
-                  audit={tab.audit} status={tab.status} awaitingDba={tab.awaitingDba} runMs={tab.runMs} onExport={exportResult} plan={tab.plan} onToast={pushToast} reqId={tab.reqId}
+                  audit={tab.audit} status={tab.status} awaitingDba={tab.awaitingDba} runMs={tab.runMs} onExport={exportResult} plan={qhPlanForScope(tab.plan, tab.planScope, qhPlanScope(tab.conn, tab.db, qhTabDefaultSchema(conn, tab.schema)))} onToast={pushToast} reqId={tab.reqId}
                   unmasked={resUnmasked} conn={resConn} onStatement={pickStatement} ranOn={tab.ranOn}
                   pending={tab.status === 'pending' ? { since: tab.submittedAt || null, expiresAt: tab.expiresAt || null } : null}
                   onWithdraw={cancelRun} outcome={tab.outcome || null} endNote={qhEndNote(tab.messages, tab.outcome)} onResubmit={() => resubmitFrom(tab)} slackEnabled={slackOn} timeline={tab.timeline || null}

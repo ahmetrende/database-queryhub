@@ -71,8 +71,8 @@ test('group: a numeric column adds sum, min and max, and skips text and NULL', (
   assert.equal(nul.sum, null);
   assert.equal(nul.min, null);
   assert.equal(nul.max, null);
-  // Without a numeric column a group has only key and count.
-  assert.deepEqual(Object.keys(T.qhGroupRows(COLS, ROWS, ['city']).groups[0]).sort(), ['count', 'key']);
+  // Without a numeric column a group has only key, count and the NULL flags.
+  assert.deepEqual(Object.keys(T.qhGroupRows(COLS, ROWS, ['city']).groups[0]).sort(), ['count', 'key', 'nulls']);
 });
 
 test('group: the list stops at 200 groups, distinct counts them all', () => {

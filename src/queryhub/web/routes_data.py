@@ -842,6 +842,7 @@ def db_schema(conn: str, dbname: str, claims: dict = Depends(deps.current_user))
     tables, views = [], []
     for tr in trows:
         fks = mapping.fk_map(tr.get("foreign_keys"))
+        fk_groups = mapping.fk_groups(tr.get("foreign_keys"))
         columns = []
         for c in cols_by_table.get(tr["id"], []):
             name = c["column_name"]
@@ -850,6 +851,8 @@ def db_schema(conn: str, dbname: str, claims: dict = Depends(deps.current_user))
                      "pii": name in pii_names}
             if name in fks:
                 entry["fk"] = fks[name]
+            if name in fk_groups:
+                entry["fkCols"] = fk_groups[name]
             # A comment goes out only when there is one: most columns have
             # none, and the payload of a large database stays small.
             if c.get("comment"):
