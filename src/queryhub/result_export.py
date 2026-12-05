@@ -15,10 +15,12 @@ an empty cell as NULL and says so in its first comment line.
 from __future__ import annotations
 
 import csv
+import io
 import json
 import re
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
+from typing import TypeVar
 
 _TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
 
@@ -83,7 +85,10 @@ def _check_columns(columns: list[str]) -> None:
         raise ValueError("columns must not be empty")
 
 
-def _fit(rows: Iterable[Sequence[str]], width: int) -> Iterator[list[str]]:
+_Cell = TypeVar("_Cell", str, "str | None")
+
+
+def _fit(rows: Iterable[Sequence[_Cell]], width: int) -> Iterator[list[_Cell]]:
     """Yield each row padded with "" or cut to exactly `width` cells."""
     for row in rows:
         cells = list(row[:width])
@@ -254,3 +259,67 @@ def stream_sql_insert(
             values = ", ".join(_sql_exact(v, i in row_nulls)
                                for i, v in enumerate(cells))
         yield (prefix + values + ");\n").encode("utf-8")
+
+
+def stream_delimited(columns: list[str], rows: Iterable[Sequence[str | None]],
+                     delimiter: str = ",", bom: bool = False) -> Iterator[bytes]:
+    """Yield a CSV (`delimiter=","`) or a TSV (`delimiter="\\t"`) file.
+
+    A None cell is written empty, as the stored CSV writes a NULL. A cell with
+    the delimiter, a quote or a line break is quoted, so Excel and other
+    readers keep it in one cell. `bom` puts a UTF-8 byte order mark in front,
+    so that Excel shows Turkish letters right."""
+    _check_columns(columns)
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=delimiter)
+    if bom:
+        yield b"\xef\xbb\xbf"
+    w.writerow(columns)
+    for cells in _fit(rows, len(columns)):
+        w.writerow(["" if c is None else c for c in cells])
+        if buf.tell() >= 1 << 16:
+            yield buf.getvalue().encode("utf-8")
+            buf.seek(0)
+            buf.truncate()
+    if buf.tell():
+        yield buf.getvalue().encode("utf-8")
+
+
+def stream_tsv(columns: list[str], rows: Iterable[Sequence[str | None]]) -> Iterator[bytes]:
+    """Yield a tab-separated file. See stream_delimited."""
+    return stream_delimited(columns, rows, delimiter="\t")
+
+
+def union_columns(headers: Iterable[Sequence[str]]) -> list[str]:
+    """Every column name of several results, once each, in first-seen order.
+
+    A run on several databases can return other columns on each database.
+    The combined table has the union. A cell of a column that a database
+    did not return is NULL."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for header in headers:
+        for name in header:
+            if name not in seen:
+                seen.add(name)
+                out.append(name)
+    return out
+
+
+class RowNulls:
+    """A NULL mask that the row generator fills one row at a time.
+
+    stream_json and stream_sql_insert read `nulls.get(row_no, ())` right after
+    they take row `row_no`. The generator of a combined table calls `put`
+    before it yields that row. `get` removes the entry, so the mask never holds
+    more than one row."""
+
+    def __init__(self) -> None:
+        self._rows: dict[int, set[int]] = {}
+
+    def put(self, row_no: int, cols: set[int]) -> None:
+        if cols:
+            self._rows[row_no] = cols
+
+    def get(self, row_no: int, default=()):
+        return self._rows.pop(row_no, default)

@@ -28,7 +28,7 @@ from collections.abc import Callable
 from typing import Any, Literal, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import (APIRouter, Depends, HTTPException, Request, WebSocket,
+from fastapi import (APIRouter, Depends, HTTPException, Query, Request, WebSocket,
                      WebSocketDisconnect)
 from fastapi.responses import FileResponse, StreamingResponse
 from starlette.background import BackgroundTask
@@ -1434,6 +1434,343 @@ def bundle_status(bundle_id: int, claims: dict = Depends(deps.current_user)):
     }
 
 
+# ---- combined results of a bundle (2026-12-05) ------------------------------
+#
+# A run on several databases returns one table per database. The operator
+# wants them as one table, as SSMS shows a multi-server query: the first
+# columns name the server and the database. The same table downloads as one
+# file in each export format, or as a ZIP with one file per database.
+#
+# Every byte comes from each item's stored, already PII-masked CSV, so these
+# routes can never show more than the single-result downloads. Only the person
+# who submitted the bundle can read it. Any other id gives 404, as with
+# GET /bundles/{id}.
+
+_BUNDLE_FORMATS = {
+    # format: (file extension, media type)
+    "csv": ("csv", "text/csv; charset=utf-8"),
+    "csv-bom": ("csv", "text/csv; charset=utf-8"),
+    "tsv": ("tsv", "text/tab-separated-values; charset=utf-8"),
+    "xlsx": ("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    "json": ("json", "application/json"),
+    "md": ("md", "text/markdown; charset=utf-8"),
+    "sql": ("sql", "application/sql"),
+}
+_FILE_PART_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _own_bundle(bundle_id: int, uid: str) -> dict:
+    b = db.fetch_one(
+        "SELECT id, kind FROM request_bundles "
+        "WHERE id = %s AND requester_slack_id = %s", (bundle_id, uid))
+    if b is None:
+        raise deps._error(404, "not_found", "No such bundle.")
+    return b
+
+
+def _bundle_sources(bundle_id: int, uid: str, statement: int) -> tuple[list[dict], list[dict]]:
+    """The items of a bundle that have a stored table, in position order.
+
+    Returns (sources, left_out). A source is one item with its server alias,
+    database, stored file, header and row count. `left_out` names each item
+    that ended well but has no table to show: a write, or a result that
+    expired. A failed item is in neither list: the page lists failures."""
+    rows = db.fetch_all(
+        "SELECT id, position, target_server_id, database_name, status, "
+        "       csv_file_path, row_count "
+        "FROM requests WHERE bundle_id = %s AND requester_slack_id = %s "
+        "ORDER BY position, id", (bundle_id, uid))
+    csv.field_size_limit(cfg.get_int("csv_size_mb_ceiling", 100) * 1024 * 1024)
+    sources: list[dict] = []
+    left_out: list[dict] = []
+    aliases: dict[int, str | None] = {}
+    for r in rows:
+        if r.get("status") != "completed":
+            continue
+        tid = r.get("target_server_id")
+        if tid is not None and tid not in aliases:
+            aliases[tid] = _alias_of(tid)
+        server = (aliases.get(tid) if tid is not None else None) or "-"
+        database = r.get("database_name") or "-"
+        base = {"queryId": str(r["id"]), "server": server, "database": database}
+        path = r.get("csv_file_path")
+        if not path:
+            left_out.append({**base, "reason": "no_table"})
+            continue
+        p = Path(path)
+        if not p.is_file():
+            left_out.append({**base, "reason": "expired"})
+            continue
+        members = _statement_members(p)
+        if statement > len(members):
+            left_out.append({**base, "reason": "no_table"})
+            continue
+        with _open_statement(p, statement) as fh:
+            reader = csv.reader(fh)
+            header = next(reader, None)
+            if header is None:
+                left_out.append({**base, "reason": "no_table"})
+                continue
+            if len(members) == 1 and r.get("row_count") is not None:
+                count = int(r["row_count"])
+            else:
+                count = sum(1 for _ in reader)
+        sources.append({**base, "path": p, "header": _dedup_cols(header),
+                        "rawHeader": header, "rows": count,
+                        "single": p.suffix.lower() == ".csv"})
+    return sources, left_out
+
+
+def _bundle_columns(sources: list[dict]) -> tuple[list[str], list[str], int]:
+    """(output header, union of result columns, databases with other columns)."""
+    union = result_export.union_columns(s["header"] for s in sources)
+    differ = sum(1 for s in sources if s["header"] != union)
+    return _dedup_cols(["server", "database", *union]), union, differ
+
+
+def _bundle_rows(sources: list[dict], union: list[str], statement: int,
+                 nulls: result_export.RowNulls | None = None,
+                 skip: int = 0, limit: int | None = None):
+    """Yield the combined rows: server, database, then one cell per union
+    column. A column that a database did not return gives None. With `nulls`,
+    each row's NULL cells (None, or a real NULL from the item's sidecar) are
+    put in the mask before the row is yielded."""
+    width = len(union)
+    out_no = 0
+    for s in sources:
+        if skip >= s["rows"]:
+            skip -= s["rows"]
+            continue
+        pos = {name: i for i, name in enumerate(s["header"])}
+        take = [pos.get(name) for name in union]
+        mask = result_export.null_mask(s["path"]) if (s["single"] and statement == 1) else None
+        with _open_statement(s["path"], statement) as fh:
+            reader = csv.reader(fh)
+            next(reader, None)
+            for row_no, rec in enumerate(reader):
+                if row_no < skip:
+                    continue
+                if limit is not None and out_no >= limit:
+                    return
+                row_nulls = mask.get(row_no, ()) if mask else ()
+                cells: list[str | None] = [s["server"], s["database"]]
+                null_at: set[int] = set()
+                for j in range(width):
+                    i = take[j]
+                    if i is None or i >= len(rec) or i in row_nulls:
+                        cells.append(None)
+                        null_at.add(j + 2)
+                    else:
+                        cells.append(rec[i])
+                if nulls is not None:
+                    nulls.put(out_no, null_at)
+                out_no += 1
+                yield cells
+        skip = 0
+
+
+@router.get("/bundles/{bundle_id}/results")
+def bundle_results(bundle_id: int, offset: int = 0, limit: int = 500, statement: int = 1,
+                   claims: dict = Depends(deps.current_user)):
+    """One page of the combined table of a bundle, for the "All results" view.
+
+    `cols` starts with `server` and `database`. Each row is a dict, as in
+    GET /queries/{id}/rows. A cell is null when the database did not return
+    that column, or when the stored result knows it is a NULL."""
+    deps.require_whitelisted(claims)
+    uid = claims["sub"]
+    b = _own_bundle(bundle_id, uid)
+    statement = max(1, int(statement))
+    offset = max(0, int(offset))
+    limit = max(1, min(int(limit), 2000))
+    sources, left_out = _bundle_sources(bundle_id, uid, statement)
+    cols, union, differ = _bundle_columns(sources)
+    rows = [dict(zip(cols, cells)) for cells in
+            _bundle_rows(sources, union, statement, skip=offset, limit=limit)]
+    total = sum(s["rows"] for s in sources)
+    return {
+        "bundleId": str(b["id"]),
+        "statement": statement,
+        "cols": cols,
+        "rows": rows,
+        "offset": offset,
+        "limit": limit,
+        "total": total,
+        "differentColumns": differ,
+        "items": [{"queryId": s["queryId"], "server": s["server"],
+                   "database": s["database"], "rows": s["rows"]} for s in sources],
+        "leftOut": left_out,
+    }
+
+
+def _bundle_file_name(server: str, database: str, ext: str, taken: set[str]) -> str:
+    """`<server>__<database>.<ext>`, safe for every file system, unique in the ZIP."""
+    stem = (_FILE_PART_RE.sub("_", server).strip("._") or "server") + "__" + \
+        (_FILE_PART_RE.sub("_", database).strip("._") or "database")
+    name, n = f"{stem}.{ext}", 2
+    while name in taken:
+        name, n = f"{stem}_{n}.{ext}", n + 1
+    taken.add(name)
+    return name
+
+
+def _write_rows_xlsx(columns: list[str], rows, out_path: str) -> None:
+    from openpyxl import Workbook
+    from ..executor import _xlsx_cell
+    wb = Workbook(write_only=True)
+    ws = wb.create_sheet("Result")
+    ws.append([_xlsx_cell(c) for c in columns])
+    for cells in rows:
+        ws.append([None if c is None else _xlsx_cell(c) for c in cells])
+    wb.save(out_path)
+
+
+def _bundle_stream(fmt: str, columns: list[str], rows,
+                   nulls: result_export.RowNulls | _ShiftNulls):
+    """The bytes of one combined or per-database file in a text format."""
+    if fmt in ("csv", "csv-bom"):
+        return result_export.stream_delimited(columns, rows, bom=fmt == "csv-bom")
+    if fmt == "tsv":
+        return result_export.stream_tsv(columns, rows)
+    if fmt == "json":
+        return result_export.stream_json(columns, rows, nulls=cast("Any", nulls))
+    if fmt == "sql":
+        return result_export.stream_sql_insert(columns, rows, nulls=cast("Any", nulls))
+    return result_export.stream_markdown(
+        columns, (["" if c is None else c for c in cells] for cells in rows))
+
+
+def _check_bundle_cap(total: int) -> None:
+    cap = max(1, cfg.get_int("result_export_max_rows", 100000))
+    if total > cap:
+        raise deps._error(
+            413, "too_large",
+            f"These results have {total:,} rows together. The limit is {cap:,}. "
+            "Download one file per database as CSV instead.")
+
+
+def _bundle_audit(sources: list[dict], claims: dict, bundle_id: int, fmt: str,
+                  shape: str) -> None:
+    for s in sources:
+        audit_mod.log(int(s["queryId"]), claims["sub"], claims.get("name"),
+                      "web_result_downloaded",
+                      {"format": fmt, "file": s["path"].name, "bundle": bundle_id,
+                       "shape": shape})
+
+
+@router.get("/bundles/{bundle_id}/results.{ext}")
+def bundle_results_file(bundle_id: int, ext: str,
+                        fmt_q: str = Query("csv", alias="format"),
+                        statement: int = 1,
+                        claims: dict = Depends(deps.current_user)):
+    """The combined table as one file, or one file per database in a ZIP.
+
+    `results.<format>` gives one file: csv, tsv, xlsx, json, md or sql, and
+    `results.csv?format=csv-bom` gives a CSV for Excel. `results.zip?format=`
+    gives a ZIP with one file per database, named `<server>__<database>.<ext>`.
+    `result_export_max_rows` caps the rows of all databases together. A ZIP of
+    plain CSV files has no cap, as a single CSV download has none."""
+    deps.require_whitelisted(claims)
+    uid = claims["sub"]
+    _own_bundle(bundle_id, uid)
+    statement = max(1, int(statement))
+    if ext == "zip":
+        fmt = fmt_q
+        shape = "zip"
+    else:
+        fmt = "csv-bom" if (ext == "csv" and fmt_q == "csv-bom") else ext
+        shape = "combined"
+    if fmt not in _BUNDLE_FORMATS:
+        raise deps._error(404, "not_found", "No such format.")
+    sources, _left_out = _bundle_sources(bundle_id, uid, statement)
+    if not sources:
+        raise deps._error(409, "conflict", "No database of this run returned a table.")
+    out_ext, media = _BUNDLE_FORMATS[fmt]
+
+    if shape == "combined":
+        _check_bundle_cap(sum(s["rows"] for s in sources))
+        cols, union, _differ = _bundle_columns(sources)
+        _bundle_audit(sources, claims, bundle_id, fmt, shape)
+        name = f"queryhub_bundle_{bundle_id}.{out_ext}"
+        if fmt == "xlsx":
+            fd, tmp_path = tempfile.mkstemp(prefix=f"qhb_{bundle_id}_", suffix=".xlsx")
+            os.close(fd)
+            try:
+                _write_rows_xlsx(cols, _bundle_rows(sources, union, statement), tmp_path)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.remove(tmp_path)
+                raise
+            return FileResponse(tmp_path, media_type=media, filename=name,
+                                background=BackgroundTask(os.remove, tmp_path))
+        nulls = result_export.RowNulls()
+        body = _bundle_stream(fmt, cols, _bundle_rows(sources, union, statement, nulls), nulls)
+        return StreamingResponse(
+            body, media_type=media,
+            headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    # One file per database. A ZIP of CSV files has no row cap, as a single
+    # CSV download has none.
+    if fmt not in ("csv", "csv-bom"):
+        _check_bundle_cap(sum(s["rows"] for s in sources))
+    _bundle_audit(sources, claims, bundle_id, fmt, shape)
+    fd, zip_path = tempfile.mkstemp(prefix=f"qhb_{bundle_id}_", suffix=".zip")
+    os.close(fd)
+    taken: set[str] = set()
+    try:
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for s in sources:
+                member = _bundle_file_name(s["server"], s["database"], out_ext, taken)
+                cols = s["header"]
+                union = cols
+                if fmt == "xlsx":
+                    fd2, x_path = tempfile.mkstemp(prefix=f"qhb_{bundle_id}_", suffix=".xlsx")
+                    os.close(fd2)
+                    try:
+                        _write_rows_xlsx(
+                            s["rawHeader"],
+                            (cells[2:] for cells in _bundle_rows([s], union, statement)),
+                            x_path)
+                        zf.write(x_path, member)
+                    finally:
+                        with contextlib.suppress(OSError):
+                            os.remove(x_path)
+                    continue
+                nulls = result_export.RowNulls()
+                body = _bundle_stream(
+                    fmt, s["rawHeader"] if fmt in ("csv", "csv-bom", "tsv") else cols,
+                    _shift_rows(_bundle_rows([s], union, statement, nulls)), _ShiftNulls(nulls))
+                with zf.open(member, "w") as out:
+                    for chunk in body:
+                        out.write(chunk)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(zip_path)
+        raise
+    return FileResponse(zip_path, media_type="application/zip",
+                        filename=f"queryhub_bundle_{bundle_id}_{fmt}.zip",
+                        background=BackgroundTask(os.remove, zip_path))
+
+
+def _shift_rows(rows):
+    """Drop the server and database cells: a per-database file does not need them."""
+    for cells in rows:
+        yield cells[2:]
+
+
+class _ShiftNulls:
+    """The NULL mask of `_shift_rows`: the same rows, two columns to the left."""
+
+    def __init__(self, inner: result_export.RowNulls) -> None:
+        self._inner = inner
+
+    def get(self, row_no: int, default=()):
+        got = self._inner.get(row_no, None)
+        if not got:
+            return default
+        return {c - 2 for c in got}
+
+
 @router.post("/queries/{request_id}/seen")
 def query_seen(request_id: int, claims: dict = Depends(deps.current_user)):
     """The requester has read this request after it ended.
@@ -2064,6 +2401,7 @@ _EXPORTS = {
     "json": (result_export.stream_json, "application/json"),
     "md": (result_export.stream_markdown, "text/markdown; charset=utf-8"),
     "sql": (result_export.stream_sql_insert, "application/sql"),
+    "tsv": (result_export.stream_tsv, "text/tab-separated-values; charset=utf-8"),
 }
 
 
@@ -2159,6 +2497,13 @@ def query_result_sql(request_id: int, statement: int | None = None,
                      claims: dict = Depends(deps.current_user)):
     """The stored result as INSERT statements for a placeholder table name."""
     return _export_response(request_id, statement, claims, "sql")
+
+
+@router.get("/queries/{request_id}/result.tsv")
+def query_result_tsv(request_id: int, statement: int | None = None,
+                     claims: dict = Depends(deps.current_user)):
+    """The stored result as a tab-separated file."""
+    return _export_response(request_id, statement, claims, "tsv")
 
 
 @router.get("/queries/{request_id}/result.xlsx")

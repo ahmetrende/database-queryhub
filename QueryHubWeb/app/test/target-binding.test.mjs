@@ -122,7 +122,7 @@ const PG = [{ id: 'a', engine: 'PostgreSQL 16', databases: [{ id: 'x' }] }];
 test('the fleet window says the tab schema is ignored, only when the tab has one', opts, async () => {
   const ui = mountFleet({ id: 't1', conn: 'a', db: 'x', sql: 'select 1', schema: 'sales' }, PG);
   await ui.flush();
-  assert.match(ui.doc.querySelector('.qh-fleetm-schema').textContent, /ignore the default schema of this tab \(sales\)/);
+  assert.match(ui.doc.querySelector('.qh-fleetm-schema').textContent, /ignores the default schema of this tab \(sales\)/);
   const none = mountFleet({ id: 't1', conn: 'a', db: 'x', sql: 'select 1' }, PG);
   await none.flush();
   assert.equal(none.doc.querySelector('.qh-fleetm-schema'), null);

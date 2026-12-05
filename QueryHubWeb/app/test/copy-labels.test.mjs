@@ -23,12 +23,14 @@ test('the action bar says Submit for DBA approval, Withdraw, and the new tier wo
   assert.match(app, /let primaryLabel = qhPrimaryLabel\(!!isSuper, autoApprove, selLines > 0\);/);
   assert.match(data, /return selection \? 'Submit selection for DBA approval' : 'Submit for DBA approval';/);
   assert.match(app, /status === 'running' \? 'Stop' : 'Withdraw'/);
-  assert.match(app, /const tierLabel = qhTierProse\(classify\.tier\);/);
+  assert.match(app, /const verdict = qhTierVerdict\(classify\.tier, dbTier, tierExceedsGrant, where\);/);
   assert.doesNotMatch(app, /'Submit for approval'|'Cancel request'|Schema \(DDL\)|Read\/Write/);
 });
 
-test('the batch dialog says deny', () => {
-  assert.match(app, /A DBA approves \(or denies\) the whole bundle/);
+// The web batch dialog left on 2026-12-05. The run on several databases says
+// deny in its own words.
+test('the run on several databases says one approval covers all', () => {
+  assert.match(app, /One SQL text on many databases\. One approval covers all of them\./);
 });
 
 test('the approval queue says Approve and run and Deny', () => {

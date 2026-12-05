@@ -2322,6 +2322,7 @@ function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDb
                     <button onClick={() => { setExp(false); onExport('xlsx'); }}>Download Excel (.xlsx)</button>
                     <button onClick={() => { setExp(false); onExport('csv-bom'); }}
                             title="A byte order mark makes Excel show accented letters right">Download CSV for Excel (.csv)</button>
+                    <button onClick={() => { setExp(false); onExport('tsv'); }}>Download TSV (.tsv)</button>
                     <button onClick={() => { setExp(false); onExport('json'); }}>Download JSON (.json)</button>
                     <button onClick={() => { setExp(false); onExport('md'); }}>Download Markdown table (.md)</button>
                     <button onClick={() => { setExp(false); onExport('sql'); }}
@@ -2384,7 +2385,7 @@ const QH_ENDED_TEXT = {
   withdrawn: 'You withdrew this request before it ran. Nothing ran.',
   expired: 'Nobody decided in time, so the request closed. Nothing ran. Submit it again if you still need it.',
   changes_requested: 'A DBA asked for changes. Nothing ran. Edit the SQL and submit it again.',
-  skipped: 'An earlier item of this fleet run failed, and the run stops at the first failure. Nothing ran here.',
+  skipped: 'An earlier item of this run failed, and the run stops at the first failure. Nothing ran here.',
 };
 // `note` is the DBA's own line from Messages ("Rejected by <name>: <note>"), for the
 // two outcomes where a DBA wrote one. Nothing is invented here: no line, no note.

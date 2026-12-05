@@ -476,10 +476,14 @@
   .qh-tab:has(.qh-tab-rename) { flex-shrink: 0; }
   .qh-tab-rename { flex-shrink: 0; }
   .qh-tab-dot.tier-none { background: var(--fg-tertiary); }
-  /* 2026-11-10: a PROD tab has a thin orange top line, in the colour of the
-     PROD env chip. Every other tab has no colour. The active marker (::after)
-     and the tier dot do not change. */
-  .qh-tab.is-prod::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--warning-solid-medium); pointer-events: none; }
+  /* 2026-12-05: a PROD tab has an orange tint and a 3 px orange top band, in
+     the colour of the PROD env chip. The 2 px line of 2026-11-10 read as a flat
+     rule. The tab keeps its width: no word is added. Every other tab has no
+     colour. The active marker (::after) and the tier dot do not change. */
+  .qh-tab.is-prod { background: var(--warning-adaptive-light); color: var(--warning-solid-strong); }
+  .qh-tab.is-prod:hover { background: var(--warning-adaptive-medium); }
+  .qh-tab.is-prod.is-active { background: var(--warning-adaptive-medium); color: var(--warning-solid-strong); }
+  .qh-tab.is-prod::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--warning-solid-medium); pointer-events: none; }
   [data-theme='dark'] .qh-tab.is-prod::before { background: var(--warning-solid-light); }
   .qh-ac-ed-pii { display: inline-flex; align-items: center; margin-left: 6px; vertical-align: -1px; color: var(--fg-warning); }
   .qh-tab-rename { width: 108px; font-family: inherit; font-size: 13px; font-weight: 500; color: var(--fg-primary); background: var(--bg-white); border: 1px solid var(--brand-green); border-radius: var(--r-2xs); padding: 1px 5px; outline: none; }
@@ -615,7 +619,6 @@
   .qh-target-prov { width: 24px; height: 14px; object-position: center; }
   .qh-target-eng { width: 16px; height: 16px; flex-shrink: 0; }
   .qh-target-db { font-weight: 500; color: var(--fg-secondary); min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .qh-target-tier { display: inline-flex; align-items: center; flex-shrink: 0; }
   .qh-ab-spacer { flex: 1 1 8px; min-width: 8px; }
   /* 2026-11-20 · Fit steps, measured in ActionBar (qhFitActionBar), smallest
      change first. `data-fit` lists the steps in force, so `~="2"` also holds at
@@ -642,8 +645,15 @@
 
   .qh-pii-chip { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: var(--r-full); white-space: nowrap; flex-shrink: 0;
     font-size: 12px; font-weight: 600; color: var(--fg-warning); background: var(--warning-adaptive-light); }
-  .qh-grant-warn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: var(--r-full); white-space: nowrap; flex-shrink: 0;
-    font-size: 12px; font-weight: 600; color: var(--fg-danger); background: var(--danger-adaptive-light); }
+  /* 2026-12-05: the "can I run this?" chip (qhTierVerdict). Green when the
+     grant covers the query, red when it does not. Words, not the tier code. */
+  .qh-sec-badge.qh-verdict { gap: 5px; padding: 4px 10px; font-family: var(--font-sans); font-weight: 600; }
+  .qh-verdict .qh-sec-label { font-weight: 600; opacity: 1; }
+  .qh-verdict.is-ok { color: var(--brand-solid-strong); background: var(--brand-adaptive-light); }
+  .qh-verdict.is-over { color: var(--fg-danger); background: var(--danger-adaptive-light); }
+  /* 2026-12-05: Explain and "Run on several databases" are framed secondary
+     buttons in the primary ink. Schedule and Save stay quiet. */
+  .qh-btn-ghost.qh-ab-framed { color: var(--fg-primary); }
   /* PII masking switch — super-admin only (MaskToggle in qh-app.jsx). Masked is
      the quiet default and keeps the PII chip's amber; unmasked is ringed and
      danger-tinted, because it has to stay legible for as long as real values are
@@ -3048,6 +3058,26 @@
   .qh-bpage-table .is-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .qh-bpage-detail { color: var(--fg-secondary); overflow-wrap: anywhere; min-width: 200px; }
   .qh-bpage-act { text-align: right; white-space: nowrap; }
+  .qh-bpage-tools { display: flex; align-items: center; gap: 8px; flex: none; }
+  .qh-bpage-note { max-width: 1100px; margin-top: 12px; font-size: 12.5px; color: var(--fg-secondary); }
+  .qh-bpage-view { display: inline-flex; gap: 2px; margin-top: 12px; padding: 2px; border-radius: 999px; background: var(--adaptive-medium); }
+  .qh-bpage-viewopt { height: 28px; padding: 0 14px; border: 0; border-radius: 999px; background: transparent; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--fg-secondary); cursor: pointer; }
+  .qh-bpage-viewopt.is-on { background: var(--bg-white); color: var(--fg-primary); box-shadow: 0 1px 2px rgba(31,34,41,0.12); }
+  .qh-bpage-viewopt:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--brand-adaptive-medium); }
+  .qh-fleetall-note { max-width: 1100px; margin-top: 12px; padding: 8px 12px; border-radius: var(--r-sm); font-size: 12.5px; color: var(--warning-solid-strong); background: var(--warning-adaptive-light); overflow-wrap: anywhere; }
+  .qh-fleetall-table td { white-space: nowrap; }
+  .qh-fleetall-key { font-weight: 500; }
+  .qh-fleetall-null { color: var(--fg-tertiary); font-style: italic; }
+  .qh-fleetall-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 1100px; margin-top: 8px; font-size: 12px; color: var(--fg-secondary); }
+  .qh-fleetall-pager { display: inline-flex; gap: 6px; }
+  .qh-fleetx-menu { min-width: 260px; }
+  .qh-fleetx-h { padding: 6px 10px 2px; font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--fg-tertiary); }
+  .qh-export-menu .qh-fleetx-item { display: flex; justify-content: space-between; gap: 12px; }
+  .qh-fleetx-item small { color: var(--fg-tertiary); font-size: 11px; }
+  .qh-fleetx-zip { display: flex; align-items: center; gap: 6px; padding: 4px 6px; }
+  .qh-fleetx-fmt { flex: 1; min-width: 0; height: 30px; font-size: 12.5px; }
+  .qh-export-menu .qh-fleetx-zipgo { width: auto; flex: none; font-weight: 600; }
+  .qh-fleetx-hint { padding: 2px 10px 6px; font-size: 11px; color: var(--fg-tertiary); }
   .qh-bpage-st, .qh-bpage-chip.is-ok, .qh-bpage-chip.is-bad, .qh-bpage-chip.is-skip, .qh-bpage-chip.is-run, .qh-bpage-chip.is-wait { border-color: transparent; }
   .qh-bpage-chip.is-on.is-ok, .qh-bpage-chip.is-on.is-bad, .qh-bpage-chip.is-on.is-skip, .qh-bpage-chip.is-on.is-run, .qh-bpage-chip.is-on.is-wait { border-color: currentColor; }
   .qh-bpage-st { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }

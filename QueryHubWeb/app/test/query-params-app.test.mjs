@@ -39,10 +39,8 @@ test('the setting is qh.params.v1, on by default', () => {
   assert.match(APP, /askParams=\{askParams\} onToggleAskParams=\{/);
 });
 
-test('batch and fleet refuse a tab with parameters', () => {
+test('a run on several databases refuses a tab with parameters', () => {
   assert.match(APP, /has parameters\. Run it on its own to fill them in\./);
-  const batch = between(APP, 'const submitBatch = ', 'const submitFleet = ');
-  assert.ok(batch.indexOf('paramsRefusal(') >= 0 && batch.indexOf('paramsRefusal(') < batch.indexOf('qhApi.submitBatch('));
   const fleet = between(APP, 'const submitFleet = ', 'const refreshScheduled');
   assert.ok(fleet.indexOf('paramsRefusal(') >= 0 && fleet.indexOf('paramsRefusal(') < fleet.indexOf('qhApi.submitBatch('));
 });
