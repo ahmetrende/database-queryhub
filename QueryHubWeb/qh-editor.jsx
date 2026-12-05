@@ -919,10 +919,19 @@ function qhSuggestInView(value, caret, schema, engineId, opts, varsOf) {
       // Index names from every table the catalog knows. PostgreSQL drops an
       // index by its schema-qualified name. SQL Server names the table after
       // ON instead, so the name goes in bare there. After a qualifier the
-      // name goes in bare too.
+      // name goes in bare too. After a qualifier (`archive.`) only the indexes
+      // of that schema are listed. On SQL Server the qualifier can also be the
+      // table (`DROP INDEX orders.ix`). A qualifier this reader cannot see (a
+      // quoted name) lists nothing, so no index of another schema is offered.
       const full = {};
+      const qualIx = dot ? prev : null;
       [schema.tableInfoQ, schema.tableInfo].forEach(map => Object.keys(map || {}).forEach(t => {
         const info = map[t];
+        if (dot) {
+          const own = String((info && info.schema) || '').toLowerCase();
+          const tbl = String(t).split('.').pop().toLowerCase();
+          if (!qualIx || !(own === qualIx || (engineId === 'mssql' && tbl === qualIx))) return;
+        }
         (info && Array.isArray(info.indexes) ? info.indexes : []).forEach(ix => {
           const nm = ix && ix.name ? String(ix.name) : '';
           if (!nm || full[nm] !== undefined) return;
@@ -2151,13 +2160,41 @@ function qhPairBackspace(value, caret, engineId) {
 // offsets into the text; `u` is a word in upper case.
 function qhSqlTokens(sql, keepComments) {
   const out = [];
-  const re = /(--[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|('(?:[^']|'')*'?)|("(?:[^"]|"")*"?|\[[^\]]*\]?)|(\$[A-Za-z_]*\$)|([A-Za-z_][A-Za-z0-9_$]*)|(\d+(?:\.\d+)?)|(\s+)|([\s\S])/g;
+  // A dollar-quote tag is a name without `$`: letters (any script), digits
+  // after the first character, `_`. `$1` is a parameter, not a tag.
+  const re = /(--[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|('(?:[^']|'')*'?)|("(?:[^"]|"")*"?|\[[^\]]*\]?)|(\$(?:[A-Za-z_\u0080-￿][A-Za-z0-9_\u0080-￿]*)?\$)|([A-Za-z_][A-Za-z0-9_$]*)|(\d+(?:\.\d+)?)|(\s+)|([\s\S])/g;
   let m;
   while ((m = re.exec(sql)) !== null) {
     const s = m.index;
+    if (m[1] != null && m[0].startsWith('/*')) {
+      // Block comments nest: /* a /* b */ c */ is one comment.
+      let depth = 0, j = s;
+      while (j < sql.length) {
+        if (sql[j] === '/' && sql[j + 1] === '*') { depth++; j += 2; continue; }
+        if (sql[j] === '*' && sql[j + 1] === '/') { depth--; j += 2; if (!depth) break; continue; }
+        j++;
+      }
+      re.lastIndex = j;
+      if (keepComments) out.push({ k: 'cmt', v: sql.slice(s, j), s, e: j, u: null });
+      continue;
+    }
     // `keepComments` (the Ctrl+Space list) keeps them as 'cmt' tokens.
     if (m[1] != null && keepComments) { out.push({ k: 'cmt', v: m[0], s, e: s + m[0].length, u: null }); continue; }
     if (m[1] != null || m[7] != null) continue;
+    if (m[5] != null && (m[0] === 'E' || m[0] === 'e') && sql[re.lastIndex] === "'") {
+      // An E'...' string: a backslash escapes the next character, so E'it\'s'
+      // is one string.
+      let j = re.lastIndex + 1;
+      while (j < sql.length) {
+        if (sql[j] === '\\') { j += 2; continue; }
+        if (sql[j] === "'") { if (sql[j + 1] === "'") { j += 2; continue; } j++; break; }
+        j++;
+      }
+      const e = Math.min(j, sql.length);
+      re.lastIndex = e;
+      out.push({ k: 'str', v: sql.slice(s, e), s, e, u: null });
+      continue;
+    }
     if (m[4] != null) {                       // a $tag$ … $tag$ string
       const close = sql.indexOf(m[4], re.lastIndex);
       const e = close < 0 ? sql.length : close + m[4].length;
@@ -3448,31 +3485,57 @@ const QH_JOIN_MAX = 8;
 const QH_JOIN_ON_MAX = 6;
 
 // The table and the column that a catalog `fk` value points at. The value is
-// 'table.col' or 'schema.table.col'. The schema is not compared.
+// 'table.col' or 'schema.table.col'. `schema` is null when the value has none.
 function qhJoinFkTarget(fk) {
   const p = String(fk || '').split('.');
   if (p.length < 2 || !p[p.length - 1] || !p[p.length - 2]) return null;
-  return { table: p[p.length - 2].toLowerCase(), col: p[p.length - 1] };
+  return { schema: p.length >= 3 && p[p.length - 3] ? p[p.length - 3].toLowerCase() : null,
+           table: p[p.length - 2].toLowerCase(), col: p[p.length - 1] };
 }
 
-// The join conditions between table a and table b, as { left, right, fk }.
-// `left` is a column of a and `right` a column of b. Foreign keys in either
-// direction come first. Same name and same type only when there is no foreign
-// key. A table with itself joins only on a foreign key.
-function qhJoinPairs(aName, aCols, bName, bCols) {
+// The ON condition of one qhJoinPairs item: every column pair, joined by AND.
+function qhJoinOnText(pr, leftLabel, rightLabel, quote) {
+  return (pr.on || [{ left: pr.left, right: pr.right }])
+    .map(x => leftLabel + '.' + quote(x.left) + ' = ' + rightLabel + '.' + quote(x.right)).join(' AND ');
+}
+
+// The join conditions between table a and table b, as { left, right, fk, on }.
+// `left` is a column of a and `right` a column of b. `on` holds every column
+// pair of a composite foreign key. Foreign keys in either direction come
+// first. Same name and same type only when there is no foreign key. A table
+// with itself joins only on a foreign key. `aSchema` and `bSchema` are the
+// schemas of the two tables when known: a foreign key that names another
+// schema is not used. A composite foreign key (the catalog `fkCols` of a
+// column) gives one item with all its pairs, or nothing when a pair is missing.
+function qhJoinPairs(aName, aCols, bName, bCols, aSchema, bSchema) {
   const an = String(aName).toLowerCase(), bn = String(bName).toLowerCase();
+  const as = aSchema ? String(aSchema).toLowerCase() : null, bs = bSchema ? String(bSchema).toLowerCase() : null;
   const find = (cols, n) => cols.find(c => c && String(c.name).toLowerCase() === String(n).toLowerCase());
   const out = [];
-  aCols.forEach(c => {
-    const t = c ? qhJoinFkTarget(c.fk) : null;
-    const o = (t && t.table === bn) ? find(bCols, t.col) : null;
-    if (o) out.push({ left: c.name, right: o.name, fk: true });
-  });
-  bCols.forEach(c => {
-    const t = c ? qhJoinFkTarget(c.fk) : null;
-    const o = (t && t.table === an) ? find(aCols, t.col) : null;
-    if (o) out.push({ left: o.name, right: c.name, fk: true });
-  });
+  // Foreign keys of `from` that point at the table `toName` in `toSchema`.
+  const fkOf = (from, to, toName, toSchema, flip) => {
+    const done = new Set();
+    from.forEach(c => {
+      const t = c ? qhJoinFkTarget(c.fk) : null;
+      if (!t || t.table !== toName) return;
+      if (t.schema && toSchema && t.schema !== toSchema) return;
+      const group = Array.isArray(c.fkCols) && c.fkCols.length > 1 ? c.fkCols : [c.name];
+      const key = group.map(n => String(n).toLowerCase()).sort().join(',');
+      if (done.has(key)) return;
+      done.add(key);
+      const on = [];
+      for (const g of group) {
+        const gc = find(from, g);
+        const gt = gc ? qhJoinFkTarget(gc.fk) : null;
+        const o = (gt && gt.table === t.table && gt.schema === t.schema) ? find(to, gt.col) : null;
+        if (!o) return;                                     // part of the key is missing
+        on.push(flip ? { left: o.name, right: gc.name } : { left: gc.name, right: o.name });
+      }
+      out.push({ left: on[0].left, right: on[0].right, fk: true, on });
+    });
+  };
+  fkOf(aCols, bCols, bn, bs, false);
+  fkOf(bCols, aCols, an, as, true);
   if (out.length || an === bn) return out;
   aCols.forEach(c => {
     if (!c || !c.type || String(c.name).toLowerCase() === 'id') return;
@@ -3548,7 +3611,11 @@ function qhJoinFrom(sc, endAt, schema) {
     const cols = qhRefLookup(r, sch, sch.tableMetaQ, sch.tableMeta);
     if (!Array.isArray(cols) || !cols.length) return null;
     const last = r.parts[r.parts.length - 1];
-    out.push({ name: qhFromUnquote(last), label: (r.alias || last).v, cols });
+    // The schema: as written, else the one schema the catalog knows for the name.
+    const q = r.parts.length === 1 ? qhLookupCi(sch.qualify, qhFromUnquote(last), last.k === 'qid') : null;
+    const schemaName = r.parts.length >= 2 ? qhFromUnquote(r.parts[r.parts.length - 2])
+      : (typeof q === 'string' ? q.slice(0, q.lastIndexOf('.')) : null);
+    out.push({ name: qhFromUnquote(last), label: (r.alias || last).v, cols, schema: schemaName });
   }
   return out;
 }
@@ -3692,8 +3759,8 @@ function qhJoinSuggestions(sql, caret, schema, engineId, rules) {
     from.forEach(r => {
       // A table already in FROM comes back only for its own foreign key.
       if (inFrom.has(nl) && r.name.toLowerCase() !== nl) return;
-      qhJoinPairs(n, cols, r.name, r.cols).forEach(pr => {
-        const text = name + ' ' + alias + ' ON ' + alias + '.' + quote(pr.left) + ' = ' + r.label + '.' + quote(pr.right);
+      qhJoinPairs(n, cols, r.name, r.cols, q ? q.slice(0, q.lastIndexOf('.')) : null, r.schema).forEach(pr => {
+        const text = name + ' ' + alias + ' ON ' + qhJoinOnText(pr, alias, r.label, quote);
         (pr.fk ? fkItems : nameItems).push({ text, label: text, type: 'join', fk: pr.fk, rank: pr.fk ? 0 : 1,
                                               typeRank: -1, start: sc.start });
       });
@@ -3720,8 +3787,8 @@ function qhJoinOnSuggestions(sql, caret, schema, engineId) {
   const lc = sc.typed.toLowerCase();
   const fkItems = [], nameItems = [];
   from.slice(0, -1).forEach(r => {
-    qhJoinPairs(nw.name, nw.cols, r.name, r.cols).forEach(pr => {
-      const text = nw.label + '.' + quote(pr.left) + ' = ' + r.label + '.' + quote(pr.right);
+    qhJoinPairs(nw.name, nw.cols, r.name, r.cols, nw.schema, r.schema).forEach(pr => {
+      const text = qhJoinOnText(pr, nw.label, r.label, quote);
       if (lc && !text.toLowerCase().startsWith(lc)) return;
       (pr.fk ? fkItems : nameItems).push({ text, label: text, type: 'join', fk: pr.fk, rank: pr.fk ? 0 : 1,
                                             typeRank: -1, start: sc.start });
@@ -3778,14 +3845,13 @@ function qhJoinScript(tables, schemaInfo, engineId) {
     pending.forEach(it => {
       let pick = null;
       for (const j of joined) {
-        const pairs = qhJoinPairs(it.t.name, it.cols, j.t.name, j.cols);
+        const pairs = qhJoinPairs(it.t.name, it.cols, j.t.name, j.cols, it.t.schema, j.t.schema);
         const fk = pairs.find(p => p.fk);
         if (fk) { pick = { j, p: fk }; break; }
         if (!pick && pairs.length) pick = { j, p: pairs[0] };
       }
       if (!pick) { left.push(it); return; }
-      lines.push('JOIN ' + it.ref + ' ' + it.alias + ' ON ' + it.alias + '.' + quote(pick.p.left)
-        + ' = ' + pick.j.alias + '.' + quote(pick.p.right));
+      lines.push('JOIN ' + it.ref + ' ' + it.alias + ' ON ' + qhJoinOnText(pick.p, it.alias, pick.j.alias, quote));
       joined.push(it);
       progress = true;
     });
@@ -7204,7 +7270,7 @@ Object.assign(window, { SqlEditor, EditorTabs, qhCodeView, qhVariablesAt, QH_AC_
   qhTextDiff, qhEditKind, qhUndoDoc, qhUndoRecord, qhUndoSeal, qhUndoStep, qhUndoForget,
   qhSqlTokens, qhStarExpansion, qhBlockerRanges, qhFromIsName, qhFromUnquote, qhReadFromList, qhFromEndFor, qhRefLookup,
   qhClTokOpen, qhColumnList, qhStopsAfterEdit, qhStatementTemplate, qhTemplateItem, qhTplParams, qhCteDefs, qhCteNamesAt, qhSelectOutCols, qhRelCols, qhInsertColsSlot, qhColItem, qhOutName, qhAcStep, qhStatementAt, qhBlankLineCuts, qhStatementAtBlank, qhAliasColumns, qhTabIsProd,
-  qhJoinSuggestions, qhJoinOnSuggestions, qhJoinPairs, qhJoinAlias, qhJoinScript, qhEachSelectScript, qhTreeMultiPick,
+  qhJoinSuggestions, qhJoinOnSuggestions, qhJoinPairs, qhJoinFkTarget, qhJoinOnText, qhJoinAlias, qhJoinScript, qhEachSelectScript, qhTreeMultiPick,
   QH_KW_PHRASES, QH_KW_ENGINE, qhKeywordsFor, qhKwPhrasesFor, qhKwPhraseFits, qhEngineIdReadOnly,
   QH_ALIAS_KEY, qhAliasOptsClean, qhAliasOptsLoad, qhAliasOptsSave, qhAliasRules, qhAliasBase, qhAutoAlias,
   qhNameInitials, qhExpandAllStars, qhApplyEdits, qhGroupByFill, qhGroupByItem, qhAcPage, QH_AC_MAX, QH_AC_PAGE, qhAcSizeLoad, QH_AC_SIZE_KEY,

@@ -248,12 +248,18 @@ function QhAiRow({ label, desc, children }) {
 
 const QH_AI_KIND_WORD = { anthropic: 'Anthropic API', openai: 'OpenAI-compatible API' };
 
-function QhAiProvider({ p, isDefault, sdk, busy, run, onTest, test }) {
+function QhAiProvider({ p, isDefault, sdk, busy, run, onTest, test, onReset }) {
   const [draft, setDraft] = React.useState({ name: p.name, baseUrl: p.baseUrl || '', models: (p.models || []).join(', ') });
+  // The card stays mounted across saves, so a key save keeps an unsaved Base
+  // URL edit. When the saved fields themselves change, the draft follows them.
+  const savedModels = (p.models || []).join(', ');
+  React.useEffect(() => { setDraft({ name: p.name, baseUrl: p.baseUrl || '', models: savedModels }); }, [p.name, p.baseUrl, savedModels]);
+  // A test result belongs to the settings it ran with: a change drops it.
+  const reset = (ok) => { if (ok && onReset) onReset(); return ok; };
   const [key, setKey] = React.useState('');
   const [ask, setAsk] = React.useState(null); // 'delete' | 'clear'
   const changed = draft.name !== p.name || draft.baseUrl !== (p.baseUrl || '') || draft.models !== (p.models || []).join(', ');
-  const save = () => run(api => api.adminAiProviderSave(p.id, { name: draft.name, baseUrl: draft.baseUrl, models: draft.models }), 'Provider saved.');
+  const save = () => run(api => api.adminAiProviderSave(p.id, { name: draft.name, baseUrl: draft.baseUrl, models: draft.models }), 'Provider saved.').then(reset);
   return (
     <div className="qh-ai-prov">
       <div className="qh-ai-provhead">
@@ -277,7 +283,7 @@ function QhAiProvider({ p, isDefault, sdk, busy, run, onTest, test }) {
         <input className="qh-input qh-ai-keyin" type="password" autoComplete="off" value={key} placeholder={p.keySet ? 'New API key' : 'API key'}
           onChange={e => setKey(e.target.value)} aria-label={'New API key for ' + p.name} />
         <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" disabled={busy || !key.trim()}
-          onClick={() => run(api => api.adminAiProviderSave(p.id, { apiKey: key.trim() }), 'API key saved.').then(ok => { if (ok) setKey(''); })}>Save key</button>
+          onClick={() => run(api => api.adminAiProviderSave(p.id, { apiKey: key.trim() }), 'API key saved.').then(ok => { if (ok) setKey(''); reset(ok); })}>Save key</button>
         {p.keySet && <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" disabled={busy} onClick={() => setAsk('clear')}>Clear key</button>}
       </div>
       <div className="qh-ai-provactions">
@@ -291,7 +297,7 @@ function QhAiProvider({ p, isDefault, sdk, busy, run, onTest, test }) {
       {ask === 'delete' && <InlineConfirm say={'Delete ' + p.name + ' and its API key?'} confirmLabel="Delete" danger busy={busy}
         onCancel={() => setAsk(null)} onConfirm={() => run(api => api.adminAiProviderDelete(p.id), 'Provider deleted.').then(() => setAsk(null))} />}
       {ask === 'clear' && <InlineConfirm say={'Clear the API key of ' + p.name + '? The assistant stops using it.'} confirmLabel="Clear key" danger busy={busy}
-        onCancel={() => setAsk(null)} onConfirm={() => run(api => api.adminAiProviderSave(p.id, { clearKey: true }), 'API key cleared.').then(() => setAsk(null))} />}
+        onCancel={() => setAsk(null)} onConfirm={() => run(api => api.adminAiProviderSave(p.id, { clearKey: true }), 'API key cleared.').then(ok => { setAsk(null); reset(ok); })} />}
     </div>
   );
 }
@@ -516,8 +522,9 @@ function AiAdminView({ st }) {
             <div className="qh-cfg-carddesc">One API key for each provider. QueryHub stores the key encrypted and never shows it again.</div>
           </div></div>
           {provs.length === 0 && <div className="qh-ai-empty">No provider yet. Add one below.</div>}
-          {provs.map(p => <QhAiProvider key={p.id + ':' + (p.keySetAt || '') + ':' + p.name} p={p} isDefault={p.id === s.defaultProvider}
-            sdk={data.anthropicSdk} busy={busy} run={run} onTest={() => test(p)} test={tests[p.id]} />)}
+          {provs.map(p => <QhAiProvider key={p.id} p={p} isDefault={p.id === s.defaultProvider}
+            sdk={data.anthropicSdk} busy={busy} run={run} onTest={() => test(p)} test={tests[p.id]}
+            onReset={() => setTests(t => { if (!t[p.id]) return t; const n = { ...t }; delete n[p.id]; return n; })} />)}
           <QhAiAddProvider presets={data.presets} busy={busy} run={run} />
         </div>
 

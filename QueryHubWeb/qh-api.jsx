@@ -318,6 +318,11 @@ const qhApi = {
   adminQueue:      ()     => qhFetch('/admin/queue'),
   adminDecision:   (id, b)=> qhFetch('/admin/queue/' + id + '/decision', { method: 'POST', body: JSON.stringify(b) }),
   adminBatchApprove:(ids) => qhFetch('/admin/queue/batch-approve', { method: 'POST', body: JSON.stringify({ ids }) }),
+  // One decision for every open item of one batch, all or nothing. A fleet
+  // run takes only this route: a single-item decision on it gets 409
+  // fleet_single_item, and batch-approve skips its items.
+  adminBundleDecision:(bundleId, b) => qhFetch('/admin/queue/bundles/' + encodeURIComponent(bundleId) + '/decision',
+    { method: 'POST', body: JSON.stringify(b) }),
   adminKillGet:    ()     => qhFetch('/admin/kill'),
   adminKillSet:    (b)    => qhFetch('/admin/kill', { method: 'POST', body: JSON.stringify(b) }),
   // The pauses, newest first: a bare list of {startedAt, by, message, endedAt,
@@ -531,7 +536,9 @@ function qhTimeAgo(iso) {
 // not a real time or is not in the future. `now` is for tests.
 function qhScheduleToISO(when, now) {
   const d = now == null ? new Date() : new Date(now);
-  if (when === 'In 1 hour') { d.setHours(d.getHours() + 1); return d.toISOString(); }
+  // One real hour (3,600,000 ms), not one wall-clock hour: on a daylight-saving
+  // change the wall clock repeats or skips an hour.
+  if (when === 'In 1 hour') return new Date(d.getTime() + 3600 * 1000).toISOString();
   if (when === 'Tonight 02:00') { d.setDate(d.getDate() + 1); d.setHours(2, 0, 0, 0); return d.toISOString(); }
   if (when === 'Tomorrow 09:00') { d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); return d.toISOString(); }
   const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/.exec(String(when == null ? '' : when).trim());

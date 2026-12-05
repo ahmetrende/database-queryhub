@@ -2064,6 +2064,13 @@ function qhAutoReach(eff) {
   });
   return out;
 }
+// The waiver the subject already holds on a form row: the same connection,
+// the same database (or "All databases") AND the same tier. The server
+// refuses only that: an RO waiver on a scope does not stop an RW waiver there.
+function qhAutoHeldWaiver(held, r, tier) {
+  return (held || []).find(a => a.connectionId === r.connectionId && (a.databaseId || '*') === (r.databaseId || '*')
+    && String(a.tier || 'RO').toUpperCase() === String(tier || 'RO').toUpperCase()) || null;
+}
 function AutoBulkForm({ st, actor, lockType, lockUser, lockName, existing, onDone }) {
   const conns = (st.connections || []).filter(c => c.enabled !== false);
   const teams = st.teams || [];
@@ -2131,7 +2138,7 @@ function AutoBulkForm({ st, actor, lockType, lockUser, lockName, existing, onDon
     : (a.user === subj && a.subjectType !== 'team'));
   const keyOf = (r) => r.connectionId + '/' + (r.databaseId || '*');
   const dupeIn = (r, i) => rows.findIndex(x => keyOf(x) === keyOf(r)) !== i;
-  const heldBy = (r) => held.find(a => a.connectionId === r.connectionId && (a.databaseId || '*') === (r.databaseId || '*'));
+  const heldBy = (r) => qhAutoHeldWaiver(held, r, useTier);
   const endWhy = autoEndWhy(end, maxDays);
   const bad = !subj || !reach || !rows.length || rows.some((r, i) => dupeIn(r, i) || heldBy(r)) || !!endWhy || busy;
   const endIso = endWhy ? null : expIso(end, null, maxDays);
@@ -4377,7 +4384,7 @@ function AddPersonDialog({ st, onClose, onAdded }) {
 // segmented control would be a second grouping idiom on one page.
 // `QH_TIER_WORD` / `qhTierWord` too (2026-10-21): the Roles screen and the
 // access editor say Read, Write and Schema from one table.
-Object.assign(window, { InlineConfirm, ConnOwnersForm, qhOwnTeamName, qhOwnTeamLabel, qhDbEffectiveOwner, qhDbOwnerText, qhDbOwnerRows, qhConnOwnerLabel, qhApproverScope, qhOwnerChangeSay, QH_OWN_NONE, QH_OWN_CONN, qhAccConnCols, qhAccConnStatus, qhAccListCols, qhAccGrantCols, qhAccAutoCols, qhAccScopeCols, qhAccPeopleCols, qhAccTiersSay, qhRoleOfRow, qhRoleOf, qhRoleLabel, qhPersonRoleCell, qhPersonStatus, qhHasNoTeam, qhPeopleRows, qhDupAddrList, DupAddressPanel, QH_PEOPLE_ROLE_RANK, AddPersonDialog, TeamMultiPick, AddpSeg, AddpDbPick, GrantsView, AutoView, ScopesView, TeamsView, ConnectionsView, FleetGrantsBlock, connHealthState, connBannerSay, scopeConnList, ScopeForm, SubjectAccessEditor, subjLabel, grantName, PersonPick, ExpiryPick, ExpiryNote, EndChip, EndPick, expIso, expBad, expForm, DbMultiPick, TierSelect, connLabel, AccGroupBy, qhAutoReach, QH_TIER_WORD, qhTierWord,
+Object.assign(window, { InlineConfirm, ConnOwnersForm, qhOwnTeamName, qhOwnTeamLabel, qhDbEffectiveOwner, qhDbOwnerText, qhDbOwnerRows, qhConnOwnerLabel, qhApproverScope, qhOwnerChangeSay, QH_OWN_NONE, QH_OWN_CONN, qhAccConnCols, qhAccConnStatus, qhAccListCols, qhAccGrantCols, qhAccAutoCols, qhAccScopeCols, qhAccPeopleCols, qhAccTiersSay, qhRoleOfRow, qhRoleOf, qhRoleLabel, qhPersonRoleCell, qhPersonStatus, qhHasNoTeam, qhPeopleRows, qhDupAddrList, DupAddressPanel, QH_PEOPLE_ROLE_RANK, AddPersonDialog, TeamMultiPick, AddpSeg, AddpDbPick, GrantsView, AutoView, ScopesView, TeamsView, ConnectionsView, FleetGrantsBlock, connHealthState, connBannerSay, scopeConnList, ScopeForm, SubjectAccessEditor, subjLabel, grantName, PersonPick, ExpiryPick, ExpiryNote, EndChip, EndPick, expIso, expBad, expForm, DbMultiPick, TierSelect, connLabel, AccGroupBy, qhAutoReach, qhAutoHeldWaiver, QH_TIER_WORD, qhTierWord,
   // The end of an auto-approve rule (2026-10-24).
   AUTO_TIER_SAY, autoMaxOf, endPicks, endDefault, endKeepable, expMaxDay, autoEndWhy, autoEndInit,
   // Team <-> company-SSO groups (2026-11-20).

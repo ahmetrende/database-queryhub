@@ -20,11 +20,32 @@ function qhResIsNumeric(v) {
   return QH_RES_NUM_RE.test(String(v).trim());
 }
 
+// Integer text (int8, numeric with no fraction). Past 2^53 a JavaScript number
+// loses digits, so such values compare and add as BigInt.
+const QH_RES_INT_RE = /^[+-]?\d+$/;
+// A BigInt as a plain number when the number is exact, else the BigInt.
+function qhResExactInt(b) {
+  const n = Number(b);
+  return Number.isSafeInteger(n) ? n : b;
+}
+
 // Negative, 0 or positive. Callers must not pass empty cells.
 function qhResCompareCells(a, b) {
   const an = qhResIsNumeric(a);
   const bn = qhResIsNumeric(b);
-  if (an && bn) return Number(String(a).trim()) - Number(String(b).trim());
+  if (an && bn) {
+    const ta = String(a).trim();
+    const tb = String(b).trim();
+    const na = Number(ta);
+    const nb = Number(tb);
+    if (QH_RES_INT_RE.test(ta) && QH_RES_INT_RE.test(tb)
+        && (!Number.isSafeInteger(na) || !Number.isSafeInteger(nb))) {
+      const x = BigInt(ta);
+      const y = BigInt(tb);
+      return x < y ? -1 : x > y ? 1 : 0;
+    }
+    return na - nb;
+  }
   if (an) return -1;
   if (bn) return 1;
   const sa = String(a);
@@ -84,7 +105,16 @@ function qhResMatcher(text, opts) {
     re.lastIndex = 0;
     let m;
     while ((m = re.exec(str)) !== null) {
-      if (m[0] === '') { re.lastIndex += 1; continue; }   // an empty match marks nothing
+      if (m[0] === '') {
+        // An empty match marks nothing. Step over one whole code point: with
+        // the `u` flag, an index inside a surrogate pair (an emoji) steps back
+        // to the pair start, and a step of one unit found the same match again.
+        const at = m.index;
+        const next = at + (re.unicode && str.codePointAt(at) > 0xFFFF ? 2 : 1);
+        if (next <= at || next > str.length) break;
+        re.lastIndex = next;
+        continue;
+      }
       out.push([m.index, m.index + m[0].length]);
       if (out.length >= QH_RES_MAX_HITS) break;
     }
@@ -154,16 +184,35 @@ function qhResAggregate(values) {
   let max = null;
   const seen = new Set();
   const texts = [];
+  // While every number is an integer, sum, min and max stay exact as BigInt.
+  let allInt = true;
+  let bigSum = BigInt(0);
+  let bigMin = null;
+  let bigMax = null;
   for (const v of values || []) {
     if (qhResIsEmpty(v)) continue;
     count += 1;
     seen.add(String(v).trim());
     if (!qhResIsNumeric(v)) { texts.push(String(v)); continue; }
-    const n = Number(String(v).trim());
+    const t = String(v).trim();
+    const n = Number(t);
     numeric += 1;
     sum += n;
     if (min === null || n < min) min = n;
     if (max === null || n > max) max = n;
+    if (allInt && QH_RES_INT_RE.test(t)) {
+      const b = BigInt(t);
+      bigSum += b;
+      if (bigMin === null || b < bigMin) bigMin = b;
+      if (bigMax === null || b > bigMax) bigMax = b;
+    } else {
+      allInt = false;
+    }
+  }
+  if (numeric > 0 && allInt) {
+    sum = qhResExactInt(bigSum);
+    min = qhResExactInt(bigMin);
+    max = qhResExactInt(bigMax);
   }
   const distinct = seen.size;
   if (numeric === 0) {
@@ -175,7 +224,7 @@ function qhResAggregate(values) {
     }
     return { count, numeric, sum: null, avg: null, min: null, max: null, distinct, tmin, tmax };
   }
-  return { count, numeric, sum, avg: sum / numeric, min, max, distinct, tmin: null, tmax: null };
+  return { count, numeric, sum, avg: Number(sum) / numeric, min, max, distinct, tmin: null, tmax: null };
 }
 
 // ---------------------------------------------------------------------------
@@ -649,29 +698,54 @@ function qhGroupRows(columns, rows, groupCols, numCol, types) {
   const map = new Map();
   src.forEach((row, i) => {
     const key = pick.map(c => text(cell(row, c), c));
-    const id = JSON.stringify(key);
+    // The id keeps a real NULL (JSON null) apart from the text '(null)'.
+    const nulls = pick.map(c => qhResIsNull(cell(row, c), ty[c]));
+    const id = JSON.stringify(pick.map((c, j) => (nulls[j] ? null : String(cell(row, c)))));
     let g = map.get(id);
     if (!g) {
-      g = { key, count: 0, first: i, n: 0, sum: 0, min: null, max: null };
+      g = { key, nulls, count: 0, first: i, n: 0, sum: 0, min: null, max: null,
+        allInt: true, bigSum: BigInt(0), bigMin: null, bigMax: null };
       map.set(id, g);
     }
     g.count += 1;
     if (num) {
       const v = cell(row, num);
       if (!qhResIsEmpty(v) && qhResIsNumeric(v)) {
-        const x = Number(String(v).trim());
+        const t = String(v).trim();
+        const x = Number(t);
         g.n += 1;
         g.sum += x;
         if (g.min === null || x < g.min) g.min = x;
         if (g.max === null || x > g.max) g.max = x;
+        // Integers stay exact as BigInt (int8 past 2^53).
+        if (g.allInt && QH_RES_INT_RE.test(t)) {
+          const b = BigInt(t);
+          g.bigSum += b;
+          if (g.bigMin === null || b < g.bigMin) g.bigMin = b;
+          if (g.bigMax === null || b > g.bigMax) g.bigMax = b;
+        } else {
+          g.allInt = false;
+        }
       }
     }
   });
+  const exact = (g, f, b) => (g.n && g.allInt ? qhResExactInt(b) : f);
   const all = [...map.values()].sort((a, b) => (b.count - a.count) || (a.first - b.first));
   const groups = all.slice(0, QH_GROUP_MAX).map(g => (num
-    ? { key: g.key, count: g.count, sum: g.n ? g.sum : null, min: g.min, max: g.max }
-    : { key: g.key, count: g.count }));
+    ? { key: g.key, nulls: g.nulls, count: g.count, sum: g.n ? exact(g, g.sum, g.bigSum) : null,
+      min: exact(g, g.min, g.bigMin), max: exact(g, g.max, g.bigMax) }
+    : { key: g.key, nulls: g.nulls, count: g.count }));
   return { groups, total: src.length, distinct: all.length };
+}
+
+// The Plan preview and its risk hints belong to the target, the database and
+// the default schema they were made for. After a change of any of the three
+// they are not shown: the tab shows "Press Explain" again.
+function qhPlanScope(connId, dbId, schema) {
+  return JSON.stringify([connId || null, dbId || null, schema || null]);
+}
+function qhPlanForScope(plan, planScope, scopeNow) {
+  return plan && planScope === scopeNow ? plan : null;
 }
 
 // Related rows through a foreign key (2026-11-20, P2.9). One SELECT on `table`
@@ -742,7 +816,9 @@ function qhRelatedFkTarget(fk) {
 }
 // The foreign keys of the result's table: [{ col, refTable, refCol }]. A
 // column counts only when the result returns it as it is. The referenced table
-// gets its schema when the catalog knows one place for the name.
+// keeps the schema of the foreign key. A foreign key without a schema gets one
+// only when the catalog knows one place for the name. Else it is left out: a
+// bare name would open the table that the search_path finds, maybe another one.
 function qhResultFks(sql, schema) {
   const r = qhResultRelMeta(sql, schema);
   if (!r) return [];
@@ -753,7 +829,8 @@ function qhResultFks(sql, schema) {
     const t = c && c.fk ? qhRelatedFkTarget(c.fk) : null;
     if (!t || !plain.has(String(c.name).toLowerCase())) return;
     const refTable = t.schema ? t.schema + '.' + t.table
-      : (typeof qualify[t.table] === 'string' ? qualify[t.table] : t.table);
+      : (typeof qualify[t.table] === 'string' ? qualify[t.table] : null);
+    if (!refTable) return;
     out.push({ col: String(c.name), refTable, refCol: t.col });
   });
   return out;
@@ -770,13 +847,19 @@ function qhResultRefs(sql, schema) {
   const info = sch.tableInfo && sch.tableInfo[r.parts[r.parts.length - 1]];
   const own = r.parts.length >= 2 ? r.parts[r.parts.length - 2] : (info && info.schema) || null;
   const qmap = sch.tableMetaQ && Object.keys(sch.tableMetaQ).length ? sch.tableMetaQ : (sch.tableMeta || {});
+  // The catalog has exactly one table of this name (the qualify value is a string).
+  const qk = Object.keys(sch.qualify || {}).find(x => x.toLowerCase() === name);
+  const uniqueName = qk !== undefined && typeof sch.qualify[qk] === 'string';
   const out = [];
   const seen = new Set();
   Object.keys(qmap).sort().forEach((k) => {
     (qmap[k] || []).forEach((c) => {
       const t = c && c.fk ? qhRelatedFkTarget(c.fk) : null;
       if (!t || t.table.toLowerCase() !== name) return;
-      if (t.schema && own && t.schema.toLowerCase() !== String(own).toLowerCase()) return;
+      // The schema must match exactly. A foreign key without a schema counts
+      // only when the catalog has one table of this name.
+      if (t.schema && (!own || t.schema.toLowerCase() !== String(own).toLowerCase())) return;
+      if (!t.schema && !uniqueName) return;
       if (!plain.has(t.col.toLowerCase())) return;
       const id = k + '|' + c.name + '|' + t.col;
       if (seen.has(id)) return;
@@ -787,7 +870,7 @@ function qhResultRefs(sql, schema) {
   return out.slice(0, 20);
 }
 
-Object.assign(window, { QH_GROUP_MAX, QH_GROUP_NULL, qhGroupRows, qhRelatedLiteral, qhRelatedIdent, qhRelatedSql, qhRelatedFkTarget,
+Object.assign(window, { QH_GROUP_MAX, QH_GROUP_NULL, qhGroupRows, qhPlanScope, qhPlanForScope, qhResExactInt, qhRelatedLiteral, qhRelatedIdent, qhRelatedSql, qhRelatedFkTarget,
   qhResultRelMeta, qhResultPlainCols, qhResultFks, qhResultRefs, qhResIsNull, qhResCapNote, qhResJsonKind, qhResJsonCell,
   QH_RES_MAX_ROWS, qhResCompareCells, qhResSortRows, qhResFilterRows,
   qhResAggregate, qhPrettyJson, qhUseResultView,

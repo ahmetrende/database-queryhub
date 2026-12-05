@@ -254,7 +254,7 @@ def test_parse_index_sql_server_forms():
 
 def test_fk_map():
     fks = [{"name": "x", "def": "FOREIGN KEY (session_id) REFERENCES event_mgmt.sessions(id) ON DELETE CASCADE"}]
-    assert mapping.fk_map(fks) == {"session_id": "sessions.id"}
+    assert mapping.fk_map(fks) == {"session_id": "event_mgmt.sessions.id"}
     assert mapping.fk_map(None) == {}
 
 

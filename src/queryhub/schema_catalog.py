@@ -72,7 +72,11 @@ SELECT
        FROM pg_index ix JOIN pg_class ci ON ci.oid = ix.indexrelid
       WHERE ix.indrelid = c.oid) AS indexes,
     (SELECT jsonb_agg(jsonb_build_object('name', con.conname,
-                                         'def', pg_get_constraintdef(con.oid))
+                                         'def', pg_get_constraintdef(con.oid),
+                                         'ref_schema', (SELECT rn.nspname
+                                                          FROM pg_class rc
+                                                          JOIN pg_namespace rn ON rn.oid = rc.relnamespace
+                                                         WHERE rc.oid = con.confrelid))
                       ORDER BY con.conname)
        FROM pg_constraint con
       WHERE con.conrelid = c.oid AND con.contype = 'f') AS foreign_keys,

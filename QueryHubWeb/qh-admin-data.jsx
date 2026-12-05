@@ -48,6 +48,13 @@ function qhGrantDbNames(g) {
   const dbs = (g.databases && g.databases.length) ? g.databases : ['*'];
   return dbs.includes('*') ? 'all databases' : dbs.join(', ');
 }
+// True when every item of one batch is in this queue: the server's count of
+// the batch (`bundleSize`) equals the rows here. Only then one decision for
+// the batch covers what the approver sees.
+function qhQueueBundleComplete(rows) {
+  const first = rows && rows[0];
+  return !!(first && first.bundleId && first.bundleSize != null && Number(first.bundleSize) === rows.length);
+}
 function qhGrantTarget(g) { return g.connectionId + ' / ' + qhGrantDbNames(g); }
 // What a grant that asked for auto-approve says after "Grant added" (PLA-1182).
 // A skipped waiver is named, because "asked for auto-approve, got none" reads
@@ -244,22 +251,48 @@ function useAdminState(pushToast, active, isAdminViewer) {
     if (e && e.code === 'kill_switch_on') loadKill();
   };
 
+  // One decision for every open item of one batch (POST /queue/bundles/:id/
+  // decision). All or nothing: a refusal changes no item.
+  const decideBundle = (bundleId, decision, note) =>
+    qhApi.adminBundleDecision(bundleId, { decision, note: note || null })
+      .then(r => { loadQueue(); loadAudit();
+        const n = r && Array.isArray(r.items) ? r.items.length : null;
+        pushToast && pushToast(decision === 'approve' ? 'Approved ' + (n == null ? 'the batch' : n + (n === 1 ? ' query' : ' queries')) + '.'
+          : decision === 'reject' ? 'Denied the whole batch. Submitter notified in Slack.'
+          : 'Change request for the whole batch sent to the submitter in Slack.'); })
+      .catch(e => fail(e, 'Decision failed.'));
   const decide = (id, decision, actor, note) => {
     qhApi.adminDecision(id, { decision, note: note || null })
       .then(() => { loadQueue(); loadAudit();
         pushToast && pushToast(decision === 'approve' ? 'Approved — running now. Submitter notified in Slack.'
           : decision === 'reject' ? 'Denied. Submitter notified in Slack.'
           : 'Change request sent to the submitter in Slack.'); })
-      .catch(e => fail(e, 'Decision failed.'));
+      .catch(e => {
+        // A fleet run takes one decision for all its items. A deny or a change
+        // request on one item goes to the whole run: nothing of it runs. An
+        // approve stays refused, because it would run more than was clicked.
+        const row = queue.find(x => x.id === id);
+        if (e && e.code === 'fleet_single_item' && decision !== 'approve' && row && row.bundleId) {
+          decideBundle(row.bundleId, decision, note);
+          return;
+        }
+        fail(e, 'Decision failed.');
+      });
   };
   const batchApprove = (ids) => {
     qhApi.adminBatchApprove(ids).then(r => { loadQueue(); loadAudit();
       pushToast && pushToast('Approved ' + (r && r.approved != null ? r.approved : ids.length) + ' queries.'); })
       .catch(e => fail(e, 'Batch approve failed.'));
   };
+  // A whole batch in the queue takes the batch route, so a fleet run is
+  // approved too: batch-approve skips fleet items and answered "Approved 0".
+  // A batch with items outside this queue keeps batch-approve for the items
+  // that are here.
   const approveBundle = (bundleId) => {
-    const ids = queue.filter(x => x.bundleId === bundleId).map(x => x.id);
-    if (ids.length) batchApprove(ids);
+    const rows = queue.filter(x => x.bundleId === bundleId);
+    if (!rows.length) return;
+    if (qhQueueBundleComplete(rows)) decideBundle(bundleId, 'approve');
+    else batchApprove(rows.map(x => x.id));
   };
   // RETURNS the answer (with `cancelledCount`, PLA-1592 U4b), or null after a
   // refusal that is already toasted. The screen says the count beside the
@@ -669,7 +702,7 @@ function useAdminState(pushToast, active, isAdminViewer) {
   return {
     queue, manualRuns, grants, grantsState, autoGrants, autoMaxDays, autoRequests, scopes, roles, rolesState, rolesEnforced, maskExemptions, maskMeta, people, teams, endpointReqs, accessDefaultDays, feedback, audit, metrics, connections: primaries, connectionRows: connections, killSwitch, config, peopleSync, peopleSyncState, loadPeopleSync, pushToast,
     loadError, loading, reload: reloadAll,
-    decide, batchApprove, approveBundle, toggleKill, killHistory,
+    decide, decideBundle, batchApprove, approveBundle, toggleKill, killHistory,
     addGrant, updateGrant, revokeGrant, setSubjectGrants, extendGrant, setAutoGrantEnabled,
     effectiveAccess, teamEffectiveAccess, copyAccess, resolvePerson, addPerson,
     addAutoGrant, addAutoGrants, updateAutoGrant, revokeAutoGrant, decideAutoRequest, closeManualRun,
@@ -696,4 +729,4 @@ function qhRoleTargetText(target, r) {
   return ex.length ? t + ', except ' + ex.join(', ') : t;
 }
 
-Object.assign(window, { useAdminState, qhAgo, qhFmt, qhIso, qhGrantTarget, qhGrantDbNames, qhGrantAutoSay, qhMaxTier, qhRoleTargetText, QH_METRICS });
+Object.assign(window, { useAdminState, qhQueueBundleComplete, qhAgo, qhFmt, qhIso, qhGrantTarget, qhGrantDbNames, qhGrantAutoSay, qhMaxTier, qhRoleTargetText, QH_METRICS });

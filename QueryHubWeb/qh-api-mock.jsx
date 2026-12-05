@@ -266,12 +266,12 @@ const MOCK_QUEUE = [
     submittedAt: isoAgo(1000 * 60 * 47), escalate: true,
     elevation: { source: 'admin', team: null, reason: 'Fleet admin since the reporting migration.', grantedBy: 'dba.amara', grantedByName: 'Amara Osei', grantedAt: isoAgo(1000 * 86400 * 120), expiresAt: null } },
   { id: 'q_8ec7', submitter: { name: 'Dana Kaur', initials: 'DK', slackId: 'U04AB12CD', trust: 88 },
-    connectionId: 'prod-main', databaseId: 'payments', env: 'production', tier: 'RW', bundleId: 'bnd_2041',
+    connectionId: 'prod-main', databaseId: 'payments', env: 'production', tier: 'RW', bundleId: 'bnd_2041', bundleSize: 2,
     sql: "DELETE FROM invoices\nWHERE status = 'draft'\n  AND created_at < now() - interval '90 days';",
     statements: 1, piiCols: [], estRows: 1180, estTables: ['invoices'], reason: 'Cleaning up stale draft invoices per finance request.',
     submittedAt: isoAgo(1000 * 60 * 38) },
   { id: 'q_8e90', submitter: { name: 'Dana Kaur', initials: 'DK', slackId: 'U04AB12CD', trust: 88 },
-    connectionId: 'prod-main', databaseId: 'users', env: 'production', tier: 'RW', bundleId: 'bnd_2041',
+    connectionId: 'prod-main', databaseId: 'users', env: 'production', tier: 'RW', bundleId: 'bnd_2041', bundleSize: 2,
     sql: "UPDATE users SET status = 'active'\nWHERE id IN (84213, 84500, 84611);",
     statements: 1, piiCols: [], estRows: 3, estTables: ['users'], reason: 'Reactivating 3 accounts after manual verification.',
     submittedAt: isoAgo(1000 * 60 * 39) },
@@ -2964,6 +2964,17 @@ const qhApi = {
     items.forEach(it => mockAudit('Approved query (batch)', it.submitter.name + ' · ' + it.connectionId + '/' + it.databaseId, 'approve', { tier: it.tier, query: it.sql, requestId: it.requestId || it.id }));
     return { approved: items.length };
   }, 320),
+  adminBundleDecision: (bundleId, b) => mockDelay(() => {
+    if (b.decision === 'approve' && ADMIN.kill.enabled) return mockFail(MOCK_KILL_APPROVE_SAY, 409, 'kill_switch_on');
+    const items = ADMIN.queue.filter(x => x.bundleId != null && String(x.bundleId) === String(bundleId));
+    if (!items.length) return mockFail('No such batch.', 404, 'not_found');
+    ADMIN.queue = ADMIN.queue.filter(x => !items.includes(x));
+    const label = b.decision === 'approve' ? 'Approved query (batch)' : b.decision === 'reject' ? 'Rejected query (batch)' : 'Requested changes (batch)';
+    items.forEach(it => mockAudit(label + (b.note ? ' · ' + b.note : ''), it.submitter.name + ' · ' + it.connectionId + '/' + it.databaseId,
+      b.decision === 'approve' ? 'approve' : b.decision === 'reject' ? 'reject' : 'changes', { tier: it.tier, query: it.sql, requestId: it.requestId || it.id }));
+    return { bundleId: String(bundleId), decision: b.decision,
+      items: items.map(it => ({ id: it.id, status: b.decision === 'approve' ? 'running' : b.decision === 'reject' ? 'rejected' : 'changes_requested' })) };
+  }, 320),
   adminKillGet: () => mockDelay(() => ({ ...ADMIN.kill }), 140),
   // POST /admin/kill needs the DBA level (PLA-1592 U4a) and answers
   // `cancelledCount`. The mock cancels 2 reads, so the sentence after the
@@ -4381,7 +4392,9 @@ function qhTimeAgo(iso) {
 // Same rule as qh-api.jsx: a preset, or a local "YYYY-MM-DD HH:MM" in the future.
 function qhScheduleToISO(when, now) {
   const d = now == null ? new Date() : new Date(now);
-  if (when === 'In 1 hour') { d.setHours(d.getHours() + 1); return d.toISOString(); }
+  // One real hour (3,600,000 ms), not one wall-clock hour: on a daylight-saving
+  // change the wall clock repeats or skips an hour.
+  if (when === 'In 1 hour') return new Date(d.getTime() + 3600 * 1000).toISOString();
   if (when === 'Tonight 02:00') { d.setDate(d.getDate() + 1); d.setHours(2, 0, 0, 0); return d.toISOString(); }
   if (when === 'Tomorrow 09:00') { d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); return d.toISOString(); }
   const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/.exec(String(when == null ? '' : when).trim());
