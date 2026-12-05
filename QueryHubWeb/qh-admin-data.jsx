@@ -684,4 +684,16 @@ function useAdminState(pushToast, active, isAdminViewer) {
   };
 }
 
-Object.assign(window, { useAdminState, qhAgo, qhFmt, qhIso, qhGrantTarget, qhGrantDbNames, qhGrantAutoSay, qhMaxTier, QH_METRICS });
+// The target of an approver role row with its database scope (2026-12-04).
+// The server sends `scopeDatabase` (a name or null) and `exceptDatabases` (a
+// list). "main-db / kyc" is one database. "main-db, except kyc" is every
+// database but those. A row without them reads as the whole connection.
+function qhRoleTargetText(target, r) {
+  const t = String(target == null ? '' : target);
+  const db = r && r.scopeDatabase;
+  if (db) return t + ' / ' + db;
+  const ex = (r && r.exceptDatabases) || [];
+  return ex.length ? t + ', except ' + ex.join(', ') : t;
+}
+
+Object.assign(window, { useAdminState, qhAgo, qhFmt, qhIso, qhGrantTarget, qhGrantDbNames, qhGrantAutoSay, qhMaxTier, qhRoleTargetText, QH_METRICS });

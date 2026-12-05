@@ -11,6 +11,13 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Upgrading
 
+- **Apply migration 229 before you restart.** It adds the `target_database_team` table,
+  three columns on `role_assignment` (`all_databases`, `scope_database_name`,
+  `excluded_databases`), four CHECK constraints, a rebuilt `role_assignment_live_uq` and
+  two triggers. Every existing role row keeps its meaning. With no override written, the
+  fleet run of `scripts/sync_team_approvers.py` plans no change. To roll back the code,
+  run `scripts/revoke_database_scoped_approvers.py --apply` first. See `docs/AUTH.md`
+  section 11.
 - **Apply migration 228 before you restart.** It adds the `service_idempotency` table
   and the settings `service_access_write` (off) and `service_write_max_per_hour` (20).
   Service writes stay off until an operator moves `service_access_write` through
@@ -38,6 +45,19 @@ frontend and the endpoints it calls are explicitly outside it.
   is off on every install, so a deploy never opens the door.
 
 ### Changed
+
+- **A database can have its own owner team.** A target has no owner or one owner, and
+  that team owns every database on it. An admin can give one database to another team on
+  the Connections screen. The lead of that team then approves the requests to that
+  database, and the lead of the target owner no longer does. A request with no database
+  on such a target goes to an admin. New API: `PUT /admin/connections/{conn}/owner`,
+  `PUT` and `DELETE /admin/connections/{conn}/databases/{db}/owner`. The connection rows
+  add `databaseOwners`. `POST /admin/connections/{conn}/owners` now answers 409 when the
+  target has an owner. See `docs/AUTH.md` section 11.
+
+  | Before | After |
+|---|---|
+  | ![The Owners dialog with a list of owner teams and an Add owner button.](docs/whatsnew/db-owners-before.png) | ![The Owners dialog with one owner team picker and a picker for each database, two of them set to another team.](docs/whatsnew/db-owners-after.png) |
 
 - **Admin lists filter and sort by column.** Every admin list uses one standard table:
   `useQhTable` and `QhTableHead` in `QueryHubWeb/qh-table.jsx`. Each column name has a
@@ -382,6 +402,15 @@ frontend and the endpoints it calls are explicitly outside it.
   database on the server. This covers Slack, the web UI and MCP.
 
 ### Fixed
+
+- **The server copy of the open tabs no longer holds passwords.** Workspace sync stored
+  the SQL of the open tabs as typed. So `ALTER ROLE app PASSWORD 'x'` in an open tab
+  reached the metadata database in plain text. Now the browser replaces each password
+  literal with `'***REDACTED***'` before it sends the workspace, and the server masks
+  again before it stores it. The tab in the same browser keeps the real text. A copy
+  that opens in another browser shows the mask, and QueryHub refuses to run it until
+  you type the password again. Copies that the server stored before this change keep
+  their text until the next save from that browser.
 
 - **A grant no longer enables a disabled person.** Every grant path set
   `requesters.enabled` back to true. So a grant reopened a person that an admin or the

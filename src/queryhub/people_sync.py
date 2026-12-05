@@ -499,13 +499,19 @@ def sync_lead_approvers(cur, team_ids: Iterable[int], gained: set[int],
     lead flags that just changed. A new lead gets the rows. A person who lost
     the flag loses them, unless another owning team still names them lead.
     Every other difference on the same target is reported and left alone,
-    because a person decides it."""
+    because a person decides it.
+
+    A team owns a target (`target_team`) or single databases on a target
+    (`target_database_team`, migration 229). Both kinds of target are read,
+    so a new lead of an override team gets the rows for those databases."""
     ids = sorted(set(team_ids))
     out: dict[str, list[str]] = {"added": [], "revoked": [], "left": []}
     if not ids:
         return out
-    cur.execute("SELECT DISTINCT target_id FROM target_team WHERE team_id = ANY(%s) "
-                " ORDER BY target_id", (ids,))
+    cur.execute("SELECT target_id FROM target_team WHERE team_id = ANY(%s) "
+                " UNION "
+                "SELECT target_id FROM target_database_team WHERE team_id = ANY(%s) "
+                " ORDER BY target_id", (ids, ids))
     targets = [r["target_id"] for r in cur.fetchall()]
     tier = owner_approvers.ceiling(cur)
     for target_id in targets:

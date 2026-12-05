@@ -30,7 +30,8 @@ ADMIN_DDL = {"mode": "ddl", "allowed_databases": None, "source": "admin_or_bypas
 
 SUPER = {"role": "admin", "scope_team_id": None, "all_teams": True,
          "scope_target_id": None, "all_targets": True, "max_tier": None,
-         "any_tier": True, "valid_until": None}
+         "any_tier": True, "valid_until": None, "all_databases": True,
+         "scope_database_name": None, "excluded_databases": []}
 
 
 @pytest.fixture
@@ -101,7 +102,8 @@ def test_a_super_admin_approves_all_of_their_own(admin):
 def test_a_scoped_approver_approves_none_of_their_own(admin):
     admin["roles"] = [{"role": "approver", "scope_team_id": None, "all_teams": True,
                        "scope_target_id": 1, "all_targets": False, "max_tier": "ro",
-                       "any_tier": False, "valid_until": None}]
+                       "any_tier": False, "valid_until": None, "all_databases": True,
+                       "scope_database_name": None, "excluded_databases": []}]
     adm = ra._effective_access_v2(UID)[2]
     assert adm["role"] == "approver" and adm["selfApproves"] == "none"
 

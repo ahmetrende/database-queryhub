@@ -43,7 +43,8 @@ OUT_OF_SCOPE_TARGET = 99
 def _role(role="admin", **over) -> dict:
     row = {"role": role, "scope_team_id": None, "all_teams": True,
            "scope_target_id": None, "all_targets": True, "max_tier": None,
-           "any_tier": True, "valid_until": None}
+           "any_tier": True, "valid_until": None, "all_databases": True,
+           "scope_database_name": None, "excluded_databases": []}
     row.update(over)
     return row
 

@@ -61,7 +61,11 @@ function RoleSentence({ r }) {
   const allTargets = r.allTargets != null ? r.allTargets : !r.scopeTargetId;
   const anyTier = r.anyTier != null ? r.anyTier : !r.maxTier;
   const tier = anyTier ? <b>at any tier</b> : <b>up to {qhTierWord(r.maxTier)}</b>;
-  const on = allTargets ? null : (r.scopeTargetName || r.scopeTargetId);
+  // A database-scoped approver row names its database ("main-db / kyc") or the
+  // databases it skips ("main-db, except kyc"), so it never reads as the whole
+  // connection (2026-12-04). qhRoleTargetText is in qh-admin-data.jsx.
+  const target = r.scopeTargetName || r.scopeTargetId;
+  const on = allTargets ? null : (window.qhRoleTargetText ? window.qhRoleTargetText(target, r) : target);
   const team = allTeams ? null : (r.scopeTeamName || r.scopeTeamId);
   let body;
   if (r.role === 'admin') {

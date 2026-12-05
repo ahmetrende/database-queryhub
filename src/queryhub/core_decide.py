@@ -207,7 +207,8 @@ class BundleConflict(BundleRefused):
 
 # What the lock reads: the state, and every column `admins.can_approve` reads.
 _BUNDLE_COLS = ("id, status, scheduled_for, requester_slack_id, decided_by_slack_id, "
-                "decided_by_name, query, target_server_id, engine, required_tier")
+                "decided_by_name, query, target_server_id, database_name, engine, "
+                "required_tier")
 
 
 def _settled_at_submit(row: dict) -> bool:

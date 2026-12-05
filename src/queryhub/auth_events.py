@@ -443,6 +443,14 @@ def build_notifications(
                 f" for team #{row.get('scope_team_id')}"
         elif not row.get("all_targets"):
             where = f" on `{alias_of(row.get('scope_target_id'))}`"
+        # Migration 229: the database scope of an approver row. `.get` is
+        # for the text only: an outbox row from before the migration has no
+        # such key, and it means the whole target.
+        if row.get("scope_database_name"):
+            where += f" / `{row['scope_database_name']}`"
+        elif row.get("excluded_databases"):
+            where += ", except " + ", ".join(
+                f"`{d}`" for d in sorted(row["excluded_databases"]))
         label = _ROLE_LABEL.get(role, role)
         if op == "INSERT":
             if new.get("revoked_at"):
@@ -458,7 +466,10 @@ def build_notifications(
             changes.append(f"you may now approve up to "
                            f"*{(new.get('max_tier') or 'anything').upper()}*")
         if old.get("scope_team_id") != new.get("scope_team_id") or \
-                old.get("scope_target_id") != new.get("scope_target_id"):
+                old.get("scope_target_id") != new.get("scope_target_id") or \
+                old.get("scope_database_name") != new.get("scope_database_name") or \
+                sorted(old.get("excluded_databases") or []) != \
+                sorted(new.get("excluded_databases") or []):
             changes.append("your scope changed")
         if not changes:
             return []

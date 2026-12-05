@@ -3247,103 +3247,244 @@ function ConnectionForm({ st, init, mode, onDone, canSuper }) {
   );
 }
 
-// Which teams own a connection (CODE 2026-10-05 (g)). The lead of each owner
-// team approves the requests sent to it, from any requester, up to the fleet's
-// ceiling. The server runs that reconcile for this one connection on each
-// change, so the result line can say who gained or lost approval.
-// A synced owner names its sync and has no Remove: the sync adds it again on
-// its next run.
+// ---------- Owners: one team per connection, database overrides (2026-12-04) ----------
+// A connection has no owner team or one owner team. That team owns every
+// database on the connection, new ones too. A database set to another team is
+// an override: that team owns that database. Three legacy connections still
+// have two owner teams. The helpers below are pure, so tests load them.
+function qhOwnTeamName(t) {
+  return t ? String(t.displayName || t.name || (t.id == null ? '' : t.id)) : '';
+}
+// "Team One (Lead Name)". Several leads join with ", ". No lead says so,
+// because the lead of an owner team is the approver.
+function qhOwnTeamLabel(t) {
+  if (!t) return '';
+  const leads = (t.leads || []).map(l => (l && typeof l === 'object' ? (l.name || l.id) : l)).filter(Boolean);
+  return qhOwnTeamName(t) + ' (' + (leads.length ? leads.join(', ') : 'no lead') + ')';
+}
+const qhDbNameOf = (d) => (d && typeof d === 'object' ? String(d.name || d.id || '') : String(d == null ? '' : d));
+// Who owns one database of a connection. `conn` has `owners` and
+// `databaseOwners`. An override wins. Otherwise the database inherits the
+// connection owner (or both legacy owners, or none).
+function qhDbEffectiveOwner(conn, dbName) {
+  const c = conn || {};
+  const o = (c.databaseOwners || []).find(x => x && x.database === dbName);
+  if (o) return { inherited: false, team: o.team || null, teams: o.team ? [o.team] : [], syncedFrom: o.syncedFrom || null };
+  const owners = c.owners || [];
+  return { inherited: true, team: owners[0] || null, teams: owners, syncedFrom: null };
+}
+// The owner text of one database. An inherited owner names the connection.
+function qhDbOwnerText(eff) {
+  if (!eff) return 'No owner';
+  if (!eff.inherited) return qhOwnTeamName(eff.team) || 'No owner';
+  if (!eff.teams.length) return 'No owner';
+  return eff.teams.map(qhOwnTeamName).join(', ') + (eff.teams.length > 1 ? ' (connection owners)' : ' (connection owner)');
+}
+// One row per database of the catalog, then each override whose database is
+// not in the catalog. `databases` holds names or { name } objects.
+function qhDbOwnerRows(databases, databaseOwners) {
+  const names = (databases || []).map(qhDbNameOf).filter(Boolean);
+  const rows = names.map(n => ({ database: n, inCatalog: true }));
+  (databaseOwners || []).forEach(o => {
+    if (o && o.database && names.indexOf(o.database) < 0) rows.push({ database: o.database, inCatalog: false });
+  });
+  return rows;
+}
+// The Owner cell of the connection list: the owner teams, and a count of the
+// database overrides with a hover text that names each one.
+function qhConnOwnerLabel(c) {
+  if (!c || c.replicaOf) return { owners: [], overrides: 0, more: '', title: '' };
+  const ovr = c.databaseOwners || [];
+  return {
+    owners: c.owners || [],
+    overrides: ovr.length,
+    more: ovr.length ? '+' + qhCount(ovr.length, 'database override') : '',
+    title: ovr.map(o => o.database + ': ' + qhOwnTeamName(o.team)).join('\n'),
+  };
+}
+// The databases one approver line reaches: "all databases", "all databases
+// except kyc, x" or "only kyc".
+function qhApproverScope(a) {
+  if (!a) return 'all databases';
+  if (a.database) return 'only ' + a.database;
+  const ex = a.exceptDatabases || [];
+  return ex.length ? 'all databases except ' + ex.join(', ') : 'all databases';
+}
+// The result line after an owner change. `r` is the write response.
+// Warnings come apart, so the dialog can show them in the warning colour.
+function qhOwnerChangeSay(r, connName) {
+  const c = (r && r.changed) || {};
+  const lines = (r && r.approvers) || [];
+  const scopeOf = (n) => {
+    const s = lines.filter(a => a.name === n).map(qhApproverScope);
+    return s.length ? ' (' + s.join(' and ') + ')' : '';
+  };
+  const tier = c.maxTier || 'RO';
+  const added = c.approversAdded || [], changed = c.approversChanged || [], revoked = c.approversRevoked || [];
+  const out = [];
+  if (added.length) out.push(added.map(n => n + scopeOf(n)).join(', ') + ' can approve ' + tier + ' requests to ' + connName + ' now.');
+  if (changed.length) out.push('The databases that ' + changed.map(n => n + scopeOf(n)).join(', ') + ' can approve changed.');
+  if (revoked.length) out.push(revoked.join(', ') + ' cannot approve requests to ' + connName + ' now.');
+  if (!out.length) out.push('The approvers did not change.');
+  (c.overridesRemoved || []).forEach(db => out.push('QueryHub removed the override on ' + db + '. The connection owner owns it now.'));
+  return { text: out.concat(c.notes || []).join(' '), warnings: (c.warnings || []).slice() };
+}
+const QH_OWN_NONE = '__none';   // the "No owner" choice of the owner picker
+const QH_OWN_CONN = '__conn';   // the "Owner of the connection" choice of a database
+
+// The Owners dialog (2026-12-04). A choice saves at once: no Save button.
+// The owner picker sets the one owner team or "No owner". "No owner" asks
+// first through `InlineConfirm`, because the lead of that team stops approving.
+// Each database row has its own picker. Its first choice, "Owner of the
+// connection", removes the override. It never offers the connection owner's
+// team, because the server refuses an override to it. A synced owner or a
+// synced override is read-only: its sync writes it again on the next run.
 function ConnOwnersForm({ st, conn, onDone }) {
-  const [data, setData] = React.useState(null);     // { owners, approvers, teams, maxTier }
-  const [pick, setPick] = React.useState('');
+  const [data, setData] = React.useState(null);     // the GET .../owners answer
   const [busy, setBusy] = React.useState(false);
-  const [msg, setMsg] = React.useState(null);       // { ok, text }
+  const [msg, setMsg] = React.useState(null);       // { ok, text, warnings }
+  const [rowMsg, setRowMsg] = React.useState({});   // { [database]: { ok, text } }
+  const [askNone, setAskNone] = React.useState(false);
   React.useEffect(() => {
     let live = true;
     qhApi.adminConnectionOwners(conn.id)
       .then(r => { if (live) setData(r); })
-      .catch(e => { if (live) setMsg({ ok: false, text: (e && e.message) || 'Could not load the owners.' }); });
+      .catch(e => { if (live) setMsg({ ok: false, text: (e && e.message) || 'Could not load the owners.', warnings: [] }); });
     return () => { live = false; };
   }, [conn.id]);
-  const said = (r) => {
-    const c = r.changed || {};
-    const out = [];
-    if ((c.approversAdded || []).length) out.push(c.approversAdded.join(', ') + ' can approve ' + (c.maxTier || 'RO') + ' requests to ' + conn.name + ' now.');
-    if ((c.approversRevoked || []).length) out.push(c.approversRevoked.join(', ') + ' cannot approve requests to ' + conn.name + ' now.');
-    if (!out.length) out.push('The approvers did not change.');
-    return out.concat(c.notes || []).join(' ');
-  };
-  const run = (p) => {
+  // One write at a time. `db` names the database row that shows Saved or
+  // Not saved. The result line under the dialog says who approves what now.
+  const run = (p, db) => {
     setBusy(true); setMsg(null);
+    if (db) setRowMsg(m => { const n = { ...m }; delete n[db]; return n; });
     p.then(r => {
-      setData(d => ({ ...d, owners: r.owners, approvers: r.approvers }));
-      setMsg({ ok: true, text: said(r) }); setPick('');
+      setData(d => ({ ...d, owners: r.owners || [], databaseOwners: r.databaseOwners || [], approvers: r.approvers || [] }));
+      setMsg({ ok: true, ...qhOwnerChangeSay(r, conn.name) });
+      if (db) setRowMsg(m => ({ ...m, [db]: { ok: true, text: 'Saved' } }));
       st.reloadConnections && st.reloadConnections();
     })
-      .catch(e => setMsg({ ok: false, text: (e && e.message) || 'Nothing changed.' }))
+      .catch(e => {
+        const text = (e && e.message) || 'Nothing changed.';
+        if (db) setRowMsg(m => ({ ...m, [db]: { ok: false, text: 'Not saved: ' + text } }));
+        else setMsg({ ok: false, text, warnings: [] });
+      })
       .finally(() => setBusy(false));
   };
   const owners = (data && data.owners) || [];
-  const owned = owners.map(o => String(o.id));
-  const choices = ((data && data.teams) || []).filter(t => owned.indexOf(String(t.id)) < 0);
-  const add = () => {
-    const team = choices.find(t => String(t.id) === pick);
-    if (team) run(qhApi.adminAddConnectionOwner(conn.id, team.id));
+  const teams = (data && data.teams) || [];
+  const dbOwners = (data && data.databaseOwners) || [];
+  const ownerIds = owners.map(o => String(o.id));
+  const ownerSynced = owners.find(o => o.syncedFrom);
+  const ownerValue = owners.length === 1 ? String(owners[0].id) : owners.length === 0 ? QH_OWN_NONE : '';
+  // A team that holds an override says so: picking it as the owner removes
+  // that override (the server does it and reports it).
+  const ovrOf = (id) => dbOwners.filter(o => o.team && String(o.team.id) === String(id)).map(o => o.database);
+  const ownerOpts = [{ value: QH_OWN_NONE, label: 'No owner' }].concat(teams.map(t => {
+    const held = ovrOf(t.id);
+    return { value: String(t.id), label: qhOwnTeamLabel(t), hint: held.length ? 'owns ' + held.join(', ') : undefined };
+  }));
+  const pickOwner = (v) => {
+    if (busy || v === ownerValue) return;
+    if (v === QH_OWN_NONE) { setAskNone(true); return; }
+    setAskNone(false);
+    run(qhApi.adminSetConnectionOwner(conn.id, v));
   };
-  const [askOwner, setAskOwner] = React.useState(null);   // the owner whose inline confirm is open
-  const remove = (o) => setAskOwner(x => (x === o.id ? null : o.id));
-  const doRemove = (o) => {
-    setAskOwner(null);
-    run(qhApi.adminRemoveConnectionOwner(conn.id, o.id));
+  const doNone = () => { setAskNone(false); run(qhApi.adminSetConnectionOwner(conn.id, null)); };
+  // The database picker never lists the connection owner's team.
+  // Its first choice names the owner that the database follows without an override.
+  const connOwnerOpt = 'From connection: ' + (owners.length ? owners.map(qhOwnTeamName).join(', ') : 'none');
+  const dbOpts = [{ value: QH_OWN_CONN, label: connOwnerOpt }]
+    .concat(teams.filter(t => ownerIds.indexOf(String(t.id)) < 0).map(t => ({ value: String(t.id), label: qhOwnTeamLabel(t) })));
+  const pickDb = (db, v, ovr) => {
+    if (busy) return;
+    if (v === QH_OWN_CONN) { if (ovr) run(qhApi.adminRemoveDatabaseOwner(conn.id, db), db); return; }
+    if (ovr && ovr.team && String(ovr.team.id) === v) return;
+    run(qhApi.adminSetDatabaseOwner(conn.id, db, v), db);
   };
+  const rows = data ? qhDbOwnerRows(data.databases, dbOwners) : [];
+  const connLike = { owners, databaseOwners: dbOwners };
   return (
     <QhModal onClose={busy ? (() => {}) : onDone}>
       <div className="qh-modal-head">
         <div>
           <div className="qh-modal-title">Owners of {conn.name}</div>
-          <div className="qh-modal-sub">The lead of each owner team approves requests to this connection, from any requester, up to {(data && data.maxTier) || 'RO'}.</div>
+          <div className="qh-modal-sub">The lead of the owner team approves requests to its databases, from any requester, up to {(data && data.maxTier) || 'RO'}. A choice saves at once.</div>
         </div>
         <button className="qh-icon-btn" onClick={onDone} aria-label="Close"><AIcon.x /></button>
       </div>
       <div className="qh-modal-body">
         {!data ? (msg ? <div className="qh-expiry is-exp">{msg.text}</div> : <span className="qh-spin" />) : (<>
-          <div className="qh-field-lbl">Owner teams</div>
+          <div className="qh-field-lbl">Owner team</div>
           <div className="qh-owner-list">
-            {owners.length === 0 && <div className="qh-muted">No team owns this connection. No team lead approves its requests.</div>}
-            {owners.map(o => (
-              <React.Fragment key={o.id}>
-              <div className="qh-owner-row">
-                <b>{o.displayName}</b>{' '}
-                {o.syncedFrom
-                  ? <span className="qh-muted" title={'The ' + o.syncedFrom + ' sync maintains this owner. Change it in that sync.'}>synced from {o.syncedFrom}</span>
-                  : <button className="qh-btn qh-btn-sm" disabled={busy} aria-expanded={askOwner === o.id} onClick={() => remove(o)}>Remove</button>}
+            {owners.length > 1 && (
+              <div className="qh-expiry is-soon qh-own-two" role="note">Two owner teams. A connection has one owner team. Pick one.</div>
+            )}
+            {(ownerSynced || owners.length > 1) && owners.map(o => (
+              <div key={o.id} className="qh-owner-row">
+                <b>{qhOwnTeamLabel(o)}</b>{' '}
+                {o.syncedFrom && <span className="qh-muted" title={'The ' + o.syncedFrom + ' sync maintains this owner. Change it in that sync.'}>synced from {o.syncedFrom}</span>}
               </div>
-              {askOwner === o.id && <InlineConfirm say={'Remove ' + o.displayName + ' as an owner of ' + conn.name + '? QueryHub then updates the approvers of this connection.'}
-                cancelLabel="Keep owner" confirmLabel="Remove owner" danger busy={busy} onCancel={() => setAskOwner(null)} onConfirm={() => doRemove(o)} />}
-              </React.Fragment>
             ))}
+            {!ownerSynced && (
+              <div className="qh-owner-row qh-own-pick">
+                <MxCombo ariaLabel="Owner team" value={ownerValue} disabled={busy}
+                  placeholder={owners.length > 1 ? 'Pick one owner team' : 'Pick a team'} options={ownerOpts} onPick={pickOwner} />
+              </div>
+            )}
+            {!ownerSynced && owners.length === 0 && <div className="qh-muted">No team owns this connection. Only admins approve requests to the databases that have no owner team.</div>}
+          </div>
+          {askNone && owners.length > 0 && (
+            <InlineConfirm say={'Remove ' + owners.map(qhOwnTeamName).join(' and ') + ' as the owner of ' + conn.name + '? Its lead stops approving requests to the databases that the connection owner owns. The database overrides stay.'}
+              cancelLabel="Keep owner" confirmLabel="Remove owner" danger busy={busy} onCancel={() => setAskNone(false)} onConfirm={doNone} />
+          )}
+          <div className="qh-field-lbl">Databases</div>
+          <div className="qh-owner-list qh-owndb-list">
+            {rows.length === 0 && <div className="qh-muted">The catalog has no databases for this connection.</div>}
+            {rows.map(row => {
+              const eff = qhDbEffectiveOwner(connLike, row.database);
+              const ovr = eff.inherited ? null : dbOwners.find(o => o.database === row.database);
+              const rm = rowMsg[row.database];
+              return (
+                <div key={row.database} className="qh-owndb-row" data-db={row.database}>
+                  <div className="qh-owndb-name">
+                    <span className="qh-mono" title={row.database}>{row.database}</span>
+                    {!row.inCatalog && <span className="qh-expiry is-soon" title="The catalog does not list this database now. The override stays until you remove it.">not in the catalog</span>}
+                  </div>
+                  {/* The picker names the owner, so the row has no second owner
+                      text. An inherited owner reads muted in the picker. */}
+                  <div className="qh-owndb-acts">
+                    {ovr && ovr.syncedFrom
+                      ? <span className="qh-owndb-synced" title={'The ' + ovr.syncedFrom + ' sync maintains this owner. Change it in that sync.'}>
+                          {qhOwnTeamName(eff.team)} <span className="qh-muted">synced from {ovr.syncedFrom}</span></span>
+                      : <>
+                          <span className={'qh-owndb-pick' + (ovr ? '' : ' is-inherited')}>
+                            <MxCombo ariaLabel={'Owner of ' + row.database} disabled={busy}
+                              value={ovr && ovr.team ? String(ovr.team.id) : QH_OWN_CONN} placeholder={connOwnerOpt}
+                              options={dbOpts} onPick={v => pickDb(row.database, v, ovr)} />
+                          </span>
+                          {ovr && <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm qh-owndb-back" disabled={busy} onClick={() => run(qhApi.adminRemoveDatabaseOwner(conn.id, row.database), row.database)}>Use the connection owner</button>}
+                        </>}
+                    {rm && <span className={'qh-owndb-said' + (rm.ok ? ' is-ok' : ' is-bad')} role="status">{rm.text}</span>}
+                  </div>
+                </div>
+              );
+            })}
           </div>
           <div className="qh-field-lbl">Approvers through ownership</div>
           <div className="qh-owner-list">
             {(data.approvers || []).length === 0
-              ? <div className="qh-muted">None.</div>
-              : data.approvers.map(a => <div key={a.name} className="qh-owner-row">{a.name}{' '}<TierBadge tier={a.maxTier} sm /></div>)}
+              ? <div className="qh-muted">None. Only admins approve requests to {conn.name}.</div>
+              : data.approvers.map((a, i) => (
+                <div key={a.name + '|' + (a.database || '') + '|' + i} className="qh-owner-row">
+                  {a.name}{' '}<TierBadge tier={a.maxTier} sm />{' '}<span className="qh-muted qh-own-scope">{qhApproverScope(a)}</span>
+                </div>))}
           </div>
-          <label className="qh-field">
-            <span className="qh-field-lbl">Add an owner team</span>
-            <select className="qh-input" value={pick} disabled={busy} onChange={e => setPick(e.target.value)}>
-              <option value="">Select a team</option>
-              {/* The lead in brackets: adding an owner makes that person an
-                  approver, so the picker says who (operator, 2026-10-05). */}
-              {choices.map(t => <option key={t.id} value={String(t.id)}>{t.displayName + ' (' + ((t.leads || []).length ? t.leads.join(', ') : 'no lead') + ')'}</option>)}
-            </select>
-          </label>
-          {msg && <div className={'qh-expiry' + (msg.ok ? '' : ' is-exp')}>{msg.text}</div>}
+          {msg && <div className={'qh-expiry' + (msg.ok ? '' : ' is-exp')} role="status">{msg.text}</div>}
+          {msg && (msg.warnings || []).map((w, i) => <div key={i} className="qh-expiry is-soon" role="alert">{w}</div>)}
         </>)}
       </div>
       <div className="qh-modal-foot">
         <button className="qh-btn qh-btn-ghost" onClick={onDone} disabled={busy}>Close</button>
-        <button className="qh-btn qh-btn-primary" onClick={add} disabled={busy || !pick}>{busy ? <span className="qh-spin" /> : 'Add owner'}</button>
       </div>
     </QhModal>
   );
@@ -3392,7 +3533,8 @@ function ConnDbCell({ c, open, onToggle }) {
   const dbs = c.databases || [];
   if (!dbs.length) return <span className="qh-muted">—</span>;
   if (dbs.length <= 2) {
-    return <div className="qh-conn-dbcell">{dbs.map(d => <span key={d.id} className="qh-dbchip">{d.name}{d.tier && <TierBadge tier={d.tier} sm />}</span>)}</div>;
+    // Two databases or fewer have no grid, so each chip names its owner on hover.
+    return <div className="qh-conn-dbcell">{dbs.map(d => <span key={d.id} className="qh-dbchip" title={c.replicaOf ? undefined : 'Owner: ' + qhDbOwnerText(qhDbEffectiveOwner(c, d.name))}>{d.name}{d.tier && <TierBadge tier={d.tier} sm />}</span>)}</div>;
   }
   const peek = dbs.slice(0, CONN_DB_PEEK).map(d => d.name).join(', ') + (dbs.length > CONN_DB_PEEK ? ', …' : '');
   return (
@@ -3406,8 +3548,12 @@ function ConnDbCell({ c, open, onToggle }) {
 }
 // The database grid of one connection (the standard table, 2026-12-02). It
 // opens sorted by name, so a header click on Database only turns the order.
+// Owner (2026-12-04): the override team, or the inherited connection owner in
+// muted text. The rows carry `_owner`, so the column filter and sort read the
+// same text that the cell shows.
 const CONN_DB_COLS = [
   { key: 'name', label: 'Database', filter: 'text', sort: 'text', value: d => d.name },
+  { key: 'owner', label: 'Owner', filter: 'values', sort: 'text', value: d => d._owner },
   { key: 'tables', label: 'Tables', sort: 'number', value: d => d.tables, thClass: 'qh-tright' },
   { key: 'rows', label: 'Rows (est.)', sort: 'number', value: d => d.rows, thClass: 'qh-tright' },
   { key: 'bytes', label: 'Size (est.)', sort: 'number', value: d => d.bytes, thClass: 'qh-tright' },
@@ -3415,7 +3561,10 @@ const CONN_DB_COLS = [
 ];
 function ConnDbGrid({ c }) {
   const dbT = useQhTable(CONN_DB_COLS, { defaultSort: { key: 'name', dir: 'asc' } });
-  const all = c.databases || [];
+  const all = (c.databases || []).map(d => {
+    const eff = qhDbEffectiveOwner(c, d.name);
+    return { ...d, _eff: eff, _owner: qhDbOwnerText(eff) };
+  });
   const dbs = dbT.apply(all);
   return (
     <div className="qh-conn-dbgridwrap"><table className="qh-conn-dbgrid">
@@ -3425,6 +3574,7 @@ function ConnDbGrid({ c }) {
         {dbs.map(d => (
         <tr key={d.id}>
           <td className="qh-mono">{d.name}{d.tier && <TierBadge tier={d.tier} sm />}</td>
+          <td className={d._eff.inherited ? 'qh-muted' : ''} title={d._eff.inherited ? 'No override. The database follows the connection owner.' : 'Override. This team owns this database.'}>{d._owner}</td>
           <td className="qh-tright">{d.tables == null ? '—' : d.tables}</td>
           <td className="qh-tright">{connDbCount(d.rows)}</td>
           <td className="qh-tright">{connDbBytes(d.bytes)}</td>
@@ -3467,11 +3617,13 @@ function qhAccConnStatus(c) {
 }
 function qhAccConnCols(readOnly) {
   const owners = (c) => (c.replicaOf ? [] : (c.owners || []).map(o => o.displayName).filter(Boolean));
+  // The text filter also finds a team that owns only a database override.
+  const ownerText = (c) => owners(c).concat(c.replicaOf ? [] : (c.databaseOwners || []).map(o => qhOwnTeamName(o.team)).filter(Boolean));
   const cols = [
     { key: 'name', label: 'Connection', filter: 'text', sort: 'text', thClass: 'qh-cw-name',
       value: c => c.name, text: c => [c.name, c.host, c.env].filter(Boolean) },
     { key: 'owner', label: 'Owner', filter: 'values', sort: 'text', thClass: 'qh-cw-owner',
-      value: c => owners(c)[0] || null, text: owners },
+      value: c => owners(c)[0] || null, text: ownerText },
     { key: 'engine', label: 'Engine', filter: 'values', sort: 'text', thClass: 'qh-cw-engine', value: c => c.engine },
     { key: 'hosting', label: 'Provider', filter: 'values', sort: 'text', thClass: 'qh-cw-prov',
       value: c => (qhProvider(c) ? qhHosting(c) : 'untagged') },
@@ -3758,9 +3910,13 @@ function ConnectionsView({ st, user, readOnly }) {
                   <td className="qh-conn-ownertd">
                     {c.replicaOf
                       ? <span className="qh-muted">—</span>
-                      : (c.owners || []).length
-                        ? c.owners.map(o => <div key={o.id} className="qh-conn-owner" title="The lead of this team approves requests to this connection."><b>{o.displayName}</b>{(o.leads || []).length > 0 && <div className="qh-muted qh-conn-owner-lead">{o.leads.join(', ')}</div>}</div>)
-                        : <span className="qh-expiry is-soon" title="Nobody owns this connection, so no team lead approves its requests.">No owner</span>}
+                      : (() => { const ol = qhConnOwnerLabel(c); return (<>
+                        {ol.owners.length
+                          ? ol.owners.map(o => <div key={o.id} className="qh-conn-owner" title="The lead of this team approves requests to the databases that this team owns."><b>{o.displayName}</b>{(o.leads || []).length > 0 && <div className="qh-muted qh-conn-owner-lead">{o.leads.join(', ')}</div>}</div>)
+                          : <span className="qh-expiry is-soon" title="No team owns this connection. Only admins approve requests to its databases that have no owner team.">No owner</span>}
+                        {ol.owners.length > 1 && <div className="qh-expiry is-soon" title="A connection has one owner team. Open Owners and pick one.">Two owner teams</div>}
+                        {ol.overrides > 0 && <div className="qh-muted qh-conn-ovr" title={ol.title}>{ol.more}</div>}
+                      </>); })()}
                   </td>
                   {/* Engine over hosting in ONE column, and the environment beside
                       the name: seven columns plus pinned actions were ~400px wider
@@ -4221,7 +4377,7 @@ function AddPersonDialog({ st, onClose, onAdded }) {
 // segmented control would be a second grouping idiom on one page.
 // `QH_TIER_WORD` / `qhTierWord` too (2026-10-21): the Roles screen and the
 // access editor say Read, Write and Schema from one table.
-Object.assign(window, { InlineConfirm, qhAccConnCols, qhAccConnStatus, qhAccListCols, qhAccGrantCols, qhAccAutoCols, qhAccScopeCols, qhAccPeopleCols, qhAccTiersSay, qhRoleOfRow, qhRoleOf, qhRoleLabel, qhPersonRoleCell, qhPersonStatus, qhHasNoTeam, qhPeopleRows, qhDupAddrList, DupAddressPanel, QH_PEOPLE_ROLE_RANK, AddPersonDialog, TeamMultiPick, AddpSeg, AddpDbPick, GrantsView, AutoView, ScopesView, TeamsView, ConnectionsView, FleetGrantsBlock, connHealthState, connBannerSay, scopeConnList, ScopeForm, SubjectAccessEditor, subjLabel, grantName, PersonPick, ExpiryPick, ExpiryNote, EndChip, EndPick, expIso, expBad, expForm, DbMultiPick, TierSelect, connLabel, AccGroupBy, qhAutoReach, QH_TIER_WORD, qhTierWord,
+Object.assign(window, { InlineConfirm, ConnOwnersForm, qhOwnTeamName, qhOwnTeamLabel, qhDbEffectiveOwner, qhDbOwnerText, qhDbOwnerRows, qhConnOwnerLabel, qhApproverScope, qhOwnerChangeSay, QH_OWN_NONE, QH_OWN_CONN, qhAccConnCols, qhAccConnStatus, qhAccListCols, qhAccGrantCols, qhAccAutoCols, qhAccScopeCols, qhAccPeopleCols, qhAccTiersSay, qhRoleOfRow, qhRoleOf, qhRoleLabel, qhPersonRoleCell, qhPersonStatus, qhHasNoTeam, qhPeopleRows, qhDupAddrList, DupAddressPanel, QH_PEOPLE_ROLE_RANK, AddPersonDialog, TeamMultiPick, AddpSeg, AddpDbPick, GrantsView, AutoView, ScopesView, TeamsView, ConnectionsView, FleetGrantsBlock, connHealthState, connBannerSay, scopeConnList, ScopeForm, SubjectAccessEditor, subjLabel, grantName, PersonPick, ExpiryPick, ExpiryNote, EndChip, EndPick, expIso, expBad, expForm, DbMultiPick, TierSelect, connLabel, AccGroupBy, qhAutoReach, QH_TIER_WORD, qhTierWord,
   // The end of an auto-approve rule (2026-10-24).
   AUTO_TIER_SAY, autoMaxOf, endPicks, endDefault, endKeepable, expMaxDay, autoEndWhy, autoEndInit,
   // Team <-> company-SSO groups (2026-11-20).

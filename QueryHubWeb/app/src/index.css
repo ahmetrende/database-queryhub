@@ -2750,6 +2750,28 @@
   .qh-conn-owner { font-size: 12.5px; line-height: 1.35; }
   .qh-conn-owner + .qh-conn-owner { margin-top: 4px; }
   .qh-conn-owner-lead { font-size: 11.5px; }
+  /* One owner team and database overrides (qh-admin-access.jsx ConnOwnersForm,
+     2026-12-04): the "+N database overrides" line, and the database rows of
+     the Owners dialog. Tokens only, so no dark partner is needed. */
+  .qh-conn-ovr { font-size: 11.5px; margin-top: 2px; }
+  .qh-own-pick { display: block; }
+  .qh-own-pick .qh-mxcombo { width: 100%; }
+  .qh-own-scope { font-size: 12px; }
+  .qh-owndb-list { display: flex; flex-direction: column; gap: 4px; }
+  /* Two columns that always fit the 460 px dialog: the name, then the picker
+     with "Use the connection owner" and Saved under it. `min-width: 0` lets a
+     cell shrink below its content, and MxCombo's own 200 px minimum is lifted. */
+  .qh-owndb-row { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 8px; align-items: start; font-size: 12.5px; padding: 6px 0; border-bottom: 1px solid var(--stroke-light); }
+  .qh-owndb-name { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; min-width: 0; padding-top: 8px; }
+  .qh-owndb-name .qh-mono { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .qh-owndb-acts { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+  .qh-owndb-pick { display: block; width: 100%; min-width: 0; }
+  .qh-owndb-pick .qh-mxcombo { display: flex; width: 100%; min-width: 0; }
+  .qh-owndb-pick.is-inherited .qh-mxcombo-in { color: var(--fg-secondary); }
+  .qh-owndb-synced { padding-top: 8px; overflow-wrap: anywhere; }
+  .qh-own-pick .qh-mxcombo { display: flex; min-width: 0; }
+  .qh-owndb-said { font-size: 11.5px; color: var(--fg-secondary); }
+  .qh-owndb-said.is-bad { color: var(--fg-danger); }
   .qh-conn-dbtoggle { white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; padding: 0; font: inherit; font-size: 12.5px; font-weight: 500; color: var(--fg-primary); cursor: pointer; }
   .qh-conn-dbtoggle:hover { text-decoration: underline; }
   .qh-conn-dbcaret { width: 10px; color: var(--fg-tertiary); }

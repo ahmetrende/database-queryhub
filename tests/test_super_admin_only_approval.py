@@ -20,7 +20,8 @@ FLAGGED, PLAIN = 1, 5
 
 SUPER = {"role": "admin", "scope_team_id": None, "all_teams": True,
          "scope_target_id": None, "all_targets": True, "max_tier": None,
-         "any_tier": True, "valid_until": None}
+         "any_tier": True, "valid_until": None, "all_databases": True,
+         "scope_database_name": None, "excluded_databases": []}
 CEILING_RW = dict(SUPER, max_tier="rw", any_tier=False)
 
 
@@ -60,7 +61,8 @@ def test_a_capped_admin_still_approves_on_other_targets(roles):
 def test_a_scoped_approver_named_on_the_flagged_target_cannot_approve(roles):
     roles[ME] = [{"role": "approver", "scope_team_id": None, "all_teams": True,
                   "scope_target_id": FLAGGED, "all_targets": False, "max_tier": "ro",
-                  "any_tier": False, "valid_until": None}]
+                  "any_tier": False, "valid_until": None, "all_databases": True,
+                  "scope_database_name": None, "excluded_databases": []}]
     assert admins.can_approve(ME, _req(FLAGGED)) is False
 
 

@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 import sqlparse
 from sqlparse.exceptions import SQLParseError
@@ -1276,6 +1277,21 @@ def mask_password_literals(sql: str | None) -> str:
     if not sql:
         return sql or ""
     return _PASSWORD_LITERAL.sub(lambda m: m.group(1) + PASSWORD_MASK, sql)
+
+
+def mask_password_literals_in(obj: Any) -> Any:
+    """A copy of `obj` with every password literal in a string value masked.
+
+    Walks dicts and lists. Dict keys, numbers, booleans and None stay as they
+    are. The input is not changed.
+    """
+    if isinstance(obj, str):
+        return mask_password_literals(obj)
+    if isinstance(obj, dict):
+        return {k: mask_password_literals_in(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [mask_password_literals_in(v) for v in obj]
+    return obj
 
 
 _MASKED_PASSWORD = re.compile(

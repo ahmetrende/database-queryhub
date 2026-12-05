@@ -125,6 +125,35 @@ def test_put_too_large_answers_413(store: dict) -> None:
     assert _put("workspace", {"sql": "x" * 900}, 0)["version"] == 1
 
 
+@pytest.mark.parametrize("kind", ["workspace", "prefs"])
+def test_put_masks_password_literals_before_the_write(
+        store: dict, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    written: list[str] = []
+    real_write = rw._write
+
+    def spy(pid: str, k: str, text: str, base: int) -> dict[str, Any] | None:
+        written.append(text)
+        return real_write(pid, k, text, base)
+
+    monkeypatch.setattr(rw, "_write", spy)
+    data = {"tabs": [{"id": "t1", "sql": "ALTER ROLE app PASSWORD 'Secret1'"}],
+            "qh.note.v1": "CREATE LOGIN a WITH PASSWORD = N'Secret2'"}
+    assert _put(kind, data, 0)["version"] == 1
+    assert len(written) == 1
+    assert "Secret1" not in written[0] and "Secret2" not in written[0]
+    assert "***REDACTED***" in written[0]
+    stored = store[(ME, kind)]["data"]
+    assert stored["tabs"][0]["sql"] == "ALTER ROLE app PASSWORD '***REDACTED***'"
+    assert stored["qh.note.v1"] == "CREATE LOGIN a WITH PASSWORD = '***REDACTED***'"
+
+
+def test_put_size_check_uses_the_masked_text(store: dict) -> None:
+    # workspace_max_kb is 1 in the fixture. The raw text is over the limit.
+    # The masked text is under it.
+    sql = "ALTER ROLE a PASSWORD '" + "p" * 1100 + "'"
+    assert _put("workspace", {"sql": sql}, 0)["version"] == 1
+
+
 @pytest.mark.parametrize("data", [[1, 2], "text", 5, None])
 def test_put_data_that_is_not_an_object_answers_400(store: dict, data: Any) -> None:
     assert _put("workspace", data, 0) == (400, "bad_data")

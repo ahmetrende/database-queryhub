@@ -885,3 +885,115 @@ The audit actor is `svc:<name>`, and the actor name is
 `<Service> (for <approver name>)`. Besides the fields of section 10.4, the
 details carry `on_behalf_of_name`, `request_ref`, `idempotency_key` and
 `reason`.
+
+---
+
+## 11. Owners and lead approvers
+
+A team owns a target or a database on it. The lead of that team approves the
+requests to it, from any requester, up to the fleet ceiling (default RO).
+Ownership grants no access. `src/queryhub/ownership.py` holds the rules.
+`src/queryhub/owner_approvers.py` turns them into approver rows.
+
+### 11.1 The rules
+
+1. The owner of a target (`target_team`) owns every database on it. A new
+   database belongs to the owner too.
+2. A target has no owner or one owner. Three older targets still have two
+   owner rows. The rule applies to new writes only.
+3. A database can belong to another team. This is an override
+   (`target_database_team`, one per database).
+4. When the target owner changes, the overrides stay.
+5. An override to the owner team is refused: "already belongs to the owner".
+6. When a team becomes the owner, its own overrides on that target are
+   deleted in the same transaction. The other overrides stay. Clearing the
+   owner deletes no override. When a sync maintains one of the deleted
+   overrides, the owner change is refused with a 409.
+7. An override to a team with no enabled lead leaves the database to the
+   admins. It does not fall back to the lead of the owner. The API returns
+   a warning.
+8. Two triggers (migration 229) refuse a second owner and an override to the
+   owner team, also for a write from psql.
+9. An override is refused on Athena and ClickHouse targets (409, and the
+   trigger refuses it too). There a two-part name like `otherdb.tbl` reaches
+   another database. So a database is not an isolation boundary, and an
+   override could be bypassed. PostgreSQL opens one connection per database.
+   SQL Server blocks `USE` and names of three parts or more. Overrides work
+   on these two engines.
+
+A row with a `source` belongs to a sync. The screen does not change it.
+
+A hand-made approver row for the whole target, with no exclusions, keeps
+every database. The reconcile does not change it. On a target with
+overrides, each owner change returns a warning that names this person.
+
+### 11.2 The approver rows
+
+- The lead of the owner gets one row for the whole target. Its
+  `excluded_databases` lists every override database on the target.
+- The lead of an override team gets one row per database
+  (`scope_database_name`).
+- A changed ceiling or a changed exclusion list revokes the row and writes a
+  new one. Role rows do not change in place.
+- With no overrides, the rows are the same as before migration 229.
+
+### 11.3 How routing reads the database
+
+`access.row_admits_database` decides for every approval path
+(`access.can_approve`, `approves_target`, `archive_role`):
+
+- A row for one database admits only a request for that database.
+- A row with exclusions admits only a request that names a database outside
+  the list.
+- A request with no database fails closed for both kinds. An admin decides
+  it.
+- A whole-target row with no exclusions admits as before.
+
+Case. On SQL Server the default collation ignores case, so a request for
+`xhcp` reaches the database `XHCP`. Each comparison takes the narrow side:
+
+- The exclusion list ignores case. A request for `xhcp` is excluded when the
+  list has `XHCP`. The owner lead cannot reach an override database through
+  another spelling.
+- A row for one database compares exactly. A name with a different case
+  goes to an admin, not to the override lead.
+
+Every caller that builds a request for `admins.can_approve` passes
+`database_name`: the queue, the Slack buttons, batches, window requests,
+access requests and manual runs.
+
+### 11.4 Window requests
+
+A window request with no database is for the whole target. On a target with
+overrides, only an admin decides it. A window request for one database goes
+to the lead of the owner of that database. On a target with no overrides,
+nothing changes.
+
+### 11.5 The API
+
+- `PUT /admin/connections/{conn}/owner` sets or clears the owner.
+- `PUT /admin/connections/{conn}/databases/{db}/owner` sets an override.
+- `DELETE /admin/connections/{conn}/databases/{db}/owner` removes one.
+- `POST /admin/connections/{conn}/owners` answers 409 when the target has an
+  owner.
+
+Each change runs the reconcile for that one target in the same transaction
+and writes an audit row: `target_owner_set`, `database_owner_set` or
+`database_owner_removed`.
+
+### 11.6 Rollback order
+
+Old code does not read `scope_database_name` or `excluded_databases`. It
+reads a row for one database as a row for the whole target, and it ignores
+the exclusions. So revert in this order:
+
+1. Copy `scripts/revoke_database_scoped_approvers.py` outside the checkout.
+   The revert removes it, and step 4 needs it.
+2. Run `scripts/revoke_database_scoped_approvers.py --apply --actor <id>`.
+3. Revert the code and restart `queryhub` and `queryhub-web`.
+4. Run the script copy with `--apply --actor <id>` again, right after the old
+   code is live. Between step 2 and step 3, the daily people sync or an owner
+   change on the new code can write a scoped row again.
+5. Run `scripts/sync_team_approvers.py --source pod-sync --apply`.
+
+Do not revert migration 229. Its table and columns are additive.

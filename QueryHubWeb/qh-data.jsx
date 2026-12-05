@@ -2346,6 +2346,34 @@ function qhMergeWorkspace(base, mine, theirs, newId) {
   return { tabs: touched ? out : m, activeId, changed };
 }
 
+// A port of query_safety.mask_password_literals (same pattern, same mask).
+// It lives here, not in qh-api.jsx, because every page and test loads this
+// file. The prototype page loads qh-api-mock.jsx instead of qh-api.jsx.
+// Python re.I | re.S is the JS flags `gis`. Group 2 is the dollar-quote tag.
+// The server never stores a password literal in plain text, so the workspace
+// PUT masks them here too. The server masks again as a backstop.
+const QH_PASSWORD_MASK = "'***REDACTED***'";
+const QH_PASSWORD_LITERAL = new RegExp(
+  "(\\b(?:ENCRYPTED\\s+)?PASSWORD\\s*=?\\s*)"
+  + "(?:E'(?:[^'\\\\]|\\\\.|'')*'"
+  + "|N?'(?:[^']|'')*'"
+  + "|(\\$[A-Za-z_0-9]*\\$).*?\\2)", 'gis');
+function qhMaskPasswordLiterals(text) {
+  if (typeof text !== 'string' || !text) return text;
+  return text.replace(QH_PASSWORD_LITERAL, (m, head) => head + QH_PASSWORD_MASK);
+}
+// A copy of `obj` with every string VALUE masked. Keys and non-strings stay.
+function qhMaskPasswordsIn(obj) {
+  if (typeof obj === 'string') return qhMaskPasswordLiterals(obj);
+  if (Array.isArray(obj)) return obj.map(qhMaskPasswordsIn);
+  if (obj && typeof obj === 'object') {
+    const out = {};
+    Object.keys(obj).forEach(k => { out[k] = qhMaskPasswordsIn(obj[k]); });
+    return out;
+  }
+  return obj;
+}
+
 // ----- Open tabs and preferences on the server (2026-11-20) -----
 // The server keeps one copy of the open tabs and one copy of the UI preferences
 // per person (GET/PUT/DELETE /api/me/workspace/{kind}). Server data enters the
@@ -2570,6 +2598,7 @@ function qhWsKeepLive(prev, next, activeId) {
 Object.assign(window, { qhFoldText, qhHistoryRunTab, qhPollDelay, QH_POLL_FAST_MS, QH_POLL_SLOW_MS, QH_POLL_MAX_BACKOFF_MS, qhTreeObject,
   qhFleetGlob, qhFleetPairs, qhFleetFilter, qhFleetTierRank, qhFleetCovers, qhFleetDefaultOnFailure,
   QH_FLEET_STATES, QH_FLEET_STATE_INFO, qhFleetStateOf, qhFleetStateInfo, qhFleetSummary, qhBundleTitle,
+  qhMaskPasswordLiterals, qhMaskPasswordsIn, QH_PASSWORD_MASK,
   qhWorkspaceSlim, qhParseWorkspace, qhWsTabRow, qhWsHydrate, qhTabSeqOf, qhMergeWorkspace, QH_WS_COPY_SUFFIX,
   QH_WS_SYNC_DEBOUNCE_MS, QH_PREFS_POLL_MS, QH_WS_SERVER_KEY, QH_PREFS_SYNC_KEYS, QH_PREFS_MAX_CHARS,
   qhPrefsSnapshot, qhPrefsApply, qhPrefsTweaks, qhWsSyncKey, qhWsIsBlank, qhWsServerBase, qhWsSyncStart, qhWsConflictOf, qhWsSyncStops,

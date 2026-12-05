@@ -44,6 +44,7 @@ from .. import (
     manual_runs,
     origins,
     owner_approvers,
+    ownership,
     pending_expiry,
     people,
     people_sync,
@@ -102,9 +103,10 @@ _QUEUE_COLS = (
 )
 # Minimal slice for a scope check on a single request. Carries engine +
 # required_tier so can_approve reads the engine-aware tier persisted at
-# submit instead of re-deriving it (SEC-ENG).
-_SCOPE_COLS = ("id, query, target_server_id, requester_slack_id, status, "
-               "engine, required_tier")
+# submit instead of re-deriving it (SEC-ENG). `database_name` because an
+# approver row can cover one database, or leave some out (migration 229).
+_SCOPE_COLS = ("id, query, target_server_id, database_name, requester_slack_id, "
+               "status, engine, required_tier")
 
 
 def _alias_of(target_id) -> str | None:
@@ -912,7 +914,7 @@ DBA_CONNECTION_FIELDS = frozenset({
     "id", "name", "engine", "engineId", "env", "enabled", "host", "port",
     "defaultDatabase", "tags", "replicaOf", "deleted", "deletedAt",
     "deletedReason", "superAdminOnly", "aiAllowed", "mcpAllowed",
-    "databases", "owners", "health", "inRotation",
+    "databases", "owners", "databaseOwners", "health", "inRotation",
 })
 
 
@@ -1259,6 +1261,30 @@ def admin_connections(claims: dict = Depends(deps.current_user)):
             {"id": row["id"], "name": row["name"],
              "displayName": row["display_name"], "syncedFrom": row["source"],
              "leads": list(row.get("leads") or [])})
+    # The databases that another team owns (migration 229), per target. The
+    # same rows and shape as ownership.database_owners, read through
+    # db.fetch_all like the owners read above.
+    db_owners: dict[int, list[dict]] = {}
+    for row in db.fetch_all(
+            "SELECT d.target_id, d.database_name, d.source, "
+            "       t.id, t.name, t.display_name, "
+            "       COALESCE(array_agg(p.display_name ORDER BY p.display_name) "
+            "                FILTER (WHERE p.id IS NOT NULL), '{}') AS leads "
+            "  FROM target_database_team d "
+            "  JOIN team t ON t.id = d.team_id "
+            "  LEFT JOIN team_member m ON m.team_id = t.id AND m.is_lead "
+            "        AND NOT m.is_deleted "
+            "  LEFT JOIN principal p ON p.id = m.principal_id "
+            "        AND p.enabled AND NOT p.is_deleted "
+            " GROUP BY d.target_id, d.database_name, d.source, t.id, t.name, "
+            "          t.display_name "
+            " ORDER BY d.target_id, d.database_name"):
+        db_owners.setdefault(row["target_id"], []).append({
+            "database": row["database_name"],
+            "team": {"id": row["id"], "name": row["name"],
+                     "displayName": row["display_name"],
+                     "leads": list(row.get("leads") or [])},
+            "syncedFrom": row["source"]})
     from . import routes_data
     rows = targets.list_admin_rows()
     # One read for the whole fleet. This asked per target, which is a round
@@ -1274,6 +1300,7 @@ def admin_connections(claims: dict = Depends(deps.current_user)):
     for r in rows:
         payload = _connection_payload(r, catalog_dbs.get(r["id"], []))
         payload["owners"] = owners.get(r["id"], [])
+        payload["databaseOwners"] = db_owners.get(r["id"], [])
         stats = db_stats.get(r["id"], {})
         for d in payload["databases"]:
             st = stats.get(d["name"])
@@ -1289,16 +1316,37 @@ def admin_connections(claims: dict = Depends(deps.current_user)):
 
 
 # ---- connection owners ------------------------------------------------------
-# Which team owns a connection (migration 115), and so whose lead approves the
-# requests sent to it (owner_approvers). The pod sync fills most rows from a
-# CSV. These endpoints add and remove the hand-made ones, for a target that the
-# CSV does not know. Each change runs the lead-approver reconcile for that one
+# Which team owns a connection (migration 115), which databases on it belong
+# to another team (migration 229), and so whose lead approves the requests
+# sent to each database (owner_approvers). The rules live in ownership.py. The
+# pod sync fills most owner rows from a CSV. These endpoints set and clear the
+# hand-made ones. Each change runs the lead-approver reconcile for that one
 # target in the same transaction: the new lead can approve the next request,
 # and nothing else in the fleet changes.
 
 
 class OwnerIn(BaseModel):
     teamId: int
+
+
+class OwnerSetIn(BaseModel):
+    teamId: int | None = None
+
+
+def _ownership_error(e: ownership.OwnershipError):
+    if isinstance(e, ownership.NotFound):
+        return deps._error(404, "not_found", str(e))
+    return deps._error(409, "conflict", str(e))
+
+
+def _owner_write_response(cur, target_id: int, changed: dict) -> dict:
+    """The body of every owner write: the owners, the overrides, the
+    approver rows and what changed."""
+    return {"owners": _owners_of(cur, target_id),
+            "databaseOwners": ownership.database_owners(cur, [target_id]).get(
+                target_id, []),
+            "approvers": _owner_approvers_of(cur, target_id),
+            "changed": changed}
 
 
 def _owners_of(cur, target_id: int) -> list[dict]:
@@ -1312,27 +1360,31 @@ def _owners_of(cur, target_id: int) -> list[dict]:
 
 
 def _owner_approvers_of(cur, target_id: int) -> list[dict]:
-    """The live approver rows that ownership gives on this target."""
+    """The live approver rows that ownership gives on this target. `database`
+    is the one database a row covers, or null for the whole target.
+    `exceptDatabases` are the databases a whole-target row leaves out."""
     cur.execute(
-        "SELECT p.display_name, ra.max_tier "
+        "SELECT p.display_name, ra.max_tier, ra.scope_database_name, "
+        "       ra.excluded_databases "
         "  FROM role_assignment ra JOIN principal p ON p.id = ra.principal_id "
         " WHERE ra.role = 'approver' AND ra.source = %s "
         "   AND ra.scope_target_id = %s "
         "   AND ra.revoked_at IS NULL AND NOT ra.is_deleted "
-        " ORDER BY p.display_name", (owner_approvers.SOURCE, target_id))
-    return [{"name": r["display_name"], "maxTier": (r["max_tier"] or "").upper()}
+        " ORDER BY p.display_name, ra.scope_database_name NULLS FIRST",
+        (owner_approvers.SOURCE, target_id))
+    return [{"name": r["display_name"], "maxTier": (r["max_tier"] or "").upper(),
+             "database": r["scope_database_name"],
+             "exceptDatabases": sorted(r["excluded_databases"] or [])}
             for r in cur.fetchall()]
 
 
 def _reconcile_owner_approvers(cur, target_id: int, uid: str) -> dict:
-    """The lead-approver reconcile for one target, and what it changed."""
-    source = owner_approvers.SOURCE
-    tier = owner_approvers.ceiling(cur, source)
-    p = owner_approvers.plan(cur, source, tier, target_id=target_id)
-    owner_approvers.apply(cur, source, p, tier, uid)
-    return {"approversAdded": owner_approvers.names(cur, p["add"]),
-            "approversRevoked": owner_approvers.names(cur, p["drop"]),
-            "maxTier": tier.upper(), "notes": p["notes"]}
+    """The lead-approver reconcile for one target, and what it changed.
+    `ownership.reconcile` runs `owner_approvers.plan` and
+    `owner_approvers.apply` at `owner_approvers.ceiling(cur, source)`."""
+    changed = ownership.reconcile(cur, target_id, uid)
+    changed.setdefault("overridesRemoved", [])
+    return changed
 
 
 @router.get("/connections/{conn}/owners")
@@ -1343,11 +1395,21 @@ def admin_connection_owners(conn: str,
 
     The team list reads `team` directly, because that is the table
     `target_team` points at, whatever `access_model_v2` says. The Teams
-    screen's list follows the flag, and its ids would not match here."""
+    screen's list follows the flag, and its ids would not match here.
+
+    `databaseOwners` are the overrides (migration 229). `inCatalog` is false
+    for an override whose database the catalog no longer lists. `databases`
+    are the catalog names of this target, for the picker."""
     admin.require_admin(claims, "access")
     row = _require_target_row(conn)
+    from . import routes_data
+    catalog = sorted(routes_data._catalog_databases_map([row["id"]]).get(row["id"], []))
     with db.transaction() as cur:
+        overrides = ownership.database_owners(cur, [row["id"]]).get(row["id"], [])
         out = {"owners": _owners_of(cur, row["id"]),
+               "databaseOwners": [{**o, "inCatalog": o["database"] in catalog}
+                                  for o in overrides],
+               "databases": catalog,
                "approvers": _owner_approvers_of(cur, row["id"]),
                "maxTier": owner_approvers.ceiling(cur).upper()}
         # Each team with its leads, so the picker can say whose approval an
@@ -1374,38 +1436,123 @@ def admin_connection_owners(conn: str,
 @router.post("/connections/{conn}/owners", status_code=201)
 def admin_connection_owner_add(conn: str, body: OwnerIn,
                                claims: dict = Depends(deps.current_user)):
-    """Make a team an owner of this connection, by hand.
+    """Make a team the owner of this connection, by hand. The legacy form of
+    `PUT /connections/{conn}/owner`.
 
-    The row is hand-made (`source` NULL), so no sync removes it. The team's
-    lead then approves the requests sent to this connection, from anyone, up
-    to the fleet's ceiling. The auth-event DM tells the lead."""
+    A connection has one owner team (migration 229), so this answers 409 when
+    the connection already has an owner. The row is hand-made (`source`
+    NULL), so no sync removes it. The team's lead then approves the requests
+    sent to this connection, from anyone, up to the fleet's ceiling, except
+    the databases that another team owns. The auth-event DM tells the lead."""
     uid = admin.require_admin(claims, "access")
     row = _require_target_row(conn)
     with db.transaction() as cur:
-        cur.execute("SELECT id, display_name FROM team "
-                    " WHERE id = %s AND NOT is_deleted", (body.teamId,))
-        team = cur.fetchone()
-        if team is None:
-            raise deps._error(404, "not_found", "That team does not exist.")
-        cur.execute(
-            "INSERT INTO target_team (target_id, team_id, source, created_by) "
-            "VALUES (%s, %s, NULL, (SELECT p.id FROM principal p "
-            "          JOIN principal_identity i ON i.principal_id = p.id "
-            "         WHERE i.provider = 'slack' AND i.external_id = %s "
-            "           AND NOT i.is_deleted LIMIT 1)) "
-            "ON CONFLICT DO NOTHING RETURNING target_id",
-            (row["id"], team["id"], uid))
-        if cur.fetchone() is None:
-            raise deps._error(409, "conflict",
-                              f"{team['display_name']} already owns {row['alias']}.")
+        try:
+            res = ownership.add_target_owner(cur, row["id"], body.teamId, uid)
+        except ownership.OwnershipError as e:
+            raise _ownership_error(e) from None
         changed = _reconcile_owner_approvers(cur, row["id"], uid)
+        changed["overridesRemoved"] = res["overridesRemoved"]
         audit.log_in(cur, None, uid, claims.get("name"), "target_owner_added",
                      {"target": row["alias"], "targetId": row["id"],
-                      "team": team["display_name"], "teamId": team["id"],
+                      "team": res["team"], "teamId": res["teamId"],
                       **changed})
-        out = {"owners": _owners_of(cur, row["id"]),
-               "approvers": _owner_approvers_of(cur, row["id"]),
-               "changed": changed}
+        out = _owner_write_response(cur, row["id"], changed)
+    return out
+
+
+def _unchanged() -> dict:
+    return {"approversAdded": [], "approversRevoked": [], "approversChanged": [],
+            "maxTier": "", "notes": [], "warnings": [], "overridesRemoved": []}
+
+
+@router.put("/connections/{conn}/owner")
+def admin_connection_owner_set(conn: str, body: OwnerSetIn,
+                               claims: dict = Depends(deps.current_user)):
+    """Set or clear the one owner team of this connection.
+
+    `teamId` null clears it. The owner owns every database on the connection,
+    except the overrides. Overrides stay when the owner changes. An override
+    of the new owner's own team is deleted, because it would say nothing
+    (`changed.overridesRemoved`). 409 when a sync maintains the owner. The
+    same team again changes nothing."""
+    uid = admin.require_admin(claims, "access")
+    row = _require_target_row(conn)
+    with db.transaction() as cur:
+        try:
+            res = ownership.set_target_owner(cur, row["id"], body.teamId, uid)
+        except ownership.OwnershipError as e:
+            raise _ownership_error(e) from None
+        if not res["changed"]:
+            changed = _unchanged()
+            changed["maxTier"] = owner_approvers.ceiling(cur).upper()
+            changed["warnings"] = ownership.warnings(cur, row["id"])
+            return _owner_write_response(cur, row["id"], changed)
+        changed = _reconcile_owner_approvers(cur, row["id"], uid)
+        changed["overridesRemoved"] = res["overridesRemoved"]
+        audit.log_in(cur, None, uid, claims.get("name"), "target_owner_set",
+                     {"target": row["alias"], "targetId": row["id"],
+                      "before": res["before"], "team": res["team"],
+                      "teamId": res["teamId"], **changed})
+        out = _owner_write_response(cur, row["id"], changed)
+    return out
+
+
+@router.put("/connections/{conn}/databases/{database}/owner")
+def admin_database_owner_set(conn: str, database: str, body: OwnerIn,
+                             claims: dict = Depends(deps.current_user)):
+    """Give one database of this connection to another team (an override).
+
+    404 when the catalog of the connection does not list the database. 409
+    when the team owns the connection: the database is already theirs. 409
+    when a sync maintains the current override. A team with no lead gets a
+    warning: only admins then approve requests to the database."""
+    uid = admin.require_admin(claims, "access")
+    row = _require_target_row(conn)
+    from . import routes_data
+    catalog = routes_data._catalog_databases_map([row["id"]]).get(row["id"], [])
+    if database not in catalog:
+        raise deps._error(404, "not_found",
+                          f"The catalog of {row['alias']} has no database "
+                          f"named '{database}'.")
+    with db.transaction() as cur:
+        try:
+            res = ownership.set_database_owner(cur, row["id"], database,
+                                               body.teamId, uid)
+        except ownership.OwnershipError as e:
+            raise _ownership_error(e) from None
+        if not res["changed"]:
+            changed = _unchanged()
+            changed["maxTier"] = owner_approvers.ceiling(cur).upper()
+            changed["warnings"] = ownership.warnings(cur, row["id"])
+            return _owner_write_response(cur, row["id"], changed)
+        changed = _reconcile_owner_approvers(cur, row["id"], uid)
+        audit.log_in(cur, None, uid, claims.get("name"), "database_owner_set",
+                     {"target": row["alias"], "targetId": row["id"],
+                      "database": database, "before": res["before"],
+                      "team": res["team"], "teamId": res["teamId"], **changed})
+        out = _owner_write_response(cur, row["id"], changed)
+    return out
+
+
+@router.delete("/connections/{conn}/databases/{database}/owner")
+def admin_database_owner_remove(conn: str, database: str,
+                                claims: dict = Depends(deps.current_user)):
+    """Give a database back to the owner of the connection. 404 when the
+    database has no override. 409 when a sync maintains it."""
+    uid = admin.require_admin(claims, "access")
+    row = _require_target_row(conn)
+    with db.transaction() as cur:
+        try:
+            res = ownership.remove_database_owner(cur, row["id"], database, uid)
+        except ownership.OwnershipError as e:
+            raise _ownership_error(e) from None
+        changed = _reconcile_owner_approvers(cur, row["id"], uid)
+        audit.log_in(cur, None, uid, claims.get("name"), "database_owner_removed",
+                     {"target": row["alias"], "targetId": row["id"],
+                      "database": database, "team": res["team"],
+                      "teamId": res["teamId"], **changed})
+        out = _owner_write_response(cur, row["id"], changed)
     return out
 
 
@@ -1415,10 +1562,12 @@ def admin_connection_owner_remove(conn: str, team_id: int,
     """Remove a hand-made owner from this connection.
 
     A synced owner is refused. The sync adds its rows again on each run, so
-    that change belongs in the sync's own list."""
+    that change belongs in the sync's own list. The overrides of the
+    connection stay."""
     uid = admin.require_admin(claims, "access")
     row = _require_target_row(conn)
     with db.transaction() as cur:
+        ownership.lock(cur, row["id"])
         cur.execute(
             "SELECT tt.source, t.display_name FROM target_team tt "
             "  JOIN team t ON t.id = tt.team_id "
@@ -1439,9 +1588,7 @@ def admin_connection_owner_remove(conn: str, team_id: int,
         audit.log_in(cur, None, uid, claims.get("name"), "target_owner_removed",
                      {"target": row["alias"], "targetId": row["id"],
                       "team": own["display_name"], "teamId": team_id, **changed})
-        out = {"owners": _owners_of(cur, row["id"]),
-               "approvers": _owner_approvers_of(cur, row["id"]),
-               "changed": changed}
+        out = _owner_write_response(cur, row["id"], changed)
     return out
 
 
@@ -4885,6 +5032,18 @@ def _effective_access_v2(slack_id: str) -> tuple[list, list, dict | None]:
             # Names, not ids: the panel prints this list.
             "scopeTeams": [tm_names.get(i, str(i)) for i in tm_ids],
             "scopeTargets": [alias_by_id.get(i) or _alias_of(i) for i in tgt_ids],
+            # Migration 229: a target in `scopeTargets` can be scoped to one
+            # database ("alias / db" here) or lose some databases to another
+            # team (`exceptDatabases`). Both are empty for a whole-target role.
+            "scopeDatabases": sorted({
+                f"{alias_by_id.get(r['scope_target_id']) or _alias_of(r['scope_target_id'])}"
+                f" / {r['scope_database_name']}"
+                for r in appr if r["scope_target_id"] and not r["all_databases"]}),
+            "exceptDatabases": sorted({
+                f"{alias_by_id.get(r['scope_target_id']) or _alias_of(r['scope_target_id'])}"
+                f" / {d}"
+                for r in appr if r["scope_target_id"]
+                for d in (r["excluded_databases"] or [])}),
             "scopeTeamsAll": any(r["all_teams"] for r in appr),
             "scopeTargetsAll": any(r["all_targets"] for r in appr),
             "canGrant": grants.authz(slack_id) is not None,
@@ -5046,7 +5205,8 @@ def _team_rows_v2(team_id: int) -> tuple[list, list, list]:
         " ORDER BY lower(p.display_name)", (team_id,))
     approvers = db.fetch_all(
         "SELECT i.external_id AS slack_id, p.display_name AS name, "
-        "       ra.scope_target_id, ra.all_targets, ra.max_tier, ra.any_tier "
+        "       ra.scope_target_id, ra.all_targets, ra.max_tier, ra.any_tier, "
+        "       ra.all_databases, ra.scope_database_name, ra.excluded_databases "
         "  FROM role_assignment ra "
         "  JOIN principal p ON p.id = ra.principal_id AND p.enabled "
         "  LEFT JOIN principal_identity i ON i.principal_id = p.id "
@@ -5271,16 +5431,27 @@ def admin_team_effective_access(team_id: int, claims: dict = Depends(deps.curren
     for a in approvers:
         p = by_person.setdefault(a["slack_id"], {
             "slackId": a["slack_id"], "name": a["name"], "maxTier": None,
-            "scopeTargets": [], "scopeTargetsAll": False})
+            "scopeTargets": [], "scopeTargetsAll": False,
+            "scopeDatabases": [], "exceptDatabases": []})
         if a["all_targets"]:
             p["scopeTargetsAll"] = True
         elif a.get("scope_target_id"):
             p["scopeTargets"].append(alias(a["scope_target_id"]))
+            # Migration 229: "alias / db" for a role on one database, and
+            # the databases another team owns on a whole-target role. The
+            # legacy rows carry no database scope.
+            if a.get("scope_database_name"):
+                p["scopeDatabases"].append(
+                    f"{alias(a['scope_target_id'])} / {a['scope_database_name']}")
+            for d in a.get("excluded_databases") or []:
+                p["exceptDatabases"].append(f"{alias(a['scope_target_id'])} / {d}")
         tier = "DDL" if a["any_tier"] else (a["max_tier"] or "ro").upper()
         if p["maxTier"] is None or _TIER_RANK_UI[tier] > _TIER_RANK_UI[p["maxTier"]]:
             p["maxTier"] = tier
     for p in by_person.values():
         p["scopeTargets"] = sorted(set(p["scopeTargets"]))
+        p["scopeDatabases"] = sorted(set(p["scopeDatabases"]))
+        p["exceptDatabases"] = sorted(set(p["exceptDatabases"]))
 
     with db.transaction() as cur:
         audit.log_in(cur, None, uid, claims.get("name"), "team_effective_access_viewed",
@@ -6189,6 +6360,12 @@ def _role_row(r: dict) -> dict:
             "scopeTargetId": (r.get("alias") or r["scope_target_id"]) if r["scope_target_id"] else None,
             "scopeTargetName": r.get("alias"),
             "allTargets": bool(r["all_targets"]),
+            # Migration 229: an approver row can cover one database, or leave
+            # some out. Additive. `.get` because some callers build this row
+            # from a SELECT that predates the columns: None and [] mean the
+            # whole target.
+            "scopeDatabase": r.get("scope_database_name"),
+            "exceptDatabases": sorted(r.get("excluded_databases") or []),
             "maxTier": (r["max_tier"] or "").upper() or None,
             "anyTier": bool(r["any_tier"]),
             "validUntil": r["valid_until"],
@@ -6234,7 +6411,8 @@ def admin_roles(claims: dict = Depends(deps.current_user)):
         "       ra.scope_target_id, ra.all_targets, "
         "       ra.max_tier, ra.any_tier, ra.valid_until, ra.reason, "
         "       ra.mirrored_from, ra.source, i.external_id, p.display_name, "
-        "       p.enabled, t.display_name AS team_name, ts.alias "
+        "       p.enabled, t.display_name AS team_name, ts.alias, "
+        "       ra.scope_database_name, ra.excluded_databases "
         "  FROM role_assignment ra "
         "  JOIN principal p ON p.id = ra.principal_id "
         "  JOIN principal_identity i ON i.principal_id = p.id "
@@ -6243,7 +6421,8 @@ def admin_roles(claims: dict = Depends(deps.current_user)):
         "  LEFT JOIN target_servers ts ON ts.id = ra.scope_target_id "
         " WHERE NOT ra.is_deleted AND ra.revoked_at IS NULL "
         "   AND (ra.valid_until IS NULL OR ra.valid_until > NOW()) "
-        " ORDER BY p.enabled DESC, p.display_name, ra.role")
+        " ORDER BY p.enabled DESC, p.display_name, ra.role, "
+        "          ra.scope_database_name NULLS FIRST")
     return {"roles": [_role_row(r) for r in rows],
             "enforced": teams.use_v2()}
 
@@ -6381,6 +6560,9 @@ _ROLE_SCOPE_LOOKUP = (
     " WHERE principal_id = %s AND role = %s "
     "   AND scope_team_id IS NOT DISTINCT FROM %s "
     "   AND scope_target_id IS NOT DISTINCT FROM %s "
+    # The index also holds the database (migration 229). A role from the
+    # Roles screen never has one, so only a whole-target row is its slot.
+    "   AND scope_database_name IS NULL "
     "   AND revoked_at IS NULL AND NOT is_deleted")
 
 

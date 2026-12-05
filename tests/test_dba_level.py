@@ -454,6 +454,9 @@ def _get_connections(client, uid):
 #
 # Changed on purpose again: migration 217 added `aiAllowed` and `mcpAllowed`
 # after `superAdminOnly`. The fixture rows do not set them, so both are true.
+#
+# Changed on purpose again: migration 229 added `databaseOwners` after
+# `owners`. The fixture has no database owner, so it is an empty list.
 GOLDEN_SUPER_BODY = (
     b'{"connections":[{"id":"prod-main","name":"prod-main","engine":"PostgreSQL",'
     b'"engineId":"postgres","env":"production","enabled":true,'
@@ -469,7 +472,7 @@ GOLDEN_SUPER_BODY = (
     b'"placeholder":false}},"databases":[{"id":"ledger","name":"ledger"},'
     b'{"id":"audit","name":"audit"}],"owners":[{"id":7,"name":"payments-be",'
     b'"displayName":"Payments BE","syncedFrom":"pod-sync",'
-    b'"leads":["Ada Lead"]}],'
+    b'"leads":["Ada Lead"]}],"databaseOwners":[],'
     b'"health":null,"inRotation":null},'
     b'{"id":"prod-main-replica","name":"prod-main-replica","engine":"PostgreSQL",'
     b'"engineId":"postgres","env":"production","enabled":false,'
@@ -482,7 +485,7 @@ GOLDEN_SUPER_BODY = (
     b'"configured":true,"placeholder":false},"rw":{"username":"writer_rw",'
     b'"configured":true,"placeholder":false},"ddl":{"username":null,'
     b'"configured":false,"placeholder":false}},"databases":[],"owners":[],'
-    b'"health":null,"inRotation":false}]}'
+    b'"databaseOwners":[],"health":null,"inRotation":false}]}'
 )
 
 

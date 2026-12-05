@@ -106,7 +106,8 @@ def roles(principal_id: str) -> list[dict]:
     return db.fetch_all(
         f"WITH {_ME} "
         "SELECT ra.role, ra.scope_team_id, ra.all_teams, ra.scope_target_id, "
-        "       ra.all_targets, ra.max_tier, ra.any_tier, ra.valid_until "
+        "       ra.all_targets, ra.max_tier, ra.any_tier, ra.valid_until, "
+        "       ra.all_databases, ra.scope_database_name, ra.excluded_databases "
         "  FROM role_assignment ra "
         "  JOIN principal p ON p.id = ra.principal_id AND p.enabled "
         " WHERE ra.principal_id IN (SELECT id FROM me) AND " + _LIVE_ROLE,
@@ -160,8 +161,52 @@ def is_dba(principal_id: str, rows: list[dict] | None = None) -> bool:
                for r in (roles(principal_id) if rows is None else rows))
 
 
-def _approver_of(r: dict, target_id: int) -> bool:
-    return r["role"] == "approver" and r["scope_target_id"] == target_id
+def row_admits_database(r: dict, database_name: str | None) -> bool:
+    """Whether a role row's database scope admits this database.
+
+    Migration 229. Three kinds of row:
+
+    - A row for one database (`all_databases` FALSE) admits only a request
+      with exactly that `database_name`.
+    - A whole-target row with exclusions admits only a request that names a
+      database, and that database is not in the list. The listed databases
+      belong to another team.
+    - A whole-target row with no exclusions admits as before, with or
+      without a database.
+
+    A request with no database fails CLOSED for the first two kinds. On a
+    target with overrides, a request for the whole target is therefore for an
+    admin.
+
+    Case. On SQL Server the default collation ignores case, so a request for
+    `xhcp` reaches the database `XHCP`. Each comparison takes the side that
+    narrows:
+
+    - The one database of a database row compares exactly. A name that
+      differs only in case goes to an admin, not to the override lead.
+    - The exclusion list compares with casefold() on both sides. A name that
+      differs only in case is excluded too, so the owner lead cannot reach an
+      override database through another spelling.
+
+    The keys are read with `r[...]`. A caller that did not select them fails
+    loudly. A default of TRUE would read a database-scoped row as a
+    whole-target row, which widens it.
+    """
+    excluded = r["excluded_databases"] or []
+    if not r["all_databases"]:
+        return bool(database_name) and r["scope_database_name"] == database_name
+    if excluded:
+        if not database_name:
+            return False
+        wanted = database_name.casefold()
+        return all(str(x).casefold() != wanted for x in excluded)
+    return True
+
+
+def _approver_of(r: dict, target_id: int,
+                 database_name: str | None = None) -> bool:
+    return (r["role"] == "approver" and r["scope_target_id"] == target_id
+            and row_admits_database(r, database_name))
 
 
 # ---------------------------------------------------------------------------
@@ -197,8 +242,11 @@ def explicit_only(principal_id: str, target_id: int) -> bool:
     return target_is_super_admin_only(target_id) and not is_super_admin(principal_id)
 
 
-def approves_target(principal_id: str, target_id: int) -> bool:
-    """Whether this principal holds a live approver role scoped to this target.
+def approves_target(principal_id: str, target_id: int,
+                    database_name: str | None = None) -> bool:
+    """Whether this principal holds a live approver role scoped to this target,
+    and, from migration 229, to this database (`row_admits_database`). With no
+    database, a row for one database or a row with exclusions does not count.
 
     That is how the access model records the lead of the team that owns a
     target: `scripts/sync_team_approvers.py --source pod-sync` writes one such
@@ -210,10 +258,12 @@ def approves_target(principal_id: str, target_id: int) -> bool:
     By name only. A row for every target (`all_targets`, whose
     `scope_target_id` is NULL) does not count, and neither does an admin role.
     """
-    return any(_approver_of(r, target_id) for r in roles(principal_id))
+    return any(_approver_of(r, target_id, database_name)
+               for r in roles(principal_id))
 
 
-def archive_role(principal_id: str, target_id: int) -> str | None:
+def archive_role(principal_id: str, target_id: int,
+                 database_name: str | None = None) -> str | None:
     """The role that lets this principal's reads on an archive skip review.
 
     The operator's archive rule (2026-10-01), its role half: the lead of the
@@ -227,11 +277,15 @@ def archive_role(principal_id: str, target_id: int) -> str | None:
     decided and recorded by the caller as "super-admin full access", and it
     must stay that way rather than read as an archive role. One read of
     `roles`, so live, unrevoked and enabled are inherited here too.
+
+    `database_name` is the database of the read. The lead half follows
+    `row_admits_database`: a row for one database, or a row with exclusions,
+    does not count when the database is unknown.
     """
     rows = roles(principal_id)
     if is_super_admin(principal_id, rows):
         return None
-    if any(_approver_of(r, target_id) for r in rows):
+    if any(_approver_of(r, target_id, database_name) for r in rows):
         return "owner lead"
     if any(r["role"] == "admin" for r in rows):
         return "admin"
@@ -654,6 +708,11 @@ def can_approve(principal_id: str, request: dict) -> bool:
     its scope. One in-scope row is enough — an out-of-scope row is not a veto,
     only the absence of any in-scope row is.
 
+    The database comes from `request["database_name"]` (migration 229, see
+    `row_admits_database`). Every caller that builds a request dict carries
+    it. A missing database fails closed on a database-scoped row and on a
+    row with exclusions, so such a request goes to an admin.
+
     The tier comes from `admins.request_tier`, the same engine-aware rule the
     legacy check uses: the value persisted at submit where there is one, else
     derived with the target's own engine.
@@ -720,6 +779,11 @@ def can_approve(principal_id: str, request: dict) -> bool:
         if not r["all_targets"]:
             if tid is None or r["scope_target_id"] != tid:
                 continue
+        # The database scope (migration 229). A request with no database
+        # fails closed on a row for one database and on a row with
+        # exclusions. A whole-target row without exclusions is unchanged.
+        if not row_admits_database(r, request.get("database_name")):
+            continue
         if not r["all_teams"]:
             if not requester:
                 continue

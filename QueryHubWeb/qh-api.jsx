@@ -80,6 +80,12 @@ function qhRevokeBody(o) {
   const reason = o && typeof o.reason === 'string' ? o.reason.trim() : '';
   return reason ? { body: JSON.stringify({ reason: reason.slice(0, 500) }) } : {};
 }
+// A team id on the wire is an integer. The UI keeps ids as strings, so a
+// string of digits goes out as a number. Null stays null ("no owner").
+function qhTeamIdWire(id) {
+  if (id == null || id === '') return null;
+  return /^\d+$/.test(String(id)) ? Number(id) : id;
+}
 
 // The Slack SSO entry point — a full-page navigation (server builds the
 // authorize URL with state + openid/email/profile scopes, sets the cookie
@@ -126,9 +132,10 @@ const qhApi = {
   // or 'prefs'. GET answers { enabled, data, version, updatedAt }. A PUT sends
   // the version it read. A 409 carries the server copy, a 404 means sync is off.
   // `opts.keepalive` lets the last PUT finish while the page closes (pagehide).
+  // `qhMaskPasswordsIn` (qh-data.jsx) hides password literals before the PUT.
   workspaceGet:    (kind) => qhFetch('/me/workspace/' + encodeURIComponent(kind)),
   workspacePut:    (kind, data, baseVersion, opts) => qhFetch('/me/workspace/' + encodeURIComponent(kind),
-                     { method: 'PUT', body: JSON.stringify({ data, baseVersion: Number(baseVersion) || 0 }),
+                     { method: 'PUT', body: JSON.stringify({ data: qhMaskPasswordsIn(data), baseVersion: Number(baseVersion) || 0 }),
                        ...(opts && opts.keepalive ? { keepalive: true } : {}) }),
   workspaceDelete: (kind) => qhFetch('/me/workspace/' + encodeURIComponent(kind), { method: 'DELETE' }),
   connections: ()      => qhFetch('/connections'),
@@ -420,6 +427,12 @@ const qhApi = {
   adminSetMcpAllowed:(conn, allowed) => qhFetch('/admin/connections/' + encodeURIComponent(conn) + '/mcp-allowed', { method: 'PUT', body: JSON.stringify({ allowed: !!allowed }) }),
   adminAddConnectionOwner:(conn, teamId) => qhFetch('/admin/connections/' + encodeURIComponent(conn) + '/owners', { method: 'POST', body: JSON.stringify({ teamId }) }),
   adminRemoveConnectionOwner:(conn, teamId) => qhFetch('/admin/connections/' + encodeURIComponent(conn) + '/owners/' + encodeURIComponent(teamId), { method: 'DELETE' }),
+  // One owner team per connection, and database overrides (2026-12-04). The
+  // owner team owns every database on the connection. A database set to
+  // another team is an override. `teamId` null removes the connection owner.
+  adminSetConnectionOwner:(conn, teamId) => qhFetch('/admin/connections/' + encodeURIComponent(conn) + '/owner', { method: 'PUT', body: JSON.stringify({ teamId: qhTeamIdWire(teamId) }) }),
+  adminSetDatabaseOwner:(conn, db, teamId) => qhFetch('/admin/connections/' + encodeURIComponent(conn) + '/databases/' + encodeURIComponent(db) + '/owner', { method: 'PUT', body: JSON.stringify({ teamId: qhTeamIdWire(teamId) }) }),
+  adminRemoveDatabaseOwner:(conn, db) => qhFetch('/admin/connections/' + encodeURIComponent(conn) + '/databases/' + encodeURIComponent(db) + '/owner', { method: 'DELETE' }),
   // Several connections, all or nothing (design 2026-09-23). A dry run writes
   // nothing, so only a real one announces a change to the connection list.
   adminBulkConnections:(b) => {
@@ -532,4 +545,4 @@ function qhScheduleToISO(when, now) {
   return t.toISOString();
 }
 
-Object.assign(window, { qhApi, qhRevokeBody, qhSignInWithSlack, qhTimeAgo, qhScheduleToISO, API_BASE });
+Object.assign(window, { qhApi, qhRevokeBody, qhTeamIdWire,qhSignInWithSlack, qhTimeAgo, qhScheduleToISO, API_BASE });

@@ -244,7 +244,7 @@ test('qh-app.jsx: a 409 follows qhWs409Plan: adopt first, then merge on the plan
   assert.notEqual(i, -1);
   const tail = block.slice(i, block.indexOf('wsPushRef.current = wsPush;'));
   assert.match(tail, /qhWs409Plan\(\{/);
-  assert.match(tail, /sent: qhParseWorkspace\(data\)/);
+  assert.match(tail, /sent: sentRec,/);
   assert.match(tail, /local = wsBaseRef\.current && wsBaseRef\.current\.rec/);
   // Adopt comes before the conflict limit and never touches the tabs.
   const adopt = tail.indexOf("if (plan.kind === 'adopt') {");
@@ -308,6 +308,8 @@ test('qh-api.jsx: the three calls hit /api/me/workspace/{kind}', async () => {
     if (opts.method === 'DELETE') return { status: 204, ok: true, json: async () => null };
     return { status: 200, ok: true, json: async () => ({ version: 4 }) };
   };
+  // workspacePut masks with qhMaskPasswordsIn from qh-data.jsx.
+  loadInto(w, 'qh-data.jsx');
   const api = loadInto(w, 'qh-api.jsx').qhApi;
   await api.workspaceGet('prefs');
   assert.equal(calls[0].url, '/api/me/workspace/prefs');

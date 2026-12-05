@@ -219,13 +219,19 @@ def can_decide(actor_id: str, req: dict, alias: str | None) -> bool:
 
     The scope check is the one a query approval uses, because the waiver gives
     exactly that. A window that covers writes on production also needs a
-    super-admin. The admin screen lists only the requests that pass this."""
+    super-admin. The admin screen lists only the requests that pass this.
+
+    `database_name` NULL means a window for the whole target. On a target
+    where another team owns a database (migration 229), only an admin decides
+    such a window: the lead approver rows there fail closed without a
+    database (`access.row_admits_database`)."""
     from . import admins
     if needs_super_admin(req, alias) and not admins.is_super_admin(actor_id):
         return False
     return admins.can_approve(actor_id, {
         "required_tier": req.get("max_tier"),
         "target_server_id": req.get("target_server_id"),
+        "database_name": req.get("database_name"),
         "requester_slack_id": req.get("requester_slack_id")})
 
 
@@ -474,6 +480,7 @@ def decide_window(request_id: int, *, approve: bool, actor_id: str,
         return {"status": "rejected", "request": req, "alias": alias}
     if not admins.can_approve(actor_id, {"required_tier": req["max_tier"],
                                          "target_server_id": req["target_server_id"],
+                                         "database_name": req.get("database_name"),
                                          "requester_slack_id": req["requester_slack_id"]}):
         raise WindowDecisionRefused(
             "That request is outside your admin scope. Ask an admin with broader scope.", 403)

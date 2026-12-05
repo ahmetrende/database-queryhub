@@ -988,4 +988,5 @@ function MaskingView({ st, user }) {
   );
 }
 
-Object.assign(window, { MaskingView, MxReach, QH_MX_RUNGS, mxEndState, mxAudText, mxWidens, mxNorms, MX_AUDIENCES });
+// MxCombo is shared: the Owners dialog in qh-admin-access.jsx uses it (2026-12-04).
+Object.assign(window, { MaskingView, MxReach, MxCombo, QH_MX_RUNGS, mxEndState, mxAudText, mxWidens, mxNorms, MX_AUDIENCES });

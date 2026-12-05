@@ -669,6 +669,7 @@ def test_the_list_only_gains_the_two_fields(listing):
     entry = _rows_by_alias(listing)["prod-main"]
     before = ra._connection_payload(listing["rows"][0], [])
     before["owners"] = []
+    before["databaseOwners"] = []    # migration 229, not part of this change
     assert {k: v for k, v in entry.items() if k not in ("health", "inRotation")} == before
 
 

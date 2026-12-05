@@ -14,6 +14,12 @@ own pod does not own, and 28 of the 268 requests decided by a person in the
 previous 30 days were exactly that case. So a row now says "any requester" (all
 teams) for one owned target, and the requester's team no longer matters.
 
+DATABASES (migration 229). A database can belong to another team than the
+target owner (`target_database_team`). The lead of that team gets a row for
+that one database. The lead of the target owner keeps the whole-target row,
+with that database in its `excluded_databases`. A changed list of excluded
+databases is a revoke-and-recreate, as a changed ceiling is.
+
 Reads ownership from `target_team` and reconciles `role_assignment`. The
 logic is in `queryhub.owner_approvers`, which the Connections screen
 shares. It used to take that ownership as a CSV; migration 115 made it a
@@ -92,15 +98,19 @@ def main() -> int:
         for key in p["add"]:
             print(f"  +  {p['label'].get(key, key)}  (up to {a.max_tier.upper()})")
         for key in p["retier"]:
+            # A changed ceiling or a changed list of excluded databases. Both
+            # revoke the row and write it again.
             print(f"  ~  {p['label'].get(key, key)}  ceiling → {a.max_tier.upper()}")
         reshaped = {(k[0], k[2]) for k in p["add"]}
         for key in p["drop"]:
             r = p["live"][key]
-            if (key[0], key[2]) in reshaped:
+            scope = owner_approvers.scope_text(r["scope_database_name"],
+                                               r["excluded_databases"])
+            if (key[0], key[2]) in reshaped and key[1] is not None:
                 print(f"  -  role {r['id']} scoped to one team, replaced by the "
                       f"any-requester row above")
             else:
-                print(f"  -  role {r['id']} no longer owned by that team")
+                print(f"  -  role {r['id']}{scope} no longer owned by that team")
         for n in p["notes"]:
             print(f"  !  {n}")
         if not (p["add"] or p["drop"] or p["retier"]):

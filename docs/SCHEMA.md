@@ -222,9 +222,10 @@ The resolver decides who may run what from the tables that migrations
 | `principal_setting` | Per-person settings as key/value (`max_rows`, `exclude_from_metrics`), each with an optional `valid_until`. |
 | `team` | A group. `name` is the stable code, and `display_name` is what people read. `source` names the sync that owns the membership. When `source` is anything but `manual`, the membership is read-only in the UI. |
 | `team_member` | Membership. `is_lead` marks a lead and grants nothing by itself. |
-| `target_team` | Which team owns a target, many-to-many. It grants nothing: it is what lets a team lead approve the requests to their team's targets (see `scripts/sync_team_approvers.py`). An admin can add or remove a hand-made owner on the Connections screen. A synced owner changes only in its sync. |
+| `target_team` | The team that owns a target, and so every database on it. New writes keep one owner per target. The trigger `target_team_guard` (migration 229) refuses a second owner. It also refuses an owner that has an override on the same target. Three older targets still have two rows. It grants nothing: it is what lets a team lead approve the requests to their team's targets (see `scripts/sync_team_approvers.py`). An admin can set or clear a hand-made owner on the Connections screen. A synced owner changes only in its sync. |
+| `target_database_team` | A database that belongs to another team than the target owner (an override, migration 229). PK `(target_id, database_name)`, so one override per database. `source` names the sync that maintains a row, or NULL for a row set by hand. The trigger `target_database_team_guard` refuses an override to an owner team of the same target. It also refuses an override on an `athena` or `clickhouse` target, because a two-part name there reaches another database. Both triggers take `pg_advisory_xact_lock(728229, target_id)`. It grants nothing. See docs/AUTH.md section 11. |
 | `access_grant` | The one access matrix. Each row says who (a principal or a team) and where (a target or every target, a database or every database). It also says which tier, for how long, and whether the row is a waiver. |
-| `role_assignment` | Who approves, grants, imports or administers, with an optional team, target and tier scope and a validity window. |
+| `role_assignment` | Who approves, grants, imports or administers, with an optional team, target and tier scope and a validity window. Migration 229 adds a database scope for approver rows. `all_databases` defaults to TRUE. `scope_database_name` names one database and needs a target. `excluded_databases` defaults to empty and is only on a whole-target row with a target. CHECK constraints keep these on approver rows only. `role_assignment_live_uq` now includes `scope_database_name`. A row with a database or with exclusions does not admit a request with no database. |
 
 ### `access_grant`
 
@@ -1112,6 +1113,12 @@ version. Otherwise the route answers 409 with the stored copy. A person reads
 and writes only their own rows. The app writes no audit row for this table:
 it holds the person's own editor state, like browser storage.
 `workspace_sync_enabled` and `workspace_max_kb` control it (CONFIGURATION.md).
+
+The table never holds a password literal in plain text. The browser and the
+route both replace each `PASSWORD '...'` literal in every string value with
+`'***REDACTED***'`, the same rule as the rest of QueryHub. The browser keeps the
+real text in its own storage. A copy that opens in another browser shows the
+mask, and the person types the password again.
 
 ### `web_notification_reads`
 
