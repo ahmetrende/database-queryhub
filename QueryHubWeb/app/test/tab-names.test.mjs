@@ -146,15 +146,14 @@ test('the strip shows no request number, and the tooltip has it', jsdomOpts, () 
   assert.equal(tabsEl[1].getAttribute('title'), 'ledger (srv-alpha) · request #4212');
 });
 
-test('a New query tab has a grey dot, a tab with a target has its tier colour', jsdomOpts, () => {
+// 2026-12-06: no tier dot in the strip. The action bar chip shows the tier.
+test('a query tab has no tier dot, with or without a target', jsdomOpts, () => {
   const ui = mountTabs([
     { id: 'a', name: 'New query', conn: 'srv-alpha', db: 'shop', unpicked: true, tier: 'RO' },
     { id: 'b', name: 'shop (srv-alpha)', conn: 'srv-alpha', db: 'shop', tier: 'RW' },
   ], 'a');
-  const dots = ui.all('.qh-tab-dot');
-  assert.ok(dots[0].classList.contains('tier-none'), 'grey dot');
-  assert.ok(!dots[0].classList.contains('tier-ro'));
-  assert.ok(dots[1].classList.contains('tier-rw'));
+  assert.equal(ui.all('.qh-tab-dot').length, 0);
+  assert.equal(ui.all('.qh-tab-name').length, 2, 'the names stay');
   assert.equal(ui.all('.qh-tab')[0].getAttribute('title'), 'New query', 'no request number, only the name');
 });
 
@@ -164,5 +163,4 @@ test('a tab grows to its name and shrinks with CSS flex', () => {
   const html = web('QueryHub.html');
   assert.match(html, /\.qh-tab \{[^}]*flex: 0 1 auto; min-width: 104px; max-width: 320px;/);
   assert.match(html, /\.qh-tab \.qh-tab-name \{ flex: 1 1 auto; min-width: 0; \}/, 'the name gets the ellipsis');
-  assert.match(html, /\.qh-tab-dot\.tier-none \{ background: var\(--fg-tertiary\); \}/);
 });

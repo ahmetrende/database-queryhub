@@ -475,16 +475,15 @@
   .qh-tab.is-active { flex-shrink: 0; }
   .qh-tab:has(.qh-tab-rename) { flex-shrink: 0; }
   .qh-tab-rename { flex-shrink: 0; }
-  .qh-tab-dot.tier-none { background: var(--fg-tertiary); }
-  /* 2026-12-05: a PROD tab has an orange tint and a 3 px orange top band, in
-     the colour of the PROD env chip. The 2 px line of 2026-11-10 read as a flat
-     rule. The tab keeps its width: no word is added. Every other tab has no
-     colour. The active marker (::after) and the tier dot do not change. */
-  .qh-tab.is-prod { background: var(--warning-adaptive-light); color: var(--warning-solid-strong); }
+  /* 2026-12-06: a PROD tab has only a pale orange tint, a step darker when
+     active or hovered. The top band of 2026-12-05 merged into one long line
+     over adjacent PROD tabs, and the PROD chip of the action bar already names
+     the environment. The tab keeps its width and its ink. Every other tab has
+     no colour. A query tab has no tier dot: the action bar chip shows the
+     tier. The active marker (::after) does not change. */
+  .qh-tab.is-prod { background: var(--warning-adaptive-light); }
   .qh-tab.is-prod:hover { background: var(--warning-adaptive-medium); }
-  .qh-tab.is-prod.is-active { background: var(--warning-adaptive-medium); color: var(--warning-solid-strong); }
-  .qh-tab.is-prod::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--warning-solid-medium); pointer-events: none; }
-  [data-theme='dark'] .qh-tab.is-prod::before { background: var(--warning-solid-light); }
+  .qh-tab.is-prod.is-active { background: var(--warning-adaptive-medium); }
   .qh-ac-ed-pii { display: inline-flex; align-items: center; margin-left: 6px; vertical-align: -1px; color: var(--fg-warning); }
   .qh-tab-rename { width: 108px; font-family: inherit; font-size: 13px; font-weight: 500; color: var(--fg-primary); background: var(--bg-white); border: 1px solid var(--brand-green); border-radius: var(--r-2xs); padding: 1px 5px; outline: none; }
   .qh-tab-x { width: 18px; height: 18px; display: inline-flex; align-items: center; justify-content: center; border: 0;

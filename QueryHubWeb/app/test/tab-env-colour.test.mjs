@@ -1,9 +1,9 @@
-// The PROD tab colour (2026-11-10).
+// The PROD tab colour (2026-11-10, tint only since 2026-12-06).
 //
-// The operator chose: a PROD tab has a thin orange top line, every other tab
-// has no colour. PROD means the words of the PROD env chip ('production',
-// 'prod'). STG, TEST, an unknown env and a tab with no target get nothing. The
-// tooltip adds "PROD".
+// The operator chose: a PROD tab has a pale orange tint, every other tab has
+// no colour. PROD means the words of the PROD env chip ('production', 'prod').
+// STG, TEST, an unknown env and a tab with no target get nothing. The tooltip
+// adds "Production database". No tab has a top band or a tier dot.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -55,7 +55,7 @@ test('the PROD tab has the class and the tooltip word, the others do not', jsdom
   assert.equal(el[2].getAttribute('title'), 'New query');
   assert.equal(el[3].getAttribute('title'), 'shop (srv-gamma) · Production database');
   assert.ok(el[1].classList.contains('is-active'), 'the active marker stays');
-  assert.ok(el[0].querySelector('.qh-tab-dot.tier-ro'), 'the tier dot stays');
+  assert.equal(ui.all('.qh-tab-dot').length, 0, 'no tab has a tier dot');
 });
 
 // ---------- the wiring and the colour ----------
@@ -65,24 +65,22 @@ test('the app gives each tab of the strip its connection env', () => {
   assert.match(app, /const tabsForBar = tabs\.map\(x => \(\{ \.\.\.x, tier: qhClassify\(x\.sql\)\.tier,\s+env: x\.kind \? undefined : \(\(conns\.find\(c => c\.id === x\.conn\) \|\| \{\}\)\.env\) \}\)\);/);
 });
 
-test('the top line uses the PROD chip colour, in light and in dark', () => {
+// 2026-12-06: the top band merged into one long line over adjacent PROD tabs.
+test('a PROD tab has no top band and keeps its ink', () => {
   const html = web('QueryHub.html');
-  const chipLight = html.match(/\.qh-envtag-sm\.env-production \{ background: (var\(--[a-z-]+\))/);
-  const chipDark = html.match(/\[data-theme='dark'\] \.qh-envtag-sm\.env-production \{ background: (var\(--[a-z-]+\))/);
-  assert.ok(chipLight && chipDark, 'the PROD chip rules exist');
-  const lineLight = html.match(/\n\s*\.qh-tab\.is-prod::before \{[^}]*top: 0; height: 3px; background: (var\(--[a-z-]+\))/);
-  const lineDark = html.match(/\[data-theme='dark'\] \.qh-tab\.is-prod::before \{ background: (var\(--[a-z-]+\))/);
-  assert.ok(lineLight && lineDark, 'the tab rules exist');
-  assert.equal(lineLight[1], chipLight[1], 'light: the same token as the chip');
-  assert.equal(lineDark[1], chipDark[1], 'dark: the same token as the chip');
+  assert.doesNotMatch(html, /\.qh-tab\.is-prod::before/, 'no band');
+  const rules = [...html.matchAll(/\n\s*((?:\[data-theme='dark'\] )?\.qh-tab\.is-prod[^{]*)\{([^}]*)\}/g)];
+  for (const [, sel, body] of rules) {
+    assert.doesNotMatch(body, /(?:^|;)\s*color\s*:/, sel + 'keeps the ink');
+  }
 });
 
-// 2026-12-05: the PROD marker is a tint and a 3 px band. It must not change the
-// width of the tab: a "PROD" word made the tab longer.
+// 2026-12-05: the PROD marker must not change the width of the tab: a "PROD"
+// word made the tab longer.
 test('the PROD tab rules tint the tab and never change its size', () => {
   const html = web('QueryHub.html');
   const rules = [...html.matchAll(/\n\s*((?:\[data-theme='dark'\] )?\.qh-tab\.is-prod[^{]*)\{([^}]*)\}/g)];
-  assert.ok(rules.length >= 4, 'the PROD tab rules exist');
+  assert.ok(rules.length >= 3, 'the PROD tab rules exist');
   for (const [, sel, body] of rules) {
     assert.doesNotMatch(body, /(?:^|;)\s*(?:padding|width|min-width|max-width|margin|border|font-size|letter-spacing)\s*:/, sel + 'changes no size');
   }
