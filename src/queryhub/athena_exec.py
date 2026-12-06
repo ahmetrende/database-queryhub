@@ -896,14 +896,22 @@ def read_freshness(cfg: dict) -> dict | None:
     return verdict
 
 
+def _zone() -> str:
+    """The display timezone's label, e.g. "TR"."""
+    from . import display_time
+    return display_time.now_label()
+
+
 def _fmt_utc(moment: datetime, *, round_up: bool = False) -> str:
-    """`%d %b %Y %H:%M` in UTC, with the English month whatever the locale.
+    """`%d %b %Y %H:%M` in the display timezone, with the English month
+    whatever the locale. The caller adds the zone label.
 
     Dropping the seconds moves a time earlier. That is the safe direction for
     covered_through and for the start of a gap, and the wrong one for the end
     of a gap, so `round_up` moves that one to the next minute instead: no bound
     is ever shown claiming more coverage than the marker gave."""
-    moment = moment.astimezone(timezone.utc)
+    from . import display_time
+    moment = moment.astimezone(display_time.display_tz())
     if round_up and (moment.second or moment.microsecond):
         try:
             moment = moment.replace(second=0, microsecond=0) + timedelta(minutes=1)
@@ -956,13 +964,13 @@ def freshness_sentence(verdict: dict | None, *, stale_hours: float,
 
     text, claims = _COVERAGE_UNKNOWN, False
     if covered is not None and state == "complete" and not v.get("known_gaps"):
-        text, claims = f"Archive complete up to {_fmt_utc(covered)} UTC.", True
+        text, claims = f"Archive complete up to {_fmt_utc(covered)} {_zone()}.", True
     elif covered is not None and state == "complete_with_gaps":
         gaps = _stored_gaps(v.get("known_gaps"))
         if gaps:
-            listed = ", ".join(f"{_fmt_utc(a)}–{_fmt_utc(b, round_up=True)} UTC"
+            listed = ", ".join(f"{_fmt_utc(a)}–{_fmt_utc(b, round_up=True)} {_zone()}"
                                for a, b in gaps)
-            text = (f"Archive complete up to {_fmt_utc(covered)} UTC. "
+            text = (f"Archive complete up to {_fmt_utc(covered)} {_zone()}. "
                     f"Known gaps: {listed}.")
             claims = True
 

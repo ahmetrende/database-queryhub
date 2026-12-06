@@ -14,6 +14,7 @@ except ModuleNotFoundError:  # vanilla profile: the [slack] extra isn't installe
 if TYPE_CHECKING:  # only a type hint — no runtime dependency on slack_sdk
     from slack_sdk.web import WebClient
 
+from .. import display_time
 from .. import admins, auto_approve, db, origins, query_safety, targets
 from .. import config as cfg
 
@@ -352,7 +353,7 @@ def _request_blocks(
         second_row_bits.insert(1, "written with the AI assistant")
     sched = request.get("scheduled_for")
     if sched is not None:
-        sched_fallback = f"{sched:%Y-%m-%d %H:%M UTC}"
+        sched_fallback = f"{display_time.stamp(sched)}"
         second_row_bits.append(f"scheduled: *{_slack_date(sched, sched_fallback)}*")
 
     blocks: list[dict] = [
@@ -1381,7 +1382,7 @@ def _build_bundle_dm_blocks(bundle: dict, items: list[dict],
     requester_md = f"<@{bundle['requester_slack_id']}>"
     sched_md = ""
     if bundle.get("scheduled_for"):
-        sched_md = f"  ·  *scheduled* `{bundle['scheduled_for']:%Y-%m-%d %H:%M UTC}`"
+        sched_md = f"  ·  *scheduled* `{display_time.stamp(bundle['scheduled_for'])}`"
     status = bundle.get("status", "pending")
     header_status_emoji = {
         "pending":   ":hourglass:",
@@ -1851,7 +1852,7 @@ def dm_user_scheduled(client: WebClient, request: dict) -> None:
     sched = request["scheduled_for"]
     text = (
         f":alarm_clock: *SQL query `#{request['id']}` approved* — scheduled "
-        f"for `{sched:%Y-%m-%d %H:%M UTC}`."
+        f"for `{display_time.stamp(sched)}`."
     )
     blocks = [
         {"type": "section", "text": {"type": "mrkdwn", "text":
@@ -1885,7 +1886,7 @@ def update_user_scheduled_dm(
     if not channel or not ts:
         return
     sched = request.get("scheduled_for")
-    sched_text = f"`{sched:%Y-%m-%d %H:%M UTC}`" if sched else "(unknown time)"
+    sched_text = f"`{display_time.stamp(sched)}`" if sched else "(unknown time)"
     body = (
         f"{status_line}\n"
         f"_(was scheduled for {sched_text})_\n"
@@ -2044,7 +2045,7 @@ def requester_card_blocks(
     meta_bits = [f"result: {_fmt_result_format(request)}"]
     sched = request.get("scheduled_for")
     if sched is not None:
-        sched_fallback = f"{sched:%Y-%m-%d %H:%M UTC}"
+        sched_fallback = f"{display_time.stamp(sched)}"
         meta_bits.append(f"scheduled: *{_slack_date(sched, sched_fallback)}*")
     blocks.append({
         "type": "context",

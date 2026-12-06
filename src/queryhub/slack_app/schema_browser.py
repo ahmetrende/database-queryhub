@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 
+from .. import display_time
 from .. import schema_catalog
 
 ACTION_OPEN = "act_open_schema_browser"    # /sql modal button → push browser
@@ -112,7 +113,7 @@ def browser_modal(
     against the user's grants by every handler that reads them."""
     ts_label = ""
     if snapshot_ts is not None:
-        ts_label = f" · snapshot {snapshot_ts:%Y-%m-%d %H:%M} UTC"
+        ts_label = f" · snapshot {display_time.stamp(snapshot_ts)}"
     table_element = {
         "type": "external_select",
         "action_id": A_TABLE,

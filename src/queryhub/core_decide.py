@@ -37,6 +37,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from . import display_time
 from . import audit, auto_approve, core_submit, db, idp_outbox
 
 log = logging.getLogger(__name__)
@@ -302,7 +303,7 @@ def apply_effects(client, outcome: Outcome) -> None:
                 notifications.update_all_admin_messages(
                     client, row,
                     f":alarm_clock: Approved by <@{by}> — scheduled for "
-                    f"`{sched:%Y-%m-%d %H:%M UTC}`",
+                    f"`{display_time.stamp(sched)}`",
                     keep_cancel_button=True)
                 notifications.dm_user_scheduled(client, row)
             return

@@ -27,6 +27,7 @@ if TYPE_CHECKING:  # only a type hint — no runtime dependency on slack_sdk
 
     from slack_sdk import WebClient
 
+from . import display_time
 from . import config as cfg
 from . import db
 
@@ -89,7 +90,7 @@ def _fmt_until(expires_at: str | None) -> str:
     """Outbox rows carry timestamps as ISO strings (to_jsonb)."""
     if not expires_at:
         return "*permanent* (no expiry)"
-    return f"until `{expires_at[:16].replace('T', ' ')} UTC`"
+    return f"until `{display_time.stamp(expires_at)}`"
 
 
 def _scope_phrase(target_alias: str | None, database_name: str | None) -> str:

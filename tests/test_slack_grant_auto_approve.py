@@ -171,7 +171,7 @@ def test_a_ticked_box_with_an_end_writes_the_grant_and_the_waiver(slack):
     assert slack.notified == [("U0EXAMPLE002", "ro")]
     text = slack.dms[0][1]
     assert "Auto-approve up to *RO* is on" in text
-    assert " until <!date^" in text
+    assert " until 20" in text
 
 
 def test_a_ticked_box_with_no_end_is_refused_beside_the_end(slack):
@@ -206,7 +206,7 @@ def test_a_plain_grant_can_end_too(slack):
     assert slack.acks == [None]
     assert {c["auto_approve_tier"] for c in slack.calls} == {None}
     assert all(_close_to(c["expires_at"], 7) for c in slack.calls)
-    assert " until <!date^" in slack.dms[0][1]
+    assert " UTC." in slack.dms[0][1] and " until 20" in slack.dms[0][1]
 
 
 def test_a_waiver_tier_the_rule_cannot_have_is_said_before_the_end(slack, monkeypatch):
@@ -269,6 +269,8 @@ def test_the_grantee_dm_names_the_end():
     from queryhub import grants
     at = datetime(2026, 12, 3, 9, 30, tzinfo=timezone.utc)
     text = grants.grant_message(["prod-orders"], "ro", None, expires_at=at)
-    assert f" until <!date^{int(at.timestamp())}^" in text
-    assert "|2026-12-03 09:30 UTC>." in text
+    # One display timezone for every reader (UTC in tests), never Slack's
+    # per-reader date token.
+    assert " until 2026-12-03 09:30 UTC." in text
+    assert "<!date^" not in text
     assert "until" not in grants.grant_message(["prod-orders"], "ro", None)

@@ -20,6 +20,7 @@ from datetime import timezone
 
 from slack_sdk.web import WebClient
 
+from .. import display_time
 from .. import (admins, audit, auto_approve_limits, bundles, csv_import, db, engines, grants, schema_catalog, teams,
                 templates)
 from .. import config as cfg
@@ -202,7 +203,7 @@ def _handle_whoami(user_id, rest, client, respond, body):
     if temp_grants:
         lines.append(f"Temp admin  : yes ({len(temp_grants)} active grant(s))")
         for g in temp_grants:
-            until = (f"until {g['expires_at']:%Y-%m-%d %H:%M UTC}"
+            until = (f"until {display_time.stamp(g['expires_at'])}"
                      if g["expires_at"] else "no expiry")
             tier = g["max_tier"] or "any"
             lines.append(
@@ -266,7 +267,7 @@ def _handle_history(user_id, rest, client, respond, body):
         else:
             dur = "—"
 
-        ts = r["created_at"].astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
+        ts = display_time.to_display(r["created_at"]).strftime("%Y-%m-%d %H:%M")
         lines.append(
             f"{_trunc('#'+str(r['id']), 5)} "
             f"{_trunc(r['status'], 12)} "
@@ -352,7 +353,7 @@ def _handle_pending(user_id, rest, client, respond, body):
         preview = (q[:100] + "…") if len(q) > 100 else q
         text = (
             f"*#{r['id']}* · `{r['status']}` · _{name}_ → `{r['target'] or '?'}`\n"
-            f"_submitted {r['created_at']:%Y-%m-%d %H:%M UTC} · {_age(r['created_at'])} ago_"
+            f"_submitted {display_time.stamp(r['created_at'])} · {_age(r['created_at'])} ago_"
         )
         if preview:
             text += f"\n```{preview}```"
@@ -760,7 +761,7 @@ def _snapshot_note(target_id: int, database: str) -> str:
     ts = schema_catalog.snapshot_info(target_id, database)
     if ts is None:
         return ""
-    return f"_snapshot {ts.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC_"
+    return f"_snapshot {display_time.stamp(ts)}_"
 
 
 def _handle_tables(user_id, rest, client, respond, body):

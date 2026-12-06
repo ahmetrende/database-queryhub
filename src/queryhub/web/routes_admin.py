@@ -21,6 +21,7 @@ import re
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from .. import display_time
 from .. import (
     access as access_model,
     access_grant_default,
@@ -3040,12 +3041,10 @@ class GrantPatchIn(BaseModel):
 
 
 def _end_text(at) -> str:
-    """`30 Oct 2026 14:00 UTC`, in UTC whatever zone the session reads in."""
+    """`30 Oct 2026 17:00 TR`, in the display timezone."""
     if at is None:
         return "no end"
-    if at.tzinfo is not None:
-        at = at.astimezone(timezone.utc)
-    return f"{at:%d %b %Y %H:%M} UTC"
+    return display_time.stamp(at, "%d %b %Y %H:%M")
 
 
 def _end_note(gid: str, old, new) -> str:

@@ -36,6 +36,7 @@ except ModuleNotFoundError:  # vanilla profile: the [slack] extra isn't installe
 if TYPE_CHECKING:  # only a type hint — no runtime dependency on slack_sdk
     from slack_sdk.web import WebClient
 
+from . import display_time
 from . import access, admins, audit, auto_approve, cancellation, cell_format, core_submit, db, engines, errors, origins, pg_types, pii, pii_lineage, profile_sync, query_safety, query_secrets, ratings, replicas, requesters, row_limits, schema_catalog, sql_audit_comment, stmt_guard, targets, teams
 from . import config as cfg
 from .slack_app import notifications
@@ -119,16 +120,16 @@ def _approved_by(request: dict) -> str:
 
 
 def _fmt_approve_ts(request: dict) -> str:
-    """Compact ' @ HH:MM UTC' suffix for the admin's 'Approved by ...'
-    line. Reads requests.decided_at when present; returns an empty
-    string for auto-approved or older rows missing the column. Always
-    UTC — admin DMs are broadcast (one shared block stream per
-    request), so a single timezone keeps the message consistent
-    across every admin's copy."""
+    """Compact ' @ <date> <time> <zone>' suffix for the admin's 'Approved
+    by ...' line. Reads requests.decided_at when present; returns an empty
+    string for auto-approved or older rows missing the column. Always the
+    display timezone: admin DMs are broadcast (one shared block stream per
+    request), so a single timezone keeps the message consistent across
+    every admin's copy."""
     dt = request.get("decided_at")
     if dt is None:
         return ""
-    return f" @ `{dt:%Y-%m-%d %H:%M UTC}`"
+    return f" @ `{display_time.stamp(dt)}`"
 
 
 def _build_application_name(request: dict) -> str:

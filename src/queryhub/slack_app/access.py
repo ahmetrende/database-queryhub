@@ -14,8 +14,8 @@ request, and both use the decision helpers here.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
 
+from .. import display_time
 from .. import targets
 
 log = logging.getLogger(__name__)
@@ -417,14 +417,9 @@ def resolved_admin_dm_blocks(
 # ---------- what a decision says, and who hears it ----------
 
 def _until(expires_at) -> str:
-    """`2026-10-14 11:09 UTC` for a datetime or an ISO string, `""` for none."""
-    if not expires_at:
-        return ""
-    if isinstance(expires_at, str):
-        expires_at = datetime.fromisoformat(expires_at)
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    return expires_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    """`2026-10-14 14:09 TR` (display timezone) for a datetime or an ISO
+    string, `""` for none."""
+    return display_time.stamp(expires_at)
 
 
 def approval_texts(updated: dict, decided_by: str) -> tuple[str, str]:
