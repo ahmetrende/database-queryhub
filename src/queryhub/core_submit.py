@@ -26,6 +26,7 @@ from typing import Any
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import display_time
 from . import admins, ast_safety, audit, auto_approve, db, db_scope, engines, pre_flight
 from . import ddl_dependents
 from . import config as cfg
@@ -626,7 +627,7 @@ def validate_submission(
         now = datetime.now(timezone.utc)
         if sched_for <= now:
             return Rejection(
-                "schedule_time", "Scheduled time must be in the future (UTC).")
+                "schedule_time", "Scheduled time must be in the future.")
         if sched_for > now + timedelta(days=max_days):
             return Rejection(
                 "schedule_date",
@@ -1383,7 +1384,7 @@ def dispatch_and_notify(
             sched_line = ""
             if row.get("scheduled_for"):
                 sched_line = (
-                    f"\n*Scheduled for:* `{row['scheduled_for']:%Y-%m-%d %H:%M UTC}` "
+                    f"\n*Scheduled for:* `{display_time.stamp(row['scheduled_for'])}` "
                     "(auto-approved)"
                 )
             try:

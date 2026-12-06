@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 
 from slack_sdk import WebClient
 
+from . import display_time
 from . import config as cfg
 from . import db
 
@@ -187,7 +188,7 @@ def message(grant: dict, now: datetime | None = None) -> str:
     tier = (grant["mode"] or "ro").upper()
     now = now or datetime.now(timezone.utc)
     when = _fmt_left(grant["expires_at"] - now)
-    stamp = grant["expires_at"].strftime("%Y-%m-%d %H:%M UTC")
+    stamp = display_time.stamp(grant["expires_at"])
     via = (f" (through the *{grant['team_name']}* team)"
            if grant["team_name"] else "")
     return (f":hourglass: Your *{tier}* access to `{grant['alias']}`{via} "

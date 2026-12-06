@@ -58,6 +58,7 @@ def _kill_switch_message() -> str:
 from slack_bolt import Ack, App
 from slack_sdk.web import WebClient
 
+from .. import display_time
 from .. import access_requests, admins, audit, auto_approve, auto_approve_limits, auto_approve_requests, bundles, csv_import, db, engines, executor, favorites, grants, idp_sync_guard, manual_runs, people_sync, pre_flight, profile_sync, query_safety, ratings, requesters, schema_catalog, sql_audit_comment, targets, teams, templates
 from .. import config as cfg
 from .. import core_submit
@@ -1530,7 +1531,7 @@ def _resolve_schedule(
         return None, modal.BATCH_B_SCHEDULE_DATE, "Scheduling is disabled. Leave date and time empty."
     now = datetime.now(timezone.utc)
     if sched_for <= now:
-        return None, modal.BATCH_B_SCHEDULE_TIME, "Scheduled time must be in the future (UTC)."
+        return None, modal.BATCH_B_SCHEDULE_TIME, "Scheduled time must be in the future."
     if sched_for > now + timedelta(days=max_days):
         return (None, modal.BATCH_B_SCHEDULE_DATE,
                 f"The scheduled time is more than {max_days} days from now. "
@@ -1866,7 +1867,7 @@ def handle_batch_submission(ack: Ack, body: dict, client: WebClient) -> None:
 
     sched_line = ""
     if sched_for is not None:
-        sched_line = f"\n*Scheduled for:* `{sched_for:%Y-%m-%d %H:%M UTC}`"
+        sched_line = f"\n*Scheduled for:* `{display_time.stamp(sched_for)}`"
     item_ids = ", ".join(f"#{r['id']}" for r in result["item_rows"])
     auto_count = len(auto_items)
     pending_count = len(pending_items)

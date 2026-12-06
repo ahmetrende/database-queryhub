@@ -23,6 +23,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime, timezone
 
+from . import display_time
 from . import config as cfg
 from . import db, engines
 
@@ -419,7 +420,7 @@ def fmt_until(expires_at: datetime | None) -> str:
     """Short human label for the modal banner / DM text."""
     if expires_at is None:
         return "no expiry"
-    return f"until `{expires_at:%Y-%m-%d %H:%M UTC}`"
+    return f"until `{display_time.stamp(expires_at)}`"
 
 
 # Sentinel used as the requests.decided_by_slack_id when the auto-approve

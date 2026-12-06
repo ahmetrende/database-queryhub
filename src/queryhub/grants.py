@@ -25,6 +25,7 @@ import json
 import logging
 from datetime import datetime, timezone
 
+from . import display_time
 from . import auto_approve, auto_approve_limits, db
 
 log = logging.getLogger(__name__)
@@ -291,7 +292,7 @@ def covering_waiver(rows: list[dict], tier: str, target_id: int | None,
 def _until(at) -> str:
     if at is None:
         return "no expiry"
-    return f"until {_aware(at):%Y-%m-%d %H:%M} UTC"
+    return f"until {display_time.stamp(at)}"
 
 
 def describe_waiver(row: dict) -> str:
@@ -753,13 +754,12 @@ def notify_grantee(grantee_id: str, granter_id: str | None,
 def until_text(expires_at) -> str:
     """` until <date>` for a Slack message, or `""` when there is no end.
 
-    Slack shows the date in each reader's own time zone. The fallback, for a
-    client that cannot, is the UTC time."""
+    The time is in the display timezone, the same for every reader.
+    Slack's own date token shows each reader's zone, so it is not used."""
     if not expires_at:
         return ""
     at = _aware(expires_at)
-    fallback = at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    return f" until <!date^{int(at.timestamp())}^{{date_pretty}} at {{time}}|{fallback}>"
+    return f" until {display_time.stamp(at)}"
 
 
 def _by(actor_id: str | None, via: str | None) -> str:
