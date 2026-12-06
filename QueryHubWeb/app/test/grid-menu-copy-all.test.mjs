@@ -127,3 +127,55 @@ test('Distinct values: a column header has it, a row number does not', opts, asy
   const picked = ui.all('.qh-group-pick input').filter(i => i.checked).map(i => i.closest('label').textContent);
   assert.deepEqual(picked, ['name1'], 'the header column');
 });
+
+// 2026-12-06 (IdP parity): Distinct values counts up to 5,000 rows of the view,
+// not only the 100 rows of the page. The rows past the first page come from
+// fetchPage, as they do from the server.
+function bigTable(n) {
+  const all = Array.from({ length: n }, (_, i) => ({ id: String(i + 1), kind: i < 100 ? 'a' : 'b' }));
+  return { kind: 'table', cols: ['id', 'kind'], piiCols: [], rows: all.slice(0, 100), total: n, truncated: false,
+    statement: 1, statementCount: 1, slice: (o, c) => all.slice(o, o + c), fetchPage: async (o, c) => all.slice(o, o + c) };
+}
+
+function mountBig(n) {
+  const ui = page(['qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-results-tools.jsx', 'qh-panels.jsx']);
+  ui.render(ui.React.createElement(ui.win.ResultsView, { result: bigTable(n), status: 'done', onToast: () => {}, colMeta: {}, unmasked: false }));
+  const fire = (el, type) => ui.React.act(() => {
+    el.dispatchEvent(new ui.win.MouseEvent(type, { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+  });
+  const cell = (r, c) => ui.all('td[data-cell]').find(td => td.getAttribute('data-cell') === r + ':' + c);
+  const distinct = async () => {
+    fire(cell(0, 1), 'contextmenu');
+    ui.click([...ui.doc.querySelector('.qh-ctxmenu').querySelectorAll('button')].find(b => b.textContent === 'Distinct values…'));
+    await ui.flush(); await ui.flush();
+  };
+  const groups = () => ui.all('.qh-group-table tbody tr').map(tr => [...tr.children].map(td => td.textContent));
+  const note = () => (ui.doc.querySelector('.qh-group-note') || {}).textContent || null;
+  return { ...ui, distinct, groups, note };
+}
+
+test('Distinct values counts the rows past the first page', opts, async () => {
+  const ui = mountBig(250);
+  await ui.distinct();
+  assert.deepEqual(ui.groups(), [['b', '150'], ['a', '100']], 'all 250 rows, not the 100 on the page');
+  assert.equal(ui.note(), null, 'every row is counted, so no partial note');
+});
+
+test('Distinct values stops at 5,000 rows and says so; the Group button goes back to the page', opts, async () => {
+  const ui = mountBig(6000);
+  await ui.distinct();
+  assert.deepEqual(ui.groups(), [['b', '4,900'], ['a', '100']]);
+  assert.equal(ui.note(), 'Groups the first 5,000 rows.');
+  ui.click(ui.doc.querySelector('.qh-group-toggle'));
+  await ui.flush();
+  ui.click(ui.doc.querySelector('.qh-group-toggle'));
+  await ui.flush();
+  assert.equal(ui.note(), 'Groups the rows on this page only.');
+});
+
+test('Distinct values: the total line does not say "on this page" when it counts every row', opts, async () => {
+  const ui = mountBig(250);
+  await ui.distinct();
+  const line = [...ui.doc.querySelectorAll('.qh-group-panel *')].map(e => e.textContent).find(t => /^250 rows/.test(t));
+  assert.equal(line, '250 rows, 2 groups');
+});
