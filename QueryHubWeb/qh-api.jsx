@@ -465,6 +465,8 @@ const qhApi = {
                  + '/schema-refresh' + (database ? '?database=' + encodeURIComponent(database) : ''),
                  { method: 'POST' })),
   adminEndpointReqs:()    => qhFetch('/admin/endpoint-requests'),
+  adminMatchEndpoint:(id, targetId) => qhFetch('/admin/endpoint-requests/' + encodeURIComponent(String(id).replace(/^er_/, '')) + '/match', { method: 'POST', body: JSON.stringify(typeof targetId === 'string' && !/^\d+$/.test(targetId) ? { connection: targetId } : { targetId: targetId == null ? null : Number(targetId) }) }),
+  adminAskEndpoint:(id, message) => qhFetch('/admin/endpoint-requests/' + encodeURIComponent(String(id).replace(/^er_/, '')) + '/ask', { method: 'POST', body: JSON.stringify({ message: message || null }) }),
   // `end` (approve only) is { expiresAt } or { noEnd: true }. Without it the
   // server ends the grant in `access_grant_default_days` days. Only these two
   // keys go out, so a stray field cannot reach the body.

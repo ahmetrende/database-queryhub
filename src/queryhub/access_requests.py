@@ -164,6 +164,57 @@ def free_text_key(server: str, tier: str | None, database: str | None) -> str:
     return f"{FREE_TEXT_MARK}{server}|{(tier or '').upper()}|{database or ''}"
 
 
+def is_typed(row: dict) -> bool:
+    """True when the requester typed the server name (no connection picked)."""
+    return (row.get("attempted_query") or "").startswith(FREE_TEXT_MARK)
+
+
+def set_match(access_request_id: int, target_id: int | None,
+              by_id: str, by_name: str | None) -> dict | None:
+    """Save the connection an admin matched to a typed server name.
+
+    Only a pending request whose server was typed can be matched. `target_id`
+    None clears the match. The change and its audit row commit together.
+    Returns the updated row, or None when the request is not pending or was
+    not typed (the caller answers 409)."""
+    with db.transaction() as conn:
+        cur = conn.execute(
+            "SELECT target_server_id FROM access_requests "
+            " WHERE id = %s AND status = 'pending' "
+            "   AND attempted_query LIKE %s FOR UPDATE",
+            (access_request_id, FREE_TEXT_MARK + "%"))
+        before = cur.fetchone()
+        if before is None:
+            return None
+        cur = conn.execute(
+            "UPDATE access_requests SET target_server_id = %s WHERE id = %s "
+            "RETURNING id, requester_slack_id, requester_name, target_server_id, "
+            "          database_name, attempted_query, reason, requested_tier, "
+            "          status, created_at",
+            (target_id, access_request_id))
+        row = dict(cur.fetchone())
+        audit.log_in(conn, None, by_id, by_name, "endpoint_request_matched",
+                     {"access_request_id": access_request_id,
+                      "target_server_id": target_id,
+                      "previous_target_server_id": before["target_server_id"]})
+    return row
+
+
+def asked_at(ids: list[int]) -> dict:
+    """When an admin last asked the requester about each request, from the
+    audit log ("Ask the requester" writes no other state)."""
+    if not ids:
+        return {}
+    rows = db.fetch_all(
+        "SELECT (details->>'access_request_id')::bigint AS rid, "
+        "       max(created_at) AS at "
+        "  FROM audit_log WHERE action = 'endpoint_request_asked' "
+        "   AND details->>'access_request_id' = ANY(%s) "
+        " GROUP BY 1",
+        ([str(i) for i in ids],))
+    return {int(r["rid"]): r["at"] for r in rows}
+
+
 def open_count_for(principal_id: str) -> int:
     """How many pending access requests this user has. Used to rate-limit
     the web endpoint-request flow (each one DMs every admin)."""

@@ -100,15 +100,16 @@ def _row_to_target(row: dict) -> TargetServer:
 
 
 def cloud_provider(host: str | None) -> str:
-    """Best-effort cloud provider label from an RDS host, for display in
-    pickers (e.g. an aws-hosted alias shows '<alias> (AWS)', a Huawei one
-    '<alias> (Huawei)'). Empty string when it's neither (unknown/on-prem)."""
-    h = (host or "").lower()
-    if "amazonaws.com" in h:
-        return "AWS"
-    if "myhuaweicloud.com" in h:
-        return "Huawei"
-    return ""
+    """Short cloud label from a host, for display in pickers (e.g. an
+    AWS-hosted alias shows '<alias> (AWS)'). The labels come from
+    `endpoint_match.PROVIDER_LABELS`, which is data. Empty string when the
+    host matches no row there (unknown cloud, on-prem, IP address)."""
+    from .endpoint_match import PROVIDER_LABELS, provider_of
+    prov = provider_of(host)
+    if prov is None:
+        return ""
+    labels = {label for _, label in PROVIDER_LABELS}
+    return prov["label"] if prov["label"] in labels else ""
 
 
 def label_with_provider(alias: str, host: str | None) -> str:

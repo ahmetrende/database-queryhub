@@ -2599,7 +2599,7 @@ function App() {
   // text — falling back is what produced requests nobody could resolve.
   // `server` is still sent on both routes: it stays required, so every
   // client keeps one field to display.
-  const submitRequest = (req) => qhApi.requestEndpoint({ connectionId: req.connectionId || null, server: req.server, database: req.database, tier: req.tier, reason: req.reason });
+  const submitRequest = (req) => qhApi.requestEndpoint({ connectionId: req.connectionId || null, server: req.server, database: req.database, allDatabases: !!req.allDatabases, tier: req.tier, reason: req.reason });
   const submitFeedback = (fb) => {
     // Backend (live): POST /api/feedback { type, subject, details, severity } (context — view, user,
     // browser/app version — attached server-side from the session). Records to the audit log + DMs admins.

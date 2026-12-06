@@ -55,6 +55,34 @@ class EndpointRequestIn(BaseModel):
     # free-text `server` stays required and carries the same value, which keeps
     # every existing client working and keeps one field to display.
     connectionId: str | None = Field(default=None, max_length=200)
+    # True asks for every database on the server. Then `database` stays empty.
+    # A request names one database or sets this: a request with neither does
+    # not tell the admin what to grant.
+    allDatabases: bool = False
+
+
+def check_database_choice(database: str | None, all_databases: bool) -> str | None:
+    """The database to store, or None for every database. Raises a 400 when
+    the request names no database and does not ask for all of them, when it
+    does both, or when the database field holds a word such as "all".
+
+    A shape check only. It never looks the name up, so the answer is the same
+    for a database that exists and for one that does not."""
+    from .. import endpoint_match
+    wanted = (database or "").strip()
+    if all_databases:
+        if wanted:
+            raise deps._error(400, "bad_request",
+                              "Send a database name or allDatabases, not both.")
+        return None
+    if not wanted:
+        raise deps._error(400, "database_required",
+                          "Name the database, or choose All databases.")
+    if wanted.lower() in endpoint_match.ALL_DATABASE_WORDS:
+        raise deps._error(400, "database_required",
+                          f"'{wanted}' is not a database name. To ask for every "
+                          "database, choose All databases.")
+    return wanted
 
 
 def _target_by_id(value: str):
@@ -147,6 +175,7 @@ def endpoint_request(body: EndpointRequestIn,
     deps.require_whitelisted(claims)
     uid = claims["sub"]
     server = body.server.strip()
+    database = check_database_choice(body.database, body.allDatabases)
 
     # Abuse guard: each endpoint request fans out a DM to EVERY admin, so
     # cap how many a non-admin can have open at once (mirrors the /sql
@@ -181,7 +210,7 @@ def endpoint_request(body: EndpointRequestIn,
         if t.id in grants.control_plane_target_ids():
             raise deps._error(400, "bad_request",
                               "Refused: you cannot request access to that connection.")
-        wanted = (body.database or "").strip()
+        wanted = database or ""
         known = _catalog_databases(t.id)
         if wanted and known and wanted not in known:
             # Same rule the auto-approve form got, INCLUDING its exemption: a
@@ -211,15 +240,14 @@ def endpoint_request(body: EndpointRequestIn,
         principal_id=uid,
         name=claims.get("name"),
         target_server_id=t.id if t else None,
-        database_name=(body.database or "").strip() or None,
+        database_name=database,
         # The dedupe unique index keys on (user, md5(attempted_query),
         # target_server_id, database_name). For free-text servers target
         # is NULL and query is empty, so two DIFFERENT unknown servers
         # would collide into one 409. Put a canonical discriminator here
         # so distinct (server, tier, db) requests are distinct.
         attempted_query=(None if t else
-                         f"web-endpoint-request:{server}|{body.tier}|"
-                         f"{(body.database or '').strip()}"),
+                         access_requests.free_text_key(server, body.tier, database)),
         reason=reason,
         # Persisted so approval can auto-grant exactly what was asked
         # (the reason prefix above stays for display).

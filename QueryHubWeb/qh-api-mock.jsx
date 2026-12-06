@@ -494,6 +494,17 @@ const MOCK_TEAMS = [
 const MOCK_ENDPOINT_REQS = [
   { id: 'er_31', server: 'prod-reporting-01', database: 'ledger', tier: 'RO', reason: 'Weekly revenue report needs read access to the ledger.', requester: 'ben.donnelly', requestedAt: isoAgo(1000 * 60 * 90), status: 'submitted' },
   { id: 'er_30', server: 'prod-main', database: 'referrals', tier: 'RW', reason: 'Fixing duplicated referral bonuses flagged by finance.', requester: 'elena.silva', requestedAt: isoAgo(1000 * 60 * 200), status: 'submitted' },
+  // Typed server names (2026-12-06): one exact match, one with similar names,
+  // one that matches nothing. Mock data, for the card and the screenshots.
+  { id: 'er_29', server: null, database: 'orders', tier: 'RO', reason: '[server: orders-service] [requested tier: RO] Checking a refund that did not post.', requester: 'chen.yu', requestedAt: isoAgo(1000 * 60 * 30), status: 'submitted',
+    match: { typed: 'orders-service', saved: null, candidates: [],
+      exact: { id: 7, alias: 'orders-service', host: 'orders-service.demo-aws.example', provider: 'AWS', enabled: true, score: 1, hasDatabase: true } } },
+  { id: 'er_28', server: null, database: 'ledger', tier: 'RO', reason: '[server: ledgr] [requested tier: RO] Month-end reconciliation.', requester: 'amara.osei', requestedAt: isoAgo(1000 * 60 * 45), status: 'submitted',
+    match: { typed: 'ledgr', saved: null, exact: null, candidates: [
+      { id: 8, alias: 'ledger', host: 'ledger.demo-aws.example', provider: 'AWS', enabled: true, score: 0.62, hasDatabase: true },
+      { id: 9, alias: 'ledger-archive', host: 'ledger-archive.demo-hw.example', provider: 'Huawei', enabled: false, score: 0.41, hasDatabase: null }] } },
+  { id: 'er_27', server: null, database: null, tier: 'RO', reason: '[server: payments-new] [requested tier: RO] New service, first look.', requester: 'ben.donnelly', requestedAt: isoAgo(1000 * 60 * 60), status: 'submitted',
+    match: { typed: 'payments-new', saved: null, exact: null, candidates: [] } },
 ];
 
 const MOCK_FEEDBACK = [
@@ -3722,6 +3733,26 @@ const qhApi = {
   adminEndpointReqs: () => mockDelay(() => ({ requests: ADMIN.endpointReqs.slice(), accessDefaultDays: MOCK_ACCESS_DEFAULT_DAYS }), 180),
   // `end` is { expiresAt } or { noEnd: true } (approve only). Neither: the grant
   // ends in the default days. Both, or a past end: refused in the server's words.
+  adminMatchEndpoint: (id, targetId) => mockDelay(() => {
+    const er = ADMIN.endpointReqs.find(x => String(x.id).replace(/^er_/, '') === String(id).replace(/^er_/, ''));
+    if (!er) return mockFail('No such request.', 404, 'not_found');
+    if (!er.match) return mockFail('This request already names a connection.', 409, 'conflict');
+    const m = er.match;
+    const pool = [m.exact].concat(m.candidates || []).filter(Boolean);
+    const hit = targetId == null ? null : (pool.find(c => String(c.id) === String(targetId))
+      || (connRegistry().filter(c => c.name === targetId).map(c => ({ id: c.name, alias: c.name, host: c.host || null, provider: null, enabled: c.enabled !== false }))[0]));
+    if (targetId != null && !hit) return mockFail('No such connection.', 404, 'not_found');
+    er.match = { ...m, saved: hit ? { id: hit.id, alias: hit.alias, host: hit.host, provider: hit.provider, enabled: hit.enabled } : null };
+    er.server = hit ? hit.alias : null;
+    return { ...er };
+  }, 200),
+  adminAskEndpoint: (id, message) => mockDelay(() => {
+    const er = ADMIN.endpointReqs.find(x => String(x.id).replace(/^er_/, '') === String(id).replace(/^er_/, ''));
+    if (!er) return mockFail('No such request.', 404, 'not_found');
+    er.askedAt = isoNow();
+    mockAudit('Asked the requester', (er.match && er.match.typed) + (message ? ' · ' + message : ''), 'access');
+    return { ...er };
+  }, 200),
   adminDecideEndpoint: (id, approve, note, end) => mockDelay(() => {
     const er = ADMIN.endpointReqs.find(x => String(x.id).replace(/^er_/, '') === String(id).replace(/^er_/, ''));
     if (!er) return mockFail('Unknown request.', 404, 'not_found');

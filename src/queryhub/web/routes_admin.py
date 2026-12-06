@@ -36,6 +36,7 @@ from .. import (
     core_decide,
     core_submit,
     db,
+    endpoint_match,
     engines,
     errors,
     grants,
@@ -2076,7 +2077,8 @@ def admin_endpoint_requests(status: str | None = None,
     rejected) or the screen's (submitted, provisioned, rejected)."""
     admin.require_admin(claims, "access")
     cols = ("id, requester_slack_id, requester_name, target_server_id, "
-            "database_name, requested_tier, reason, status, created_at")
+            "database_name, requested_tier, reason, status, created_at, "
+            "attempted_query")
     # What the Provision form pre-fills. Additive: a client that does not read
     # it works as before.
     default_days = access_grant_default.default_days()
@@ -2090,9 +2092,48 @@ def admin_endpoint_requests(status: str | None = None,
             f"SELECT {cols} FROM access_requests ORDER BY id DESC LIMIT 200")
     name_of = people.namer([r.get("requester_name") or r.get("requester_slack_id")
                             for r in rows])
-    return {"requests": [mapping.endpoint_request_entry(r, _alias_of, name_of)
-                         for r in rows],
-            "accessDefaultDays": default_days}
+    entries = [mapping.endpoint_request_entry(r, _alias_of, name_of) for r in rows]
+    _add_match_help(rows, entries)
+    return {"requests": entries, "accessDefaultDays": default_days}
+
+
+def _match_help(row: dict) -> dict:
+    """What the card shows to match a typed server name to a connection:
+    the typed text, the saved match, the exact match and similar connections
+    (`endpoint_match.match`). Only for a pending request whose server was
+    typed."""
+    typed = endpoint_match.requested_server(row)
+    found = endpoint_match.match(typed, row.get("database_name"))
+    saved = None
+    tid = row.get("target_server_id")
+    if tid is not None:
+        t = targets.get(int(tid))
+        if t is not None:
+            prov = endpoint_match.provider_of(t.host)
+            saved = {"id": t.id, "alias": t.alias, "host": t.host,
+                     "provider": prov["label"] if prov else None,
+                     "enabled": bool(t.enabled)}
+    return {"typed": typed, "saved": saved, **found}
+
+
+def _add_match_help(rows: list[dict], entries: list[dict]) -> None:
+    """Add `match` and `askedAt` to each pending request with a typed server.
+    A failure leaves the card without help and never breaks the list."""
+    typed = [(r, e) for r, e in zip(rows, entries)
+             if r.get("status") == "pending" and access_requests.is_typed(r)]
+    if not typed:
+        return
+    try:
+        asked = access_requests.asked_at([int(r["id"]) for r, _ in typed])
+    except Exception:
+        log.exception("could not read when requesters were asked")
+        asked = {}
+    for r, e in typed:
+        e["askedAt"] = mapping.iso(asked.get(int(r["id"])))
+        try:
+            e["match"] = _match_help(r)
+        except Exception:
+            log.exception("could not match access request %s", r.get("id"))
 
 
 # ---- Access control (super-admin only): mutations ---------------------------
@@ -6103,6 +6144,112 @@ def _announce_endpoint_decision(row: dict, approved: bool, uid: str,
     except Exception:
         log.exception("could not announce the decision on access request %s",
                       row.get("id"))
+
+
+class EndpointMatchIn(BaseModel):
+    # The connection the admin picked: its numeric id (the card's candidates)
+    # or its alias (the connection list of this screen). Neither clears it.
+    targetId: int | None = None
+    connection: str | None = Field(default=None, max_length=200)
+
+
+@router.post("/endpoint-requests/{req_id}/match")
+def admin_match_endpoint(req_id: int, body: EndpointMatchIn,
+                         claims: dict = Depends(deps.current_user)):
+    """Save the connection that a typed server name means. Provision then
+    grants on that connection. The pick saves at once, and a new pick
+    replaces it. Only a pending request whose server was typed can be
+    matched. Replicas, deleted connections and the control plane are
+    refused. A disabled connection can be matched: the card asks the admin
+    to enable it before Provision."""
+    uid = admin.require_admin(claims, "access")
+    req = access_requests.get(req_id)
+    if req is None:
+        raise deps._error(404, "not_found", "No such request.")
+    if req["status"] != "pending":
+        raise deps._error(409, "conflict", "This request already has a decision.")
+    if not access_requests.is_typed(req):
+        raise deps._error(409, "conflict",
+                          "This request already names a connection.")
+    target_id = body.targetId
+    alias = (body.connection or "").strip()
+    if target_id is None and alias:
+        named = targets.by_alias(alias)
+        if named is None:
+            raise deps._error(404, "not_found", "No such connection.")
+        target_id = named.id
+    if target_id is not None:
+        t = targets.get(target_id)
+        if t is None:
+            raise deps._error(404, "not_found", "No such connection.")
+        if getattr(t, "replica_of", None):
+            raise deps._error(400, "bad_request",
+                              "Pick the primary connection, not a read replica.")
+        if t.id in grants.control_plane_target_ids():
+            raise deps._error(400, "bad_request",
+                              "Refused: nobody gets access to that connection "
+                              "through a request.")
+    row = access_requests.set_match(req_id, target_id, uid, claims.get("name"))
+    if row is None:
+        raise deps._error(409, "conflict", "This request already has a decision.")
+    entry = mapping.endpoint_request_entry(row, _alias_of)
+    entry["match"] = _match_help(row)
+    return entry
+
+
+class EndpointAskIn(BaseModel):
+    message: str | None = Field(default=None, max_length=1000)
+
+
+def _ask_text(typed: str | None, database: str | None, message: str | None) -> str:
+    server = f"`{typed}`" if typed else "the server you named"
+    db_part = f" (database `{database}`)" if database else ""
+    lines = [
+        f":mag: A DBA could not match {server}{db_part} to a QueryHub connection.",
+        "Your request stays open.",
+    ]
+    if message:
+        lines.append(f"Message from the DBA: {message}")
+    lines.append("If the name is wrong, send a new request with the exact server "
+                 "name or host, then withdraw this one.")
+    return "\n".join(lines)
+
+
+@router.post("/endpoint-requests/{req_id}/ask")
+def admin_ask_endpoint(req_id: int, body: EndpointAskIn,
+                       claims: dict = Depends(deps.current_user)):
+    """Ask the requester about a server name that matches no connection.
+    QueryHub sends them a Slack DM, with the admin's optional message. The
+    request stays pending, and the card shows when the requester was asked.
+    503 when QueryHub cannot send a Slack DM: then nothing is recorded."""
+    uid = admin.require_admin(claims, "access")
+    req = access_requests.get(req_id)
+    if req is None:
+        raise deps._error(404, "not_found", "No such request.")
+    if req["status"] != "pending":
+        raise deps._error(409, "conflict", "This request already has a decision.")
+    from .routes_queries import _bot_client
+    client = _bot_client()
+    if client is None:
+        raise deps._error(503, "server_error",
+                          "QueryHub cannot send a Slack DM. Contact the requester "
+                          "yourself.")
+    message = (body.message or "").strip() or None
+    typed = endpoint_match.requested_server(req)
+    from ..slack_app import notifications
+    try:
+        notifications.dm_requester(client, req["requester_slack_id"],
+                                   _ask_text(typed, req.get("database_name"), message))
+    except Exception:
+        log.exception("could not DM the requester of access request %s", req_id)
+        raise deps._error(502, "server_error",
+                          "Slack did not deliver the DM. Try again.")
+    with db.transaction() as cur:
+        audit.log_in(cur, None, uid, claims.get("name"), "endpoint_request_asked",
+                     {"access_request_id": req_id, "message": message})
+    entry = mapping.endpoint_request_entry(req, _alias_of)
+    entry["askedAt"] = mapping.iso(datetime.now(timezone.utc))
+    return entry
 
 
 @router.post("/endpoint-requests/{req_id}/decision")
