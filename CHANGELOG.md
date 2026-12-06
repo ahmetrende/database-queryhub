@@ -436,6 +436,12 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Fixed
 
+- **Distinct values counts every row of the result, up to 5,000.** Before, it counted
+  only the 100 to 1,000 rows of the open page. It follows the sort and the filter of the
+  grid. Past 5,000 rows, the Group panel says "Groups the first 5,000 rows."
+- **Copy CSV and Copy all as copy the rows in the order the grid shows them.** They used
+  the stored order and ignored the filter, while the grid menu's Copy all rows did not.
+- **The text that confirms a role revoke is two plain sentences.**
 - **Related rows open the table of the right schema.** The schema tree dropped the
   schema of a foreign key, so "Open referenced row" could open a table with the same
   name in another schema. The `fk` hint now keeps the schema

@@ -2132,6 +2132,11 @@ function RequestAutoApproveModal({ conns, onClose, onSubmit, load }) {
 // ---------- Bottom results panel ----------
 function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDba, runMs, onExport, plan, onToast, colMeta, reqId, unmasked, conn, onStatement, ranOn, pending, onWithdraw, outcome, endNote, onResubmit, slackEnabled, timeline, sourceSql, ranSchema, pkOf, fkOf, refsOf, onOpenSql, problems, onProblem, lintOn, onFixAi }) {
   const [exp, setExp] = React.useState(false);
+  // The sorted and filtered view of the grid (2026-12-06, IdP parity). Copy CSV
+  // and Copy all as copy those rows, as the grid menu does. It counts only
+  // while it belongs to the result on screen.
+  const viewRef = React.useRef(null);
+  const shownView = () => (viewRef.current && viewRef.current.base === result ? viewRef.current.view : null);
   // The Export menu is long. The panel sits at the bottom of the window, so the
   // menu measures the room below and above the button when it opens, and goes
   // up when the room below is short. It scrolls when neither side fits it.
@@ -2294,7 +2299,7 @@ function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDb
           {total != null && <span className="qh-res-rows">{total.toLocaleString()} rows</span>}
           {result && result.kind === 'table' && (
             <>
-              <button className="qh-btn qh-btn-ghost qh-btn-sm" title="Copy the whole result as CSV to the clipboard" onClick={() => onExport('copy-csv')}>
+              <button className="qh-btn qh-btn-ghost qh-btn-sm" title="Copy the whole result as CSV to the clipboard" onClick={() => onExport('copy-csv', shownView())}>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
                 Copy CSV
               </button>
@@ -2328,8 +2333,8 @@ function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDb
                     <button onClick={() => { setExp(false); onExport('sql'); }}
                             title="INSERT statements for a table named table_name">Download SQL INSERT (.sql)</button>
                     <div className="qh-ctx-sep" />
-                    <button onClick={() => { setExp(false); onExport('copy-csv'); }}>Copy all as CSV</button>
-                    <button onClick={() => { setExp(false); onExport('copy-tsv'); }}>Copy all as TSV</button>
+                    <button onClick={() => { setExp(false); onExport('copy-csv', shownView()); }}>Copy all as CSV</button>
+                    <button onClick={() => { setExp(false); onExport('copy-tsv', shownView()); }}>Copy all as TSV</button>
                   </div>
                 )}
               </div>
@@ -2347,7 +2352,7 @@ function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDb
             here instead of "Run a query to see results here." */}
         {tab === 'results' && !result && pending && <PendingCard since={pending.since} expiresAt={pending.expiresAt} onWithdraw={onWithdraw} slackEnabled={slackEnabled} />}
         {tab === 'results' && !result && !pending && status === 'rejected' && qhOutcomeInfo(outcome) && <EndedCard outcome={outcome} note={endNote} onResubmit={onResubmit} />}
-        {tab === 'results' && !(!result && (pending || (status === 'rejected' && qhOutcomeInfo(outcome)))) && <ResultsView key={'st' + stN} result={result} status={status} onToast={onToast} colMeta={colMeta} unmasked={unmasked} engineId={qhEngineId(conn && conn.engine)} sourceSql={stSql} ranSchema={ranSchema} pkOf={pkOf} fkOf={fkOf} refsOf={refsOf} onOpenSql={onOpenSql} />}
+        {tab === 'results' && !(!result && (pending || (status === 'rejected' && qhOutcomeInfo(outcome)))) && <ResultsView key={'st' + stN} result={result} status={status} onToast={onToast} colMeta={colMeta} unmasked={unmasked} engineId={qhEngineId(conn && conn.engine)} sourceSql={stSql} ranSchema={ranSchema} pkOf={pkOf} fkOf={fkOf} refsOf={refsOf} onOpenSql={onOpenSql} onView={(v) => { viewRef.current = v; }} />}
         {tab === 'plan' && <PlanView plan={plan} />}
         {tab === 'messages' && <MessagesView messages={messages} timeline={timeline} />}
         {tab === 'problems' && <ProblemsView problems={probs} onPick={onProblem} lintOn={lintOn} />}
@@ -2441,13 +2446,16 @@ const QH_PAGE_SIZES = [100, 500, 1000];
 // `fkOf(sql)` and `refsOf(sql)` feed the related rows of the grid menu
 // (2026-11-20, P2.9): the foreign keys of the result's table, and the tables
 // whose foreign keys point at it. `onOpenSql(sql, name)` opens a new tab.
-function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, engineId, sourceSql, ranSchema, pkOf, fkOf, refsOf, onOpenSql }) {
+function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, engineId, sourceSql, ranSchema, pkOf, fkOf, refsOf, onOpenSql, onView }) {
   // Sort and filter (2026-10-25). `result` below is the derived view. It is the
   // same object as `baseResult` when there is no sort and no filter, so paging,
   // selection and copy work on the sorted and filtered rows with no other change.
   // The hook call stays before every early return.
   const tools = qhUseResultView(baseResult);
   const result = tools.view;
+  // The Export menu of the panel copies the rows this grid shows (2026-12-06):
+  // tell the panel which view goes with which result.
+  React.useEffect(() => { if (onView) onView({ base: baseResult, view: result }); });
   // Column header tooltip. Two sources, in this order:
   //
   //   1. `result.colTypes[c]` — what the DRIVER reported for this exact result
@@ -2638,7 +2646,11 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
   const [grpOpen, setGrpOpen] = React.useState(false);
   const [grpCols, setGrpCols] = React.useState([]);
   const [grpNum, setGrpNum] = React.useState('');
-  React.useEffect(() => { setGrpCols([]); setGrpNum(''); }, [baseResult]);
+  // Distinct values (2026-12-06, IdP parity) groups up to 5,000 rows of the
+  // sorted and filtered view, not only this page. The rows belong to one view:
+  // a new sort, filter or result goes back to the page rows.
+  const [grpAll, setGrpAll] = React.useState(null);
+  React.useEffect(() => { setGrpCols([]); setGrpNum(''); setGrpAll(null); }, [baseResult]);
   const gridContextMenu = (ri, ci, e) => {
     e.preventDefault();
     // Right-clicking outside the current selection moves the selection to that
@@ -2705,7 +2717,11 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
     const c = cols[menuCol];
     setGmenu(null);
     if (c == null) return;
-    setGrpCols([c]); setGrpNum(''); setGrpOpen(true);
+    setGrpCols([c]); setGrpNum(''); setGrpOpen(true); setGrpAll(null);
+    const view = result;
+    qhResRowsUpTo(view, QH_RES_MAX_ROWS)
+      .then(all => setGrpAll({ view, rows: all }))
+      .catch(() => onToast && onToast('Could not load every row. Distinct values counts this page only.'));
   };
   // Copy column names (Devart J4): the selected columns, the columns of the
   // selected cells, or every column. With types: one `name type` per line.
@@ -3061,14 +3077,15 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
   // Column types for the NULL marker, built once per render, not per cell.
   const cellTypes = isTable ? colTypeMap() : {};
   const capNote = qhResCapNote(baseResult);
-  // Group panel (P2.11): the rows of this page only, as the grid shows them.
-  // The numeric picker lists the typed numeric columns, and an untyped column
-  // with a number on this page.
-  const grp = grpOpen && isTable ? qhGroupRows(cols, rows, grpCols, grpNum || null, cellTypes) : null;
-  const grpPartial = total > rows.length || !!capNote;
+  // Group panel (P2.11): the rows of this page, as the grid shows them, or
+  // the rows Distinct values loaded for this view. The numeric picker lists
+  // the typed numeric columns, and an untyped column with a number in them.
+  const grpRows = grpAll && grpAll.view === result ? grpAll.rows : rows;
+  const grp = grpOpen && isTable ? qhGroupRows(cols, grpRows, grpCols, grpNum || null, cellTypes) : null;
+  const grpPartial = total > grpRows.length || !!capNote;
   const grpNumCols = grpOpen ? cols.filter(c => (cellTypes[c]
     ? qhResJsonKind(cellTypes[c]) === 'number'
-    : rows.some(r => /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(dispVal(r, c).trim())))) : [];
+    : grpRows.some(r => /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(dispVal(r, c).trim())))) : [];
   // Related rows (P2.9) for the cell under the grid menu. Plain code, no hook.
   const rel = (() => {
     if (!gmenu || gmenu.r == null || gmenu.c == null || !sourceSql || !onOpenSql) return null;
@@ -3133,7 +3150,7 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
         <button type="button" className={'qh-res-opt qh-group-toggle' + (grpOpen ? ' is-on' : '')}
           aria-pressed={grpOpen ? 'true' : 'false'}
           title="Count the rows of this page by the values of 1 to 3 columns."
-          onClick={() => setGrpOpen(o => !o)}>Group</button>
+          onClick={() => { setGrpAll(null); setGrpOpen(o => !o); }}>Group</button>
       </div>
       <div className="qh-table-scroll" ref={scrollRef}>
         {/* Explicit total width: `table-layout: fixed` is only honoured when
@@ -3244,9 +3261,11 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
           <div className="qh-group-head">
             <b>Group rows</b>
             <span className="qh-flex1" />
-            <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => setGrpOpen(false)}>Close</button>
+            <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => { setGrpAll(null); setGrpOpen(false); }}>Close</button>
           </div>
-          {grpPartial && <div className="qh-group-note" role="note">Groups the rows on this page only.</div>}
+          {grpPartial && <div className="qh-group-note" role="note">{grpRows === rows
+            ? 'Groups the rows on this page only.'
+            : 'Groups the first ' + qhCount(grpRows.length, 'row') + '.'}</div>}
           <div className="qh-group-pick" role="group" aria-label="Group by columns">
             {cols.map((c) => {
               const at = grpCols.indexOf(c);
@@ -3271,7 +3290,7 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
             </label>
           )}
           <div className="qh-group-total" role="status">
-            {grp.total.toLocaleString() + ' rows on this page, ' + grp.distinct.toLocaleString() + (grp.distinct === 1 ? ' group' : ' groups')}
+            {grp.total.toLocaleString() + (grpRows === rows ? ' rows on this page, ' : ' rows, ') + grp.distinct.toLocaleString() + (grp.distinct === 1 ? ' group' : ' groups')}
           </div>
           {grpCols.length === 0
             ? <div className="qh-group-empty">Pick 1 to 3 columns.</div>

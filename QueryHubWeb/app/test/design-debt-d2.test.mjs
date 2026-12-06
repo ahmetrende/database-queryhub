@@ -64,7 +64,7 @@ test('Roles: Revoke opens an inline row, Keep role closes it, Revoke role remove
   ui.click(opener());
   const row = ui.doc.querySelector('.qh-revokeconfirm');
   assert.ok(row, 'the first click opens the row');
-  assert.match(row.textContent, /Revoke Jordan Ray’s .* role\? They keep their own database access/);
+  assert.match(row.textContent, /Revoke Jordan Ray’s .* role\? They keep their own database access\. They lose only what they may do to other people’s changes\./);
   assert.equal(removed.length, 0);
   ui.click(opener());
   assert.equal(ui.all('.qh-revokeconfirm').length, 0, 'a second click closes it');

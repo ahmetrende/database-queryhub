@@ -2308,13 +2308,17 @@ function App() {
   };
   const openScheduled = (s) => { const f = freshTab({ name: s.name, autoName: true, sql: s.sql, conn: s.conn, db: s.db }); setTabs(ts => [...ts, f]); setActiveId(f.id); };
 
-  const exportResult = (format) => {
+  // `view` is the grid's sorted and filtered view (ResultsPanel). The copy
+  // actions use it, so they copy what the grid shows. The files come from the
+  // server and keep the stored order.
+  const exportResult = (format, view) => {
     if (!tab.result || tab.result.kind !== 'table') return;
-    const cols = tab.result.cols;
+    const src = view && view.kind === 'table' ? view : tab.result;
+    const cols = src.cols;
     const CAP = 5000;
-    const n = Math.min(tab.result.total, CAP);
-    const capped = tab.result.total > CAP;
-    const rows = tab.result.slice(0, n);
+    const n = Math.min(src.total, CAP);
+    const capped = src.total > CAP;
+    const rows = src.slice(0, n);
     const cell = (c, r) => { const v = r[c]; return v == null ? '' : v; };   // server results are already PII-masked
     const fname = (tab.name || 'query').replace(/\s+/g, '_');
 

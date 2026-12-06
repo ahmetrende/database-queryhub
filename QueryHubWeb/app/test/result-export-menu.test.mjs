@@ -158,3 +158,29 @@ test('the app turns the new names into a download, and the new files are wired i
     assert.ok(html.includes('<script type="text/babel" src="' + f + '"></script>'), f + ' has a script tag');
   }
 });
+
+// 2026-12-06 (IdP parity): Copy CSV and Copy all as get the grid's sorted and
+// filtered view, so they copy the rows in the order the grid shows them, as the
+// grid menu's Copy all rows does. The file downloads get no view.
+test('Copy CSV and Copy all as hand the sorted view to onExport', opts, async () => {
+  const ui = page(FILES);
+  const rows = [{ a: 'b' }, { a: 'c' }, { a: 'a' }];
+  const result = { kind: 'table', cols: ['a'], piiCols: [], rows, total: 3, truncated: false, statement: 1, statementCount: 1,
+                   slice: (o, c) => rows.slice(o, o + c), fetchPage: async (o, c) => rows.slice(o, o + c) };
+  const calls = [];
+  const base = { tab: 'results', setTab: () => {}, result, messages: [], audit: [], runMs: 5, onExport: (f, v) => calls.push([f, v]), plan: null,
+                 onToast: () => {}, colMeta: {}, reqId: '7', unmasked: false, conn: null, onStatement: () => {}, ranOn: null, status: 'completed' };
+  ui.render(ui.React.createElement(ui.win.ResultsPanel, base));
+  ui.click(ui.doc.querySelector('button[aria-label="Sort by a"]'));
+  await ui.flush();
+  const shown = (v) => v.slice(0, v.total).map(r => r.a).join('');
+  ui.click([...ui.all('button')].find(b => b.textContent.trim() === 'Copy CSV'));
+  ui.click(ui.doc.querySelector('.qh-export > button'));
+  ui.click(ui.all('.qh-export-menu button').find(b => b.textContent === 'Copy all as TSV'));
+  ui.click(ui.doc.querySelector('.qh-export > button'));
+  ui.click(ui.all('.qh-export-menu button').find(b => b.textContent === 'Download TSV (.tsv)'));
+  assert.deepEqual(calls.map(([f]) => f), ['copy-csv', 'copy-tsv', 'tsv']);
+  assert.equal(shown(calls[0][1]), 'abc', 'Copy CSV: sorted');
+  assert.equal(shown(calls[1][1]), 'abc', 'Copy all as TSV: sorted');
+  assert.equal(calls[2][1], undefined, 'a download gets no view');
+});

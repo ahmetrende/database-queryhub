@@ -401,7 +401,7 @@ function RolesView({ st, user, canWrite }) {
   // The first click opens an inline row. A second click on the same button closes it.
   const [revokeId, setRevokeId] = useRol(null);
   const revoke = (r) => setRevokeId(x => (x === r.id ? null : r.id));
-  const revokeSay = (r) => 'Revoke ' + (r.name || r.subject) + '’s ' + (QH_ROLE_DEFS[r.role] || {}).label + ' role? They keep their own database access — only what they may do to other people’s changes.';
+  const revokeSay = (r) => 'Revoke ' + (r.name || r.subject) + '’s ' + (QH_ROLE_DEFS[r.role] || {}).label + ' role? They keep their own database access. They lose only what they may do to other people’s changes.';
   // Local helper: the row that replaces the browser confirm.
   const revokeRow = (r) => revokeId === r.id && (
     <div key={'rc-' + r.id} className="qh-revokeconfirm" role="group" aria-label="Confirm revoke">

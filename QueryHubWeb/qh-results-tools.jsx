@@ -870,7 +870,23 @@ function qhResultRefs(sql, schema) {
   return out.slice(0, 20);
 }
 
-Object.assign(window, { QH_GROUP_MAX, QH_GROUP_NULL, qhGroupRows, qhPlanScope, qhPlanForScope, qhResExactInt, qhRelatedLiteral, qhRelatedIdent, qhRelatedSql, qhRelatedFkTarget,
+// The first `cap` rows of a result, in the order the grid shows them: the
+// inline rows, then the pages after them from the server. A sorted or filtered
+// view already holds all of its rows. The prototype mock has only `slice`.
+async function qhResRowsUpTo(result, cap) {
+  if (!result || result.kind !== 'table') return [];
+  const want = Math.min(Number.isFinite(result.total) ? result.total : 0, cap);
+  if (!Array.isArray(result.rows)) return typeof result.slice === 'function' ? result.slice(0, want) : [];
+  let rows = result.rows.slice(0, want);
+  while (rows.length < want && typeof result.fetchPage === 'function') {
+    const chunk = await result.fetchPage(rows.length, Math.min(QH_RES_CHUNK, want - rows.length));
+    if (!Array.isArray(chunk) || chunk.length === 0) break;
+    rows = rows.concat(chunk);
+  }
+  return rows.slice(0, want);
+}
+
+Object.assign(window, { qhResRowsUpTo, QH_GROUP_MAX, QH_GROUP_NULL, qhGroupRows, qhPlanScope, qhPlanForScope, qhResExactInt, qhRelatedLiteral, qhRelatedIdent, qhRelatedSql, qhRelatedFkTarget,
   qhResultRelMeta, qhResultPlainCols, qhResultFks, qhResultRefs, qhResIsNull, qhResCapNote, qhResJsonKind, qhResJsonCell,
   QH_RES_MAX_ROWS, qhResCompareCells, qhResSortRows, qhResFilterRows,
   qhResAggregate, qhPrettyJson, qhUseResultView,
