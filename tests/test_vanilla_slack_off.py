@@ -89,7 +89,7 @@ def test_endpoint_request_is_submitted_not_503_without_slack(slack_off, monkeypa
                         lambda: [{"slack_user_id": "local:alice", "name": "Alice"}])
 
     body = routes_requests.EndpointRequestIn(
-        server="new-cluster", tier="RO", reason="need read access")
+        server="new-cluster", database="ledger", tier="RO", reason="need read access")
     out = routes_requests.endpoint_request(body, claims={"sub": "local:dev",
                                                         "name": "Dev"})
     assert out["status"] == "submitted"
@@ -115,7 +115,7 @@ def test_endpoint_request_still_503s_when_there_are_no_admins(slack_off, monkeyp
     monkeypatch.setattr(admins, "list_active", lambda: [])
 
     body = routes_requests.EndpointRequestIn(
-        server="new-cluster", tier="RO", reason="need read access")
+        server="new-cluster", database="ledger", tier="RO", reason="need read access")
     with pytest.raises(HTTPException) as e:
         routes_requests.endpoint_request(body, claims={"sub": "local:dev"})
     assert e.value.status_code == 503

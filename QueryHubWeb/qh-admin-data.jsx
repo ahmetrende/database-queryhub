@@ -508,6 +508,18 @@ function useAdminState(pushToast, active, isAdminViewer) {
       .catch(e => fail(e, 'Decision failed.'));
   };
 
+  // Match a typed server name to a connection (2026-12-06). The pick saves at
+  // once, and the answer is the card with its new match. A refusal re-throws so
+  // the card keeps its old pick.
+  const matchEndpoint = (id, targetId) => qhApi.adminMatchEndpoint(id, targetId)
+    .then((r) => { setEndpointReqs(xs => xs.map(x => (x.id === r.id ? { ...x, ...r } : x))); return r; })
+    .catch((e) => { fail(e, "Couldn't save the connection."); throw e; });
+  // "Ask the requester": a Slack DM, the request stays open.
+  const askEndpoint = (id, message) => qhApi.adminAskEndpoint(id, message)
+    .then((r) => { setEndpointReqs(xs => xs.map(x => (x.id === r.id ? { ...x, askedAt: r.askedAt } : x))); loadAudit();
+      pushToast && pushToast('QueryHub sent the requester a DM. The request stays open.'); return r; })
+    .catch((e) => { fail(e, 'QueryHub did not send the DM.'); throw e; });
+
   // Subject-centric access: replace ALL grants for one subject with a new
   // target set. Each editor row is per-connection ({connectionId,
   // databases:[..]|['*'], tier}). POST writes ONE tier per (subject,
@@ -707,7 +719,7 @@ function useAdminState(pushToast, active, isAdminViewer) {
     effectiveAccess, teamEffectiveAccess, copyAccess, resolvePerson, addPerson,
     addAutoGrant, addAutoGrants, updateAutoGrant, revokeAutoGrant, decideAutoRequest, closeManualRun,
     reloadGrants: loadGrants,
-    saveScope, removeScope, decideEndpoint, saveConfig,
+    saveScope, removeScope, decideEndpoint, matchEndpoint, askEndpoint, saveConfig,
     addRole, updateRole, removeRole,
     addMaskExemption, setMaskExemptionEnabled, removeMaskExemption, updateMaskExemption, retireMaskExemption, maskCatalog, maskPreview,
     addTeam, updateTeam, removeTeam, setPersonTeams,

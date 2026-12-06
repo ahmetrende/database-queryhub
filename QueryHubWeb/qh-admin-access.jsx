@@ -3642,6 +3642,133 @@ function qhAccConnCols(readOnly) {
   return readOnly ? cols : [{ key: 'sel', label: '', thClass: 'qh-conn-selcol' }].concat(cols);
 }
 
+// ---------- Match a typed server name (2026-12-06) ----------
+// With the request-access list off, a requester types the server name and
+// QueryHub never looks it up for them. The card does the lookup:
+// 1. One exact match shows in green, or in yellow when the connection is
+//    disabled (enable it before Provision).
+// 2. No single exact match: up to five similar connections, each with its
+//    cloud (parsed from the host on the server) and a similarity score.
+// 3. Any connection can be picked from the list of this screen, typed to
+//    filter. A pick saves at once (POST .../match), no apply button.
+// 4. No exact match: "Ask the requester" sends a Slack DM with an optional
+//    message. The request stays open, and the card says when they were asked.
+// The connection Provision grants on: the saved pick, else the exact match.
+// The server and the tier ride in front of the stored reason
+// ("[server: x] [requested tier: RO] ..."). The card shows both above it, so
+// it shows the reason the requester wrote, without them.
+function qhErReason(r) {
+  return String(r || '').replace(/^\s*\[server: [^\]]*\]\s*/, '').replace(/^\s*\[requested tier: [^\]]*\]\s*/, '');
+}
+function qhErTarget(er) {
+  const m = er && er.match;
+  if (!m) return null;
+  return m.saved || m.exact || null;
+}
+function qhErProvisionWhy(er) {
+  if (!er || !er.match) return '';
+  const t = qhErTarget(er);
+  if (!t) return 'Pick the connection first.';
+  if (!t.enabled) return 'Enable ' + t.alias + ' first.';
+  return '';
+}
+function EndpointMatch({ er, st, readOnly }) {
+  const m = er.match;
+  const [busy, setBusy] = React.useState(false);
+  const [q, setQ] = React.useState('');
+  const [asking, setAsking] = React.useState(false);
+  const [msg, setMsg] = React.useState('');
+  const [sending, setSending] = React.useState(false);
+  if (!m) return null;
+  const savedId = m.saved ? m.saved.id : null;
+  const exact = m.exact;
+  const pick = (ref) => {
+    if (readOnly || busy) return;
+    setBusy(true);
+    Promise.resolve(st.matchEndpoint(er.id, ref)).catch(() => {}).finally(() => { setBusy(false); setQ(''); });
+  };
+  const row = (c, withScore) => (
+    <button key={c.id} type="button" disabled={readOnly || busy || c.id === savedId}
+      className={'qh-ermatch-row' + (c.id === savedId ? ' is-picked' : '') + (c.enabled ? '' : ' is-off')}
+      aria-pressed={c.id === savedId} title={c.host || undefined} onClick={() => pick(c.id)}>
+      <span className="qh-mono qh-ermatch-alias">{c.alias}</span>
+      {c.provider && <span className="qh-ermatch-tag">{c.provider}</span>}
+      {!c.enabled && <span className="qh-ermatch-tag is-off">disabled</span>}
+      {c.hasDatabase === false && <span className="qh-ermatch-tag is-off">no {er.database}</span>}
+      {withScore && c.score != null && <span className="qh-ermatch-score">{Math.round(c.score * 100)}%</span>}
+      {c.id === savedId && <span className="qh-ermatch-saved">saved</span>}
+    </button>
+  );
+  const term = q.trim().toLowerCase();
+  const others = term ? (st.connections || []).filter(c =>
+    ((c.name || '') + ' ' + (c.host || '')).toLowerCase().indexOf(term) >= 0).slice(0, 8) : [];
+  const send = () => {
+    if (sending) return;
+    setSending(true);
+    Promise.resolve(st.askEndpoint(er.id, msg.trim()))
+      .then(() => { setAsking(false); setMsg(''); })
+      .catch(() => {}).finally(() => setSending(false));
+  };
+  const target = qhErTarget(er);
+  return (
+    <div className="qh-ermatch">
+      {exact && (
+        <div className={'qh-ermatch-line ' + (exact.enabled ? 'is-exact' : 'is-warn')}>
+          <span className="qh-ermatch-lbl">{exact.enabled ? 'Exact match' : 'Exact match, disabled'}</span>
+          {row(exact, false)}
+          {!exact.enabled && <span className="qh-ermatch-say">Enable it before you provision.</span>}
+        </div>
+      )}
+      {m.saved && (!exact || m.saved.id !== exact.id) && (
+        <div className={'qh-ermatch-line ' + (m.saved.enabled ? 'is-exact' : 'is-warn')}>
+          <span className="qh-ermatch-lbl">Your pick</span>
+          {row(m.saved, false)}
+          {!m.saved.enabled && <span className="qh-ermatch-say">Enable it before you provision.</span>}
+        </div>
+      )}
+      {!exact && m.candidates && m.candidates.length > 0 && (
+        <div className="qh-ermatch-line">
+          <span className="qh-ermatch-lbl">Similar connections</span>
+          <div className="qh-ermatch-list">{m.candidates.filter(c => c.id !== savedId).map(c => row(c, true))}</div>
+        </div>
+      )}
+      {!exact && !target && (!m.candidates || !m.candidates.length) && (
+        <div className="qh-ermatch-line is-none"><span className="qh-ermatch-say">No connection looks like this name.</span></div>
+      )}
+      {!readOnly && (
+        <div className="qh-ermatch-line">
+          <input className="qh-input qh-ermatch-find" placeholder="Pick another connection: type to filter…" value={q}
+            onChange={(e) => setQ(e.target.value)} aria-label="Pick another connection" />
+          {others.length > 0 && <div className="qh-ermatch-list">{others.map(c => (
+            <button key={c.name} type="button" className={'qh-ermatch-row' + (c.enabled === false ? ' is-off' : '')} disabled={busy}
+              title={c.host || undefined} onClick={() => pick(c.name)}>
+              <span className="qh-mono qh-ermatch-alias">{c.name}</span>
+              {c.enabled === false && <span className="qh-ermatch-tag is-off">disabled</span>}
+            </button>))}</div>}
+          {term && !others.length && <span className="qh-ermatch-say">No connection matches “{q.trim()}”.</span>}
+        </div>
+      )}
+      {!exact && (
+        <div className="qh-ermatch-line">
+          {er.askedAt && <span className="qh-ermatch-asked">Asked the requester {qhAgo(er.askedAt)}</span>}
+          {!readOnly && !asking && <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => setAsking(true)}>{er.askedAt ? 'Ask again' : 'Ask the requester'}</button>}
+          {!readOnly && asking && (
+            <div className="qh-ermatch-ask">
+              <textarea className="qh-input qh-textarea" rows="2" maxLength={1000} placeholder="Message (optional), e.g. Which cloud is it on?"
+                value={msg} onChange={(e) => setMsg(e.target.value)} aria-label="Message to the requester" />
+              <div className="qh-ermatch-ask-btns">
+                <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => { setAsking(false); setMsg(''); }}>Cancel</button>
+                <button type="button" className="qh-btn qh-btn-primary qh-btn-sm" disabled={sending} onClick={send}>{sending ? 'Sending…' : 'Send DM'}</button>
+              </div>
+              <span className="qh-ermatch-say">The request stays open.</span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ConnectionsView({ st, user, readOnly }) {
   const act = 'dba.' + ((user && user.name) || '').split(' ')[0].toLowerCase();
   const pending = st.endpointReqs.filter(e => e.status === 'submitted');
@@ -3655,7 +3782,12 @@ function ConnectionsView({ st, user, readOnly }) {
   const provision = (er) => {
     const f = ends[er.id];
     const end = !f ? null : f.ttl === 'none' ? { noEnd: true } : { expiresAt: expIso(f) };
-    st.decideEndpoint(er.id, true, act, end);
+    // An exact match the admin did not pick by hand is saved first, so that
+    // Provision grants on it.
+    const m = er.match;
+    if (!(m && m.exact && !m.saved && st.matchEndpoint)) { st.decideEndpoint(er.id, true, act, end); return; }
+    Promise.resolve(st.matchEndpoint(er.id, m.exact.id))
+      .then(() => st.decideEndpoint(er.id, true, act, end)).catch(() => {});
   };
   const [refreshing, setRefreshing] = React.useState(null);
   const [q, setQ] = React.useState('');
@@ -3775,18 +3907,19 @@ function ConnectionsView({ st, user, readOnly }) {
         {pending.map(er => (
           <div key={er.id} className="qh-ercard">
             <div className="qh-ercard-main">
-              <div className="qh-ercard-top"><span className="qh-mono qh-ertarget">{er.server}/{er.database}</span><TierBadge tier={er.tier} sm /><span className="qh-qcard-when">{qhAgo(er.requestedAt)}</span></div>
-              <div className="qh-ercard-reason">{er.reason}</div>
+              <div className="qh-ercard-top"><span className="qh-mono qh-ertarget" title={er.match ? 'Typed by the requester' : null}>{(er.match && er.match.typed) || er.server || '?'}/{er.database || 'all databases'}</span><TierBadge tier={er.tier} sm /><span className="qh-qcard-when">{qhAgo(er.requestedAt)}</span></div>
+              <div className="qh-ercard-reason">{qhErReason(er.reason)}</div>
               {/* The requester arrives as a principal id here (there is no name
                   on the endpoint-request row), so it is read as a name and the
                   handle stays on `title`. */}
               <div className="qh-ercard-by">requested by <b title={qhIsHandleName(er.requester) ? er.requester : null}>{qhPersonName(er.requester)}</b></div>
+              <EndpointMatch er={er} st={st} readOnly={readOnly} />
               {!readOnly && <label className="qh-ercard-end"><span>Access ends</span>
                 <ExpiryPick f={endOf(er.id)} defaultDays={accessDays} onChange={p => setEnds(m => ({ ...m, [er.id]: { ...endOf(er.id), ...p } }))} /></label>}
             </div>
             {!readOnly && <div className="qh-ercard-actions">
               <button className="qh-btn qh-btn-danger qh-btn-sm" onClick={() => st.decideEndpoint(er.id, false, act)}>Deny</button>
-              <button className="qh-btn qh-btn-primary qh-btn-sm" disabled={expBad(endOf(er.id))} title={expBad(endOf(er.id)) ? 'Pick an end date from today on.' : null} onClick={() => provision(er)}>Provision</button>
+              <button className="qh-btn qh-btn-primary qh-btn-sm" disabled={expBad(endOf(er.id)) || !!qhErProvisionWhy(er)} title={qhErProvisionWhy(er) || (expBad(endOf(er.id)) ? 'Pick an end date from today on.' : null)} onClick={() => provision(er)}>Provision</button>
             </div>}
           </div>
         ))}

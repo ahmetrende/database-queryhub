@@ -46,6 +46,29 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Changed
 
+- **An access request names one database, or asks for all of them.** The web form and
+  the Slack form refuse a request with no database. A new "All databases" option asks for
+  every database on the server. The API takes `allDatabases: true` on
+  `POST /api/endpoint-requests`. A client that sends neither gets a 400
+  (`database_required`). The check reads only the shape of the name and never looks it up.
+
+  | Before | After |
+  |---|---|
+  | ![Request form with an optional database field](docs/whatsnew/request-database-before.png) | ![Request form with an All databases box](docs/whatsnew/request-database-after.png) |
+
+- **The access-request card matches a typed server name to a connection.** One exact
+  match shows in green (yellow when the connection is disabled). Otherwise the card lists
+  up to five similar connections (pg_trgm) with their cloud and score, and any connection
+  can be picked by name. A pick saves at once (`POST /api/admin/endpoint-requests/{id}/match`).
+  With no exact match, "Ask the requester" sends a Slack DM with an optional note
+  (`POST .../ask`); the request stays open. Provision grants on the matched connection.
+  The cloud comes from the host (`endpoint_match.provider_of`); known suffixes get a label
+  from a data table, and an unknown one shows its domain. No migration.
+
+  | Before | After |
+  |---|---|
+  | ![Request cards that show only a slash and the database](docs/whatsnew/endpoint-match-before.png) | ![Request cards with an exact match, similar connections and Ask the requester](docs/whatsnew/endpoint-match-after.png) |
+
 - **A production tab has only a pale orange background.** The orange band on top of a
   production tab is gone: over adjacent production tabs it read as one long line. No tab
   shows a tier dot. The chip in the editor bar shows the tier, and the PROD chip there

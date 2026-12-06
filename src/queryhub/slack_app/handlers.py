@@ -2414,6 +2414,11 @@ def handle_access_request_submission(ack: Ack, body: dict, client: WebClient) ->
 
     parsed = access.parse_modal_submission(body["view"]["state"])
 
+    db_error = access.database_choice_error(parsed)
+    if db_error is not None:
+        ack({"response_action": "errors", "errors": db_error})
+        return
+
     if not parsed["reason"] or len(parsed["reason"]) < 5:
         ack({
             "response_action": "errors",

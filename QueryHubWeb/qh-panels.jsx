@@ -1734,6 +1734,11 @@ function Sidebar({ revealTable, onScriptCreate, bindOnClick, modeEntry, focusSea
 // The server refuses a reason shorter than this (EndpointRequestIn.reason,
 // min_length 5). The dialog says so before Send, not after a 422.
 const QH_REQ_REASON_MIN = 5;
+// Words that mean "every database". The form has an "All databases" choice for
+// that, and the server refuses these words in the database field
+// (endpoint_match.ALL_DATABASE_WORDS). A shape check only: no name is looked up.
+const QH_REQ_ALL_WORDS = ['*', 'all', 'all databases', 't\u00fcm\u00fc', 'tumu', 'hepsi', 't\u00fcm', 'tum'];
+function qhReqAllWord(v) { return QH_REQ_ALL_WORDS.indexOf(String(v || '').trim().toLowerCase()) >= 0; }
 // 2026-10-19: the list is OFF by default (`request_access_list_enabled`). It named
 // and located every database for every person on the whitelist, so for the
 // default install `GET /requestable` answers `listed: false` and this form opens
@@ -1756,6 +1761,8 @@ function RequestAccessModal({ onClose, onSubmit, load }) {
   const [q, setQ] = React.useState('');
   const [pick, setPick] = React.useState(null);
   const [database, setDatabase] = React.useState('');
+  // "All databases" is a choice of its own, never a word typed in the field.
+  const [allDbs, setAllDbs] = React.useState(false);
   const [tier, setTier] = React.useState('RO');
   const [reason, setReason] = React.useState('');
   const [free, setFree] = React.useState(false);
@@ -1806,7 +1813,7 @@ function RequestAccessModal({ onClose, onSubmit, load }) {
   // A read-only engine has no RW or DDL credential: a choice made on an earlier
   // row falls back to read-only when the new row cannot take it.
   const choose = (c) => {
-    setPick(c); setDatabase((c.databases || []).length === 1 ? c.databases[0] : '');
+    setPick(c); setAllDbs(false); setDatabase((c.databases || []).length === 1 ? c.databases[0] : '');
     if (qhTierLockWhy(c, tier)) setTier('RO');
   };
   const lockWhy = (v) => (free || !pick ? '' : qhTierLockWhy(pick, v));
@@ -1816,12 +1823,14 @@ function RequestAccessModal({ onClose, onSubmit, load }) {
   // The outcome stays in the dialog: { id } after a send, { warn } when the
   // server saved the request but nobody can review it (503).
   const [done, setDone] = React.useState(null);
-  const valid = (free ? (server.trim() && database.trim()) : (pick && database.trim())) && reasonOk && !lockWhy(tier) && !busy;
+  const dbWord = !allDbs && qhReqAllWord(database);
+  const dbOk = allDbs || (database.trim() && !dbWord);
+  const valid = (free ? server.trim() : pick) && dbOk && reasonOk && !lockWhy(tier) && !busy;
   const send = () => {
     if (!valid) return;
     setBusy(true); setErr(null);
     Promise.resolve(onSubmit({ connectionId: free ? null : pick.connectionId, server: free ? server.trim() : pick.name,
-      database: database.trim(), tier, reason }))
+      database: allDbs ? null : database.trim(), allDatabases: allDbs, tier, reason }))
       .then(r => { setBusy(false); setDone(qhReqSentState(r)); })
       .catch(e => {
         setBusy(false);
@@ -1904,7 +1913,7 @@ function RequestAccessModal({ onClose, onSubmit, load }) {
                   {/* The escape hatch belongs where the search failed rather
                       than in the footer: under the list is where someone is
                       looking at the moment their server is not in it. */}
-                  <button className="qh-reqalt is-row" onClick={() => { setFree(true); setPick(null); setQ(''); setDatabase(''); }}>Not listed? Ask for a new endpoint</button>
+                  <button className="qh-reqalt is-row" onClick={() => { setFree(true); setPick(null); setQ(''); setDatabase(''); setAllDbs(false); }}>Not listed? Ask for a new endpoint</button>
                 </>
               )}
           </div>
@@ -1918,12 +1927,12 @@ function RequestAccessModal({ onClose, onSubmit, load }) {
               <b>{pick.name}</b>
               {provLogo(pick)}{envTag(pick)}
               {pick.partial && <span className="qh-reqrow-partial">partial</span>}
-              <button className="qh-reqalt" onClick={() => { setPick(null); setDatabase(''); }}>Change</button>
+              <button className="qh-reqalt" onClick={() => { setPick(null); setDatabase(''); setAllDbs(false); }}>Change</button>
             </div>
           </div>
         )}
 
-        {free && !loadErr && !hidden && <button className="qh-reqalt is-row" onClick={() => { setFree(false); setServer(''); setDatabase(''); }}>Back to the list of databases</button>}
+        {free && !loadErr && !hidden && <button className="qh-reqalt is-row" onClick={() => { setFree(false); setServer(''); setDatabase(''); setAllDbs(false); }}>Back to the list of databases</button>}
 
         {free && (
           <label className="qh-field">
@@ -1936,12 +1945,23 @@ function RequestAccessModal({ onClose, onSubmit, load }) {
           <label className="qh-field">
             <span className="qh-field-lbl">Database</span>
             {(!free && dbs.length)
-              ? <select className="qh-input" value={database} onChange={(e) => setDatabase(e.target.value)}>
+              ? <select className="qh-input" value={allDbs ? '*' : database}
+                  onChange={(e) => { const v = e.target.value; setAllDbs(v === '*'); setDatabase(v === '*' ? '' : v); }}>
                   <option value="">Select a database…</option>
+                  {dbs.length > 1 && <option value="*">All databases</option>}
                   {dbs.map(d => <option key={d} value={d}>{d}</option>)}
                 </select>
-              : <input className="qh-input" placeholder="e.g. ledger" value={database} onChange={(e) => setDatabase(e.target.value)} />}
+              : <input className="qh-input" placeholder={allDbs ? 'All databases' : 'e.g. ledger'} value={allDbs ? '' : database}
+                  disabled={allDbs} onChange={(e) => setDatabase(e.target.value)} />}
             {!free && pick && !dbs.length && <span className="qh-req-note">No catalogue snapshot for this server yet — type the database name as it is on the server. The DBA sees it beside the alias.</span>}
+            {dbWord && <span className="qh-req-note qh-req-note-warn">Type one database name. For every database, tick All databases.</span>}
+          </label>
+        )}
+
+        {(free || (pick && !dbs.length)) && (
+          <label className="qh-req-all">
+            <input type="checkbox" checked={allDbs} onChange={(e) => { setAllDbs(e.target.checked); if (e.target.checked) setDatabase(''); }} />
+            <span>All databases on this server</span>
           </label>
         )}
 

@@ -399,14 +399,14 @@ def test_slack_a_typed_alias_is_stored_like_any_other_typed_name(slack):
 def test_slack_a_written_query_is_kept_for_an_unknown_server(slack):
     wire, run = slack
     state = wire(resolved=None)
-    run(state, TYPED, query="SELECT 1")
+    run(state, TYPED, query="SELECT 1", database="ledger")
     assert state["created"]["attempted_query"] == "SELECT 1"
 
 
 def test_slack_a_blank_typed_server_is_refused(slack):
     wire, run = slack
     state = wire(resolved=None)
-    run(state, {"type": "plain_text_input", "value": "   "})
+    run(state, {"type": "plain_text_input", "value": "   "}, database="ledger")
     (args, kwargs) = state["ack"][0]
     assert kwargs == {} and args[0]["errors"] == {access.B_TARGET: "Enter the server name."}
     assert state["created"] is None

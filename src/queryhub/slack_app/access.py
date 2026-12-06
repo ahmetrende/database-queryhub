@@ -32,11 +32,13 @@ ACTION_REJECT = "act_access_reject"
 # Block / element IDs (must differ from the /sql modal's so Bolt can route)
 B_TARGET = "blk_access_target"
 B_DATABASE = "blk_access_database"
+B_ALL_DBS = "blk_access_all_dbs"
 B_QUERY = "blk_access_query"
 B_REASON = "blk_access_reason"
 
 A_TARGET = "act_access_target"
 A_DATABASE = "act_access_database"
+A_ALL_DBS = "act_access_all_dbs"
 A_QUERY = "act_access_query"
 A_REASON = "act_access_reason"
 
@@ -125,15 +127,35 @@ def build_request_modal(listed: bool | None = None) -> dict:
                 "label": {"type": "plain_text", "text": target_label},
                 "element": target_element,
             },
+            # Slack cannot make one field required only when a box is not
+            # ticked. Both are optional here, and the submit handler refuses a
+            # request with neither (`database_choice_error`).
             {
                 "type": "input",
                 "block_id": B_DATABASE,
                 "optional": True,
-                "label": {"type": "plain_text", "text": "Database (leave empty to use the default)"},
+                "label": {"type": "plain_text", "text": "Database"},
+                "hint": {"type": "plain_text",
+                         "text": "Type the database name, or tick All databases below."},
                 "element": {
                     "type": "plain_text_input",
                     "action_id": A_DATABASE,
                     "placeholder": {"type": "plain_text", "text": "Example: payment_db"},
+                },
+            },
+            {
+                "type": "input",
+                "block_id": B_ALL_DBS,
+                "optional": True,
+                "label": {"type": "plain_text", "text": "All databases"},
+                "element": {
+                    "type": "checkboxes",
+                    "action_id": A_ALL_DBS,
+                    "options": [{
+                        "text": {"type": "plain_text",
+                                 "text": "I need every database on this server"},
+                        "value": "all",
+                    }],
                 },
             },
             {
@@ -175,7 +197,7 @@ def access_context_md(req: dict, requested_server: str | None = None) -> str:
     connection the requester did not name."""
     target = targets.get(req["target_server_id"]) if req.get("target_server_id") else None
     target_alias = target.alias if target else (requested_server or "?")
-    db = req.get("database_name") or "_(default)_"
+    db = req.get("database_name") or "_(all databases)_"
     return f"*Target:* `{target_alias}`  •  *Database:* `{db}`"
 
 
@@ -209,15 +231,37 @@ def parse_modal_submission(view_state: dict) -> dict:
     target_id = int(chosen["value"]) if chosen else None
     server_text = None if chosen else (element.get("value") or "").strip() or None
     database = (values[B_DATABASE][A_DATABASE].get("value") or "").strip() or None
+    # A modal opened before this box existed has no such block.
+    ticked = (values.get(B_ALL_DBS, {}).get(A_ALL_DBS, {})
+              .get("selected_options") or [])
     attempted = (values[B_QUERY][A_QUERY].get("value") or "").strip() or None
     reason = (values[B_REASON][A_REASON].get("value") or "").strip()
     return {
         "target_server_id": target_id,
         "server_text": server_text,
         "database_name": database,
+        "all_databases": bool(ticked),
         "attempted_query": attempted,
         "reason": reason,
     }
+
+
+def database_choice_error(parsed: dict) -> dict | None:
+    """The modal error for a request with no database and no "All databases",
+    with both, or with a word such as "all" typed as the database. None when
+    the choice is valid. A shape check only: it never looks the name up."""
+    from ..endpoint_match import ALL_DATABASE_WORDS
+    database = parsed.get("database_name")
+    if parsed.get("all_databases"):
+        if database:
+            return {B_DATABASE: "Clear the database name, or untick All databases."}
+        return None
+    if not database:
+        return {B_DATABASE: "Type the database name, or tick All databases."}
+    if database.lower() in ALL_DATABASE_WORDS:
+        return {B_DATABASE: "Type a real database name. For every database, "
+                            "tick All databases."}
+    return None
 
 
 # ---------- admin DM blocks ----------
@@ -241,7 +285,7 @@ def admin_dm_blocks(access_request: dict, target: targets.TargetServer | None,
         target_label = "_(target removed)_"
     db_label = (
         f"`{access_request['database_name']}`" if access_request["database_name"]
-        else "_(default)_"
+        else "_(all databases)_"
     )
 
     blocks: list[dict] = [
