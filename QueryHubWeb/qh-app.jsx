@@ -1402,9 +1402,8 @@ function App() {
   // re-pointed since the run, and the results header must not relabel a grid.
   const resConn = conns.find(c => c.id === (tab.ranConn || tab.conn));
 
-  // keep tab tier dot synced for tabs bar
   // `env` is the tab connection's environment. EditorTabs gives a PROD tab its
-  // orange top line from it (qhTabIsProd, 2026-11-10).
+  // orange tint from it (qhTabIsProd, 2026-11-10; tint only since 2026-12-06).
   const tabsForBar = tabs.map(x => ({ ...x, tier: qhClassify(x.sql).tier,
     env: x.kind ? undefined : ((conns.find(c => c.id === x.conn) || {}).env) }));
   const queryTabsForBar = tabsForBar.filter(x => !x.kind);

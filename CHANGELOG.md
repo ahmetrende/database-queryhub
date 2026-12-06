@@ -46,6 +46,15 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Changed
 
+- **A production tab has only a pale orange background.** The orange band on top of a
+  production tab is gone: over adjacent production tabs it read as one long line. No tab
+  shows a tier dot. The chip in the editor bar shows the tier, and the PROD chip there
+  names the environment.
+
+  | Before | After |
+  |---|---|
+  | ![Three production tabs with an orange band on top that runs as one line, and a tier dot on every tab.](docs/whatsnew/tab-prod-tint-before.png) | ![The same tabs with only a pale orange background and no dots. The staging tab has no colour.](docs/whatsnew/tab-prod-tint-after.png) |
+
 - **The editor bar shows one verdict chip and a tinted production tab.** One chip says
   what the query needs and if you may run it, for example "Write · allowed" or
   "Schema change · needs DDL, you have Read/write". It replaces the tier badge, the grant

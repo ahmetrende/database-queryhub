@@ -7105,10 +7105,8 @@ function EditorTabs({ tabs, activeId, onSelect, onClose, onNew, wrap, onToggleWr
           ) : t.kind === 'bundle' ? (
             // A batch or fleet run: a stack of databases (M12c).
             <span className="qh-tab-home" aria-hidden="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg></span>
-          ) : (
-            // A tab with no target yet has a grey dot: it has no tier to show.
-            <span className={'qh-tab-dot ' + (qhTabNoTarget(t) ? 'tier-none' : 'tier-' + String(t.tier || '').toLowerCase())} />
-          )}
+          ) : null}
+          {/* A query tab has no dot (2026-12-06): the action bar chip shows the tier, and a PROD tab has its tint. */}
           {editId === t.id ? (
             <input className="qh-tab-rename" value={draft} autoFocus spellCheck={false}
               onChange={(e) => setDraft(e.target.value)} onClick={(e) => e.stopPropagation()}
