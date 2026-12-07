@@ -65,7 +65,7 @@ function mount(props) {
   const win = dom.window;
   win.React = React;
   win.ReactDOM = require_('react-dom');
-  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx');
+  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx', 'qh-admin-inbox.jsx');
   for (const name of ['ConnectionsView', 'RolesView', 'GrantsView', 'AutoView', 'ScopesView', 'TeamsView',
                       'MaskingView', 'AuditView', 'MetricsView', 'FeedbackView', 'SystemConfigView']) {
     win[name] = () => React.createElement('div', { className: 'stub-' + name });
@@ -157,7 +157,7 @@ test('another card drops the typed values', opts, () => {
   const ui = mount({ st: baseSt({ queue: [DDL, other] }), user: DBA, modeEntry: null });
   ui.click(ui.btn(/^Approve schema change$/));
   ui.type(ui.doc.querySelector('.qh-approvestep-in'), 'prod-main');
-  ui.click(ui.all('.qh-qcard-main')[1]);
+  ui.click(ui.all('.qh-inbox-open')[1]);
   assert.ok(!ui.doc.querySelector('.qh-approvestep'));
 });
 

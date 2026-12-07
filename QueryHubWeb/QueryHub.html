@@ -3269,6 +3269,39 @@
   .qh-adetail-viewacc { margin-left: auto; align-self: flex-start; }
   .qh-adetail-keys { margin-top: 8px; font-size: 12px; color: var(--fg-tertiary); }
   .qh-adetail-keys kbd { font-family: inherit; font-size: 11px; font-weight: 600; padding: 1px 6px; border: 1px solid var(--stroke-medium); border-radius: 4px; color: var(--fg-secondary); }
+  /* Requests and approvals (2026-12-07). The approval queue became one table
+     of every pending kind (standard table) with the detail on the right. The
+     list gets more width than the old card column, and the table scrolls in
+     its own wrapper below its min-width. Below 1100 px the detail moves under
+     the table. Every colour is a token, so dark mode and Warm follow. */
+  .qh-inbox-list { width: min(66%, 1000px); }
+  .qh-inbox-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .qh-inbox-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .qh-inbox-body { flex: 1; overflow-y: auto; padding: 4px 12px 12px; min-height: 0; }
+  .qh-inbox-table { min-width: 680px; }
+  .qh-inbox-table td { vertical-align: top; }
+  .qh-inbox-row { cursor: pointer; }
+  .qh-inbox-row.is-active td { background: var(--brand-adaptive-light); }
+  .qh-inbox-selcol { width: 32px; }
+  .qh-inbox-open { appearance: none; background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit; cursor: pointer;
+    display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; text-align: left; }
+  .qh-inbox-open:focus-visible { box-shadow: 0 0 0 2px var(--brand-adaptive-medium); border-radius: var(--r-2xs); outline: none; }
+  .qh-inbox-kind { font-weight: 600; color: var(--fg-primary); white-space: nowrap; }
+  .qh-inbox-ddl { font-size: 10px; font-weight: 700; color: var(--fg-danger); background: var(--danger-adaptive-light); padding: 1px 6px; border-radius: 999px; }
+  .qh-inbox-who { font-weight: 600; color: var(--fg-primary); }
+  .qh-inbox-sum { max-width: 220px; margin-top: 3px; font-size: 12px; color: var(--fg-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .qh-inbox-sum.is-sql { font-family: var(--qh-mono); font-size: 11.5px; }
+  .qh-inbox-tier { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .qh-inbox-status { font-size: 12px; color: var(--fg-secondary); }
+  .qh-inbox-dtitle { font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--fg-tertiary); margin-bottom: 10px; }
+  .qh-inbox-detail .qh-ercard, .qh-inbox-detail .qh-autoreq { flex-direction: column; align-items: stretch; }
+  .qh-inbox-detail .qh-ercard-actions, .qh-inbox-detail .qh-autoreq-acts { justify-content: flex-start; }
+  .qh-adetail-who .qh-inbox-chips { margin-top: 6px; }
+  .qh-inbox-link { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 10px 14px; margin-bottom: 14px; border: 1px solid var(--stroke-light); border-radius: var(--r-md); font-size: 13px; color: var(--fg-secondary); }
+  @media (max-width: 1100px) {
+    .qh-inbox { flex-direction: column; }
+    .qh-inbox-list { width: auto; border-right: 0; border-bottom: 1px solid var(--stroke-medium); max-height: 60vh; }
+  }
   .qh-kill-banner { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 12px 16px; margin-bottom: 14px; border-radius: var(--r-lg); border: 1px solid var(--stroke-medium); font-size: 14px; color: var(--fg-primary); }
   .qh-kill-banner-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--brand-green); flex-shrink: 0; }
   .qh-kill-banner-t { font-weight: 700; }
@@ -3853,6 +3886,7 @@
 <script type="text/babel" src="qh-admin-sessions.jsx"></script>
 <script type="text/babel" src="qh-admin-peoplesync.jsx"></script>
 <script type="text/babel" src="qh-admin.jsx"></script>
+<script type="text/babel" src="qh-admin-inbox.jsx"></script>
 <script type="text/babel" src="qh-whatsnew.jsx"></script>
 <script type="text/babel" src="qh-home.jsx"></script>
 <script type="text/babel" src="qh-app.jsx"></script>

@@ -503,7 +503,9 @@ const MOCK_ENDPOINT_REQS = [
     match: { typed: 'ledgr', saved: null, exact: null, candidates: [
       { id: 8, alias: 'ledger', host: 'ledger.demo-aws.example', provider: 'AWS', enabled: true, score: 0.62, hasDatabase: true },
       { id: 9, alias: 'ledger-archive', host: 'ledger-archive.demo-hw.example', provider: 'Huawei', enabled: false, score: 0.41, hasDatabase: null }] } },
-  { id: 'er_27', server: null, database: null, tier: 'RO', reason: '[server: payments-new] [requested tier: RO] New service, first look.', requester: 'ben.donnelly', requestedAt: isoAgo(1000 * 60 * 60), status: 'submitted',
+  // `askedAt`: the admin asked the requester already, so Requests and
+  // approvals shows the "Asked the requester" status (2026-12-07).
+  { id: 'er_27', server: null, database: null, tier: 'RO', reason: '[server: payments-new] [requested tier: RO] New service, first look.', requester: 'ben.donnelly', requestedAt: isoAgo(1000 * 60 * 60), status: 'submitted', askedAt: isoAgo(1000 * 60 * 20),
     match: { typed: 'payments-new', saved: null, exact: null, candidates: [] } },
 ];
 
@@ -2085,12 +2087,12 @@ function statusOfBase(rec) {
     const closed = ADMIN.manualClosed[rec.id];
     if (!closed) {
       mockHandOff(rec);
-      push('info', 'Handed to a DBA — the bot may not run this itself. A DBA runs it by hand, and you get a DM when they have.');
-      aud('executor', 'Handed to a DBA to run by hand');
+      push('info', 'Handed to a DBA — the bot may not run this itself. A DBA runs it manually, and you get a DM when they have.');
+      aud('executor', 'Handed to a DBA to run manually');
       return { status: 'failed', awaitingDba: true, runMs: null, messages: msg, audit };
     }
-    aud(closed.by, closed.completed ? 'Ran it by hand' : 'Marked the hand-run failed');
-    push(closed.completed ? 'ok' : 'err', closed.completed ? 'Run by hand by ' + closed.by + '.' : 'A DBA could not run it: ' + closed.reason);
+    aud(closed.by, closed.completed ? 'Ran it manually' : 'Marked the hand-run failed');
+    push(closed.completed ? 'ok' : 'err', closed.completed ? 'Run manually by ' + closed.by + '.' : 'A DBA could not run it: ' + closed.reason);
     return { status: closed.completed ? 'done' : 'failed', awaitingDba: false, runMs: null, messages: msg, audit };
   }
   // MOCK (M12c, 2026-11-13): a fleet run of two or more items fails its second
@@ -3723,7 +3725,7 @@ const qhApi = {
     if (!completed && !String((b && b.reason) || '').trim()) return mockFail('Say why it failed — the requester reads it.', 400, 'reason_required');
     ADMIN.manualRuns = ADMIN.manualRuns.filter(x => x.id !== id);
     ADMIN.manualClosed[id] = { completed, reason: (b && b.reason) || null, by: 'dba.amara' };
-    mockAudit(completed ? 'Ran a handed-off query by hand' : 'Marked a handed-off query failed', it.connectionId + '/' + it.databaseId + ' · #' + id, completed ? 'scope' : 'reject');
+    mockAudit(completed ? 'Ran a handed-off query manually' : 'Marked a handed-off query failed', it.connectionId + '/' + it.databaseId + ' · #' + id, completed ? 'scope' : 'reject');
     return { id, status: completed ? 'done' : 'failed' };
   }, 240),
 

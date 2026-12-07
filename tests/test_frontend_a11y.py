@@ -68,18 +68,18 @@ def test_modal_shell_loads_before_its_consumers():
 # ---------------------------------------------------------------- queue card
 
 
-def test_queue_card_does_not_nest_interactive_elements():
+def test_inbox_row_does_not_nest_interactive_elements():
     """A <label>/<input> inside a <button> is invalid HTML with undefined AT
-    behaviour, and it made the card's accessible name the whole SQL body."""
-    src = read("qh-admin.jsx")
-    card = src[src.index("function QueueCard"):]
-    card = card[:card.index("\nfunction ")]
-    assert "<label" in card and "<button" in card
-    # The label must not be inside the button: find both and compare order
-    # against the button's own closing tag.
-    assert card.index("<label") < card.index("<button type=\"button\""), \
-        "checkbox label must be a sibling before the card button"
-    assert "aria-label=" in card
+    behaviour, and it made the row's accessible name the whole SQL body.
+    The queue card moved into the inbox table on 2026-12-07: the checkbox
+    cell and the open button are siblings in the same row."""
+    src = read("qh-admin-inbox.jsx")
+    row = src[src.index("function InboxView"):]
+    button = row.index('<button type="button" className="qh-inbox-open"')
+    assert "<label" in row[:button], "the checkbox label comes before the open button"
+    closing = row.index("</button>", button)
+    assert "<label" not in row[button:closing], "no label inside the open button"
+    assert "aria-label=" in row[button:closing]
 
 
 def test_result_grid_is_keyboard_navigable():

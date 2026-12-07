@@ -54,7 +54,11 @@ function mount(reqs, extra) {
     matchEndpoint: (...a) => { calls.match.push(a); return Promise.resolve({}); },
     askEndpoint: (...a) => { calls.ask.push(a); return Promise.resolve({}); }, ...(extra || {}) };
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
-  React.act(() => root.render(React.createElement(win.ConnectionsView, { st, user: { name: 'Example Admin', role: 'super' } })));
+  // The card is the detail of an Access row in Requests and approvals
+  // (2026-12-07). One card per request, as the inbox shows the open one.
+  const user = { name: 'Example Admin', role: 'super' };
+  React.act(() => root.render(React.createElement('div', null,
+    reqs.map(er => React.createElement(win.QhAccessRequestCard, { key: er.id, er, st, user, readOnly: false })))));
   const doc = win.document;
   const card = (i) => doc.querySelectorAll('.qh-ercard')[i || 0];
   const btn = (c, text) => [...c.querySelectorAll('button')].find(b => b.textContent.trim().startsWith(text));

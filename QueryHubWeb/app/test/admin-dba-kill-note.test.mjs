@@ -38,7 +38,7 @@ const pure = loadInto(bareWindow(), 'qh-data.jsx', 'qh-admin-data.jsx', 'qh-admi
 
 test('the DBA level opens the kill switch, Effective access and Connections, nothing super-only', () => {
   const { qhAdminCanOpen } = pure;
-  for (const id of ['approvals', 'kill', 'effective', 'conns', 'roles', 'audit', 'metrics', 'feedback'])
+  for (const id of ['inbox', 'kill', 'effective', 'conns', 'roles', 'audit', 'metrics', 'feedback'])
     assert.equal(qhAdminCanOpen(id, DBA), true, id);
   for (const id of ['grants', 'auto', 'scopes', 'teams', 'mask', 'config'])
     assert.equal(qhAdminCanOpen(id, DBA), false, id);
@@ -130,7 +130,7 @@ function mount(win0, View, props) {
   const win = dom.window;
   win.React = React;
   win.ReactDOM = require_('react-dom');
-  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx');
+  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx', 'qh-admin-inbox.jsx');
   // The other screens are not under test. A stub records the props it got.
   const seen = {};
   for (const name of ['ConnectionsView', 'RolesView', 'GrantsView', 'AutoView', 'ScopesView', 'TeamsView',
@@ -316,7 +316,7 @@ test('a note belongs to one request: another card closes it', opts, () => {
   const reject = ui.all('.qh-adetail-actions button').find(b => b.textContent.trim() === 'Deny');
   ui.act(() => reject.dispatchEvent(new ui.win.MouseEvent('click', { bubbles: true })));
   typeInto(ui, ui.doc.querySelector('.qh-notebox textarea'), 'This note is for the first request.');
-  const second = ui.all('.qh-qcard-main')[1];
+  const second = ui.all('.qh-inbox-open')[1];
   ui.act(() => second.dispatchEvent(new ui.win.MouseEvent('click', { bubbles: true })));
   assert.ok(!ui.doc.querySelector('.qh-notebox'));
   ui.act(() => ui.all('.qh-adetail-actions button').find(b => b.textContent.trim() === 'Deny')

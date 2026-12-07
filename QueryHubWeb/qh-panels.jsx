@@ -46,7 +46,7 @@ function RanOnBadge({ ranOn, long }) {
 // gives the old pill: `rejected` reads as Denied.
 function StatusPill({ status, awaitingDba, outcome }) {
   if (status === 'failed' && awaitingDba) {
-    return <span className="qh-status st-dba" title="The bot may not run this statement itself, so a DBA runs it by hand.">Needs a DBA</span>;
+    return <span className="qh-status st-dba" title="The bot may not run this statement itself, so a DBA runs it manually.">Needs a DBA</span>;
   }
   const ended = status === 'rejected' ? qhOutcomeInfo(outcome) : null;
   if (ended) return <span className={'qh-status ' + ended.cls} title={ended.title} data-outcome={outcome}>{ended.label}</span>;

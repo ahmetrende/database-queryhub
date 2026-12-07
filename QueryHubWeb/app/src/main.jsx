@@ -67,5 +67,10 @@ import './qh-admin-sessions.jsx';
 // After qh-admin-access.jsx, which defines InlineConfirm.
 import './qh-admin-peoplesync.jsx';
 import './qh-admin.jsx';
+// Requests and approvals (2026-12-07). Same load position as the <script> tag
+// in QueryHub.html: right after qh-admin.jsx, whose AdminPanel routes to
+// InboxView. It needs the app/src symlink beside it. Without the import the
+// build succeeds and the default admin screen renders nothing.
+import './qh-admin-inbox.jsx';
 import './qh-whatsnew.jsx';
 import './qh-app.jsx';

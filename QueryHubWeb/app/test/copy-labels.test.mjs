@@ -38,7 +38,8 @@ test('the approval queue says Approve and run and Deny', () => {
   assert.match(admin, /'Approve and run'/);
   assert.match(admin, /noteMode === 'reject' \? 'Confirm deny' : 'Deny'/);
   assert.match(admin, /Why do you deny it\? The submitter reads this note\./);
-  assert.match(admin, /Approved and denied queries move to the/);
+  // The empty state moved to the inbox on 2026-12-07 and names every kind.
+  assert.match(web('qh-admin-inbox.jsx'), /Approved and denied requests move to the/);
   assert.doesNotMatch(admin, /Approve & run|Confirm reject|Why do you reject it/);
   // The decision the button sends is the server's word, unchanged.
   assert.match(admin, /act\('reject'\)/);

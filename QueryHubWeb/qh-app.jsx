@@ -2555,7 +2555,8 @@ function App() {
 
   // Declared ABOVE sideEl, which calls it (Babel's var hoisting leaves it undefined otherwise).
   const isAdminUser = !!user && (user.role === 'dba' || user.role === 'super');
-  const adminWaiting = admin.queue.length + (admin.manualRuns || []).length;
+  // The same number as the Requests and approvals badge (2026-12-07).
+  const adminWaiting = qhInboxCount(admin);
   const modeEntry = (where) => isAdminUser ? <ModeEntry where={where} setView={setView} pendingCount={adminWaiting} /> : null;
   // A bell item opens its subject (2026-10-24). `qhNotifSubject` reads it from the
   // notification id. A request opens its tab or the History list. An admin item

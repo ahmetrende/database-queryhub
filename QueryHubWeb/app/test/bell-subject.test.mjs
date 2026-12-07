@@ -27,7 +27,8 @@ test('the id says what a bell item is about', () => {
   assert.deepEqual(qhNotifSubject({ id: 'q4521-sched' }), { kind: 'request', id: '4521' });
   assert.deepEqual(qhNotifSubject({ id: 'qq_e01-dec' }, { isAdmin: false }), { kind: 'request', id: 'q_e01' }, 'a request id is not always a number (the mock)');
   assert.deepEqual(qhNotifSubject({ id: 'kill77' }, { isAdmin: true }), { kind: 'admin', section: 'kill' });
-  assert.deepEqual(qhNotifSubject({ id: 'er41' }, { isAdmin: true }), { kind: 'admin', section: 'conns' });
+  // An access request opens Requests and approvals, where it is decided (2026-12-07).
+  assert.deepEqual(qhNotifSubject({ id: 'er41' }, { isAdmin: true }), { kind: 'admin', section: 'inbox' });
 });
 
 test('an admin item opens for an admin only; anything else has no subject', () => {
@@ -111,7 +112,7 @@ test('admin items open their screen for an admin and only mark read for anyone e
   assert.deepEqual(a.calls.open, [{ kind: 'admin', section: 'kill' }]);
   a.click(a.doc.querySelector('.qh-notif-btn'));   // the first click closed the menu: open it again
   a.click(item(a, 'Endpoint provisioned'));
-  assert.deepEqual(a.calls.open[1], { kind: 'admin', section: 'conns' });
+  assert.deepEqual(a.calls.open[1], { kind: 'admin', section: 'inbox' });
   const b = mountBell({ items: ITEMS(), isAdmin: false });
   await openMenu(b);
   b.click(item(b, 'Execution paused'));
@@ -299,7 +300,7 @@ test('an admin item opens #admin/<section>, for an admin only; the payload shape
   assert.match(fn, /sub\.kind === 'admin' && isAdminUser\) \{ window\.location\.hash = '#admin\/' \+ sub\.section; setView\('admin'\); \}/);
   // The two sections exist in the admin panel's deep-link vocabulary.
   const admin = web('qh-admin.jsx');
-  assert.match(admin, /QH_ADMIN_SECTIONS = \[[^\]]*'kill'[^\]]*'conns'/);
+  assert.match(admin, /QH_ADMIN_SECTIONS = \['inbox'[^\]]*'kill'/);
   // The server payload is not changed by this round: no new field on a notification.
   const py = web('../src/queryhub/web/routes_queries.py');
   assert.doesNotMatch(py, /"requestId"/);

@@ -51,6 +51,9 @@ function stubApi(extra) {
     adminKillGet: () => Promise.resolve({ enabled: false }),
     adminAudit: () => Promise.resolve({ audit: [] }),
     adminDecision: ok, adminBatchApprove: () => Promise.resolve({ approved: 0 }),
+    adminManualRuns: () => Promise.resolve({ items: [] }),
+    adminAutoRequests: () => Promise.resolve({ requests: [] }),
+    adminEndpointReqs: () => Promise.resolve({ requests: [] }),
     ...extra,
   };
 }

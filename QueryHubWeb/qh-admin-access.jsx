@@ -1834,6 +1834,29 @@ function AutoForm({ init, actor, st, onDone }) {
   );
 }
 
+// One auto-approve window request, with its decision (2026-12-07: the detail
+// of an Auto-approve row in Requests and approvals; it was a card on
+// Auto-approve before). The window label is `windowLabel` ("8h", "7 days"),
+// never `days`: an ask made in Slack has `days: null`, and the card printed
+// "for null days" (CODE 2026-09-23 §4). `onDecided(id)` hides the row now.
+function QhWindowRequestCard({ r, st, onDecided }) {
+  const win = qhInboxWindowLabel(r);
+  const decide = (ok) => { st.decideAutoRequest(r.id, ok); onDecided && onDecided(r.id); };
+  return (
+    <div className="qh-autoreq">
+      <div className="qh-autoreq-main">
+        <div className="qh-autoreq-say"><b>{qhPersonName(r.requesterName || r.requester)}</b> requests auto-approve on <span className="qh-mono">{r.connectionId} · {r.databaseId || 'all databases'}</span> <TierBadge tier={r.tier} sm />{win && <> for <b>{win}</b></>}</div>
+        <div className="qh-autoreq-why">“{r.reason}”</div>
+        <div className="qh-autoreq-when">{r.requester} · asked {qhAgo(r.requestedAt)} · the window starts when you grant it</div>
+      </div>
+      <div className="qh-autoreq-acts">
+        <button className="qh-btn qh-btn-primary qh-btn-sm" onClick={() => decide(true)}>{win ? 'Grant for ' + win : 'Grant'}</button>
+        <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => decide(false)}>Decline</button>
+      </div>
+    </div>
+  );
+}
+
 function AutoView({ st, user }) {
   const actor = 'dba.' + user.name.split(' ')[0].toLowerCase();
   const [adding, setAdding] = useAcc(null);   // null | '' (pick a subject) | a subject key (locked)
@@ -1902,32 +1925,8 @@ function AutoView({ st, user }) {
         <button className="qh-btn qh-btn-primary qh-btn-sm" onClick={() => { setAdding(a => a === '' ? null : ''); setEditId(null); }}><AIcon.plus />New exemption</button>
       </div>
 
-      {/* Asked for from the web (§3). Above the list, because a request is the
-          one thing on this screen waiting on the reader. */}
-      {reqs.length > 0 && (
-        <div className="qh-autoreqs">
-          <div className="qh-section-label">Asked for · {reqs.length}</div>
-          {reqs.map(r => {
-            // `windowLabel` ("8h", "7 days"), never `days`: an ask made in Slack
-            // has `days: null`, and this card printed "for null days" (CODE
-            // 2026-09-23 §4). The days fallback is for a payload without a label.
-            const win = r.windowLabel || (r.days ? r.days + (r.days === 1 ? ' day' : ' days') : null);
-            return (
-            <div key={r.id} className="qh-autoreq">
-              <div className="qh-autoreq-main">
-                <div className="qh-autoreq-say"><b>{qhPersonName(r.requesterName || r.requester)}</b> requests auto-approve on <span className="qh-mono">{r.connectionId} · {r.databaseId || 'all databases'}</span> <TierBadge tier={r.tier} sm />{win && <> for <b>{win}</b></>}</div>
-                <div className="qh-autoreq-why">“{r.reason}”</div>
-                <div className="qh-autoreq-when">{r.requester} · asked {qhAgo(r.requestedAt)} · the window starts when you grant it</div>
-              </div>
-              <div className="qh-autoreq-acts">
-                <button className="qh-btn qh-btn-primary qh-btn-sm" onClick={() => st.decideAutoRequest(r.id, true)}>{win ? 'Grant for ' + win : 'Grant'}</button>
-                <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => st.decideAutoRequest(r.id, false)}>Decline</button>
-              </div>
-            </div>
-            );
-          })}
-        </div>
-      )}
+      {/* Window requests are decided in Requests and approvals (2026-12-07). */}
+      <QhInboxLink n={reqs.length} one="auto-approve request" kind="window" />
 
       {adding === '' && <AutoBulkForm st={st} actor={actor} onDone={() => setAdding(null)} />}
       <div className="qh-conn-controls">
@@ -3654,12 +3653,8 @@ function qhAccConnCols(readOnly) {
 // 4. No exact match: "Ask the requester" sends a Slack DM with an optional
 //    message. The request stays open, and the card says when they were asked.
 // The connection Provision grants on: the saved pick, else the exact match.
-// The server and the tier ride in front of the stored reason
-// ("[server: x] [requested tier: RO] ..."). The card shows both above it, so
-// it shows the reason the requester wrote, without them.
-function qhErReason(r) {
-  return String(r || '').replace(/^\s*\[server: [^\]]*\]\s*/, '').replace(/^\s*\[requested tier: [^\]]*\]\s*/, '');
-}
+// The card shows the reason without the server and tier prefixes
+// (`qhErReason`, qh-data.jsx since 2026-12-07: the inbox rows use it too).
 function qhErTarget(er) {
   const m = er && er.match;
   if (!m) return null;
@@ -3769,26 +3764,66 @@ function EndpointMatch({ er, st, readOnly }) {
   );
 }
 
-function ConnectionsView({ st, user, readOnly }) {
+// One pending access request, with its decision (2026-12-07: the detail of an
+// Access row in Requests and approvals; it was a card on Connections before).
+// "Access ends" opens on the server's default (`st.accessDefaultDays`, from
+// GET /admin/endpoint-requests) and sends nothing while untouched, so the
+// server applies the same default. "No end date" sends noEnd: the admin can
+// still give a grant with no end. `readOnly` hides every control: only a
+// super-admin decides an access request. `onDecided(id)` hides the row now.
+function QhAccessRequestCard({ er, st, user, readOnly, onDecided }) {
   const act = 'dba.' + ((user && user.name) || '').split(' ')[0].toLowerCase();
-  const pending = st.endpointReqs.filter(e => e.status === 'submitted');
-  // "Access ends" on each pending request (2026-10-24). It opens on the
-  // server's default (`st.accessDefaultDays`, from GET /admin/endpoint-requests)
-  // and sends nothing while untouched, so the server applies the same default.
-  // "No end date" sends noEnd: the admin can still give a grant with no end.
   const accessDays = Math.floor(Number(st.accessDefaultDays)) >= 1 ? Math.floor(Number(st.accessDefaultDays)) : 90;
-  const [ends, setEnds] = React.useState({});
-  const endOf = (id) => ends[id] || { ttl: String(accessDays), expDate: '' };
-  const provision = (er) => {
-    const f = ends[er.id];
-    const end = !f ? null : f.ttl === 'none' ? { noEnd: true } : { expiresAt: expIso(f) };
+  const [end, setEnd] = React.useState(null);
+  const endF = end || { ttl: String(accessDays), expDate: '' };
+  const provision = () => {
+    const f = end;
+    const pick = !f ? null : f.ttl === 'none' ? { noEnd: true } : { expiresAt: expIso(f) };
     // An exact match the admin did not pick by hand is saved first, so that
     // Provision grants on it.
     const m = er.match;
-    if (!(m && m.exact && !m.saved && st.matchEndpoint)) { st.decideEndpoint(er.id, true, act, end); return; }
+    if (!(m && m.exact && !m.saved && st.matchEndpoint)) { st.decideEndpoint(er.id, true, act, pick); onDecided && onDecided(er.id); return; }
     Promise.resolve(st.matchEndpoint(er.id, m.exact.id))
-      .then(() => st.decideEndpoint(er.id, true, act, end)).catch(() => {});
+      .then(() => { st.decideEndpoint(er.id, true, act, pick); onDecided && onDecided(er.id); }).catch(() => {});
   };
+  const deny = () => { st.decideEndpoint(er.id, false, act); onDecided && onDecided(er.id); };
+  return (
+    <div className="qh-ercard">
+      <div className="qh-ercard-main">
+        <div className="qh-ercard-top"><span className="qh-mono qh-ertarget" title={er.match ? 'Typed by the requester' : null}>{(er.match && er.match.typed) || er.server || '?'}/{er.database || 'all databases'}</span><TierBadge tier={er.tier} sm /><span className="qh-qcard-when">{qhAgo(er.requestedAt)}</span></div>
+        <div className="qh-ercard-reason">{qhErReason(er.reason)}</div>
+        {/* The requester arrives as a principal id here (there is no name
+            on the endpoint-request row), so it is read as a name and the
+            handle stays on `title`. */}
+        <div className="qh-ercard-by">requested by <b title={qhIsHandleName(er.requester) ? er.requester : null}>{qhPersonName(er.requester)}</b></div>
+        <EndpointMatch er={er} st={st} readOnly={readOnly} />
+        {!readOnly && <label className="qh-ercard-end"><span>Access ends</span>
+          <ExpiryPick f={endF} defaultDays={accessDays} onChange={p => setEnd({ ...endF, ...p })} /></label>}
+      </div>
+      {!readOnly && <div className="qh-ercard-actions">
+        <button className="qh-btn qh-btn-danger qh-btn-sm" onClick={deny}>Deny</button>
+        <button className="qh-btn qh-btn-primary qh-btn-sm" disabled={expBad(endF) || !!qhErProvisionWhy(er)} title={qhErProvisionWhy(er) || (expBad(endF) ? 'Pick an end date from today on.' : null)} onClick={provision}>Provision</button>
+      </div>}
+    </div>
+  );
+}
+
+// The line that stands where a block of pending requests was (2026-12-07).
+// Decisions happen in Requests and approvals only. The link opens it with the
+// Kind filter set.
+function QhInboxLink({ n, one, kind }) {
+  const say = qhInboxLinkSay(n, one);
+  if (!say) return null;
+  return (
+    <div className="qh-inbox-link" role="status">
+      <span>{say}</span>
+      <a className="qh-aempty-link" href={'#admin/inbox?kind=' + kind}>Open Requests and approvals</a>
+    </div>
+  );
+}
+
+function ConnectionsView({ st, user, readOnly }) {
+  const pending = st.endpointReqs.filter(e => e.status === 'submitted');
   const [refreshing, setRefreshing] = React.useState(null);
   const [q, setQ] = React.useState('');
   const [envF, setEnvF] = React.useState('all');
@@ -3889,7 +3924,7 @@ function ConnectionsView({ st, user, readOnly }) {
   return (
     <div className="qh-apad">
       <div className="qh-aview-head">
-        <div><div className="qh-aview-title">Connections & endpoint requests</div><div className="qh-aview-sub">Registered databases and pending access requests from developers.</div></div>
+        <div><div className="qh-aview-title">Connections</div><div className="qh-aview-sub">Registered databases.</div></div>
         {!readOnly && <button className="qh-btn qh-btn-primary qh-btn-sm" onClick={() => setForm({ mode: 'create', conn: null })}><AIcon.plus />Add connection</button>}
       </div>
       {!readOnly && form && form.mode === 'owners' && <ConnOwnersForm st={st} conn={form.conn} onDone={() => setForm(null)} />}
@@ -3902,28 +3937,8 @@ function ConnectionsView({ st, user, readOnly }) {
         </div>
       )}
 
-      {pending.length > 0 && <div className="qh-section-label">Pending requests · {pending.length}</div>}
-      <div className="qh-erlist">
-        {pending.map(er => (
-          <div key={er.id} className="qh-ercard">
-            <div className="qh-ercard-main">
-              <div className="qh-ercard-top"><span className="qh-mono qh-ertarget" title={er.match ? 'Typed by the requester' : null}>{(er.match && er.match.typed) || er.server || '?'}/{er.database || 'all databases'}</span><TierBadge tier={er.tier} sm /><span className="qh-qcard-when">{qhAgo(er.requestedAt)}</span></div>
-              <div className="qh-ercard-reason">{qhErReason(er.reason)}</div>
-              {/* The requester arrives as a principal id here (there is no name
-                  on the endpoint-request row), so it is read as a name and the
-                  handle stays on `title`. */}
-              <div className="qh-ercard-by">requested by <b title={qhIsHandleName(er.requester) ? er.requester : null}>{qhPersonName(er.requester)}</b></div>
-              <EndpointMatch er={er} st={st} readOnly={readOnly} />
-              {!readOnly && <label className="qh-ercard-end"><span>Access ends</span>
-                <ExpiryPick f={endOf(er.id)} defaultDays={accessDays} onChange={p => setEnds(m => ({ ...m, [er.id]: { ...endOf(er.id), ...p } }))} /></label>}
-            </div>
-            {!readOnly && <div className="qh-ercard-actions">
-              <button className="qh-btn qh-btn-danger qh-btn-sm" onClick={() => st.decideEndpoint(er.id, false, act)}>Deny</button>
-              <button className="qh-btn qh-btn-primary qh-btn-sm" disabled={expBad(endOf(er.id)) || !!qhErProvisionWhy(er)} title={qhErProvisionWhy(er) || (expBad(endOf(er.id)) ? 'Pick an end date from today on.' : null)} onClick={() => provision(er)}>Provision</button>
-            </div>}
-          </div>
-        ))}
-      </div>
+      {/* Access requests are decided in Requests and approvals (2026-12-07). */}
+      <QhInboxLink n={pending.length} one="access request" kind="access" />
 
       <div className="qh-section-label">Registered connections · {allConns.filter(c => !c.replicaOf).length}{allConns.some(c => c.replicaOf) ? <span className="qh-muted"> · {allConns.filter(c => c.replicaOf).length} read replica{allConns.filter(c => c.replicaOf).length === 1 ? '' : 's'}</span> : null}</div>
       <div className="qh-conn-controls">
@@ -4517,6 +4532,7 @@ function AddPersonDialog({ st, onClose, onAdded }) {
 // segmented control would be a second grouping idiom on one page.
 // `QH_TIER_WORD` / `qhTierWord` too (2026-10-21): the Roles screen and the
 // access editor say Read, Write and Schema from one table.
+Object.assign(window, { QhAccessRequestCard, QhWindowRequestCard, QhInboxLink, EndpointMatch, qhErTarget, qhErProvisionWhy });
 Object.assign(window, { InlineConfirm, ConnOwnersForm, qhOwnTeamName, qhOwnTeamLabel, qhDbEffectiveOwner, qhDbOwnerText, qhDbOwnerRows, qhConnOwnerLabel, qhApproverScope, qhOwnerChangeSay, QH_OWN_NONE, QH_OWN_CONN, qhAccConnCols, qhAccConnStatus, qhAccListCols, qhAccGrantCols, qhAccAutoCols, qhAccScopeCols, qhAccPeopleCols, qhAccTiersSay, qhRoleOfRow, qhRoleOf, qhRoleLabel, qhPersonRoleCell, qhPersonStatus, qhHasNoTeam, qhPeopleRows, qhDupAddrList, DupAddressPanel, QH_PEOPLE_ROLE_RANK, AddPersonDialog, TeamMultiPick, AddpSeg, AddpDbPick, GrantsView, AutoView, ScopesView, TeamsView, ConnectionsView, FleetGrantsBlock, connHealthState, connBannerSay, scopeConnList, ScopeForm, SubjectAccessEditor, subjLabel, grantName, PersonPick, ExpiryPick, ExpiryNote, EndChip, EndPick, expIso, expBad, expForm, DbMultiPick, TierSelect, connLabel, AccGroupBy, qhAutoReach, qhAutoHeldWaiver, QH_TIER_WORD, qhTierWord,
   // The end of an auto-approve rule (2026-10-24).
   AUTO_TIER_SAY, autoMaxOf, endPicks, endDefault, endKeepable, expMaxDay, autoEndWhy, autoEndInit,
