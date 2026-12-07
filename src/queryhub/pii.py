@@ -673,7 +673,7 @@ def _load_column_patterns() -> list[tuple]:
 
 #: Who an exemption unmasks for (migration 149). Anything else in the column is
 #: a value this code cannot read, and a row it cannot read applies to nobody.
-AUDIENCES = ("everyone", "super", "dba", "team")
+AUDIENCES = ("everyone", "super", "dba", "team", "people")
 
 
 def audience_of(row: dict) -> str:
@@ -768,10 +768,15 @@ def _in_audience(row: dict, reader: _Reader) -> bool:
         return reader.is_super()
     if kind == "dba":
         return reader.is_admin()
+    if row.get("super_admin_only") and not reader.is_super():
+        return False
+    if kind == "people":
+        # Migration 230: the readers named by Slack user id. No ids, or no
+        # reader, means nobody.
+        ids = row.get("audience_user_ids") or []
+        return bool(reader.pid) and reader.pid in ids
     team = row.get("audience_team_id")
     if team is None:
-        return False
-    if row.get("super_admin_only") and not reader.is_super():
         return False
     return int(team) in reader.teams()
 
@@ -790,14 +795,14 @@ def _load_exemptions(target_id: int, database: str,
 
     A row is applied only for a reader in its audience (`_in_audience`):
     `super` rows for super-admins, `dba` rows for admins, `team` rows for that
-    team's members. An unknown reader gets only `everyone` rows: a caller that
+    team's members, `people` rows for the readers they name (migration 230). An unknown reader gets only `everyone` rows: a caller that
     cannot say who is asking gets the strict answer, never the privileged one.
     """
     from . import db
     rows = db.fetch_all(
         "SELECT database_name, schema_name, table_name, column_name, "
         "       apply_in_joins, keep_value_scan, super_admin_only, "
-        "       audience, audience_team_id "
+        "       audience, audience_team_id, audience_user_ids "
         "  FROM pii_masking_exemptions "
         " WHERE enabled "
         "   AND (expires_at IS NULL OR expires_at > NOW()) "

@@ -3398,7 +3398,8 @@
   .qh-mxitem.is-ended .qh-mxtitle, .qh-mxitem.is-ended .qh-mxsent, .qh-mxitem.is-ended .qh-mxlines, .qh-mxitem.is-ended .qh-mxsaid { color: var(--fg-tertiary); }
   .qh-mxchip.is-soon { color: var(--fg-warning); background: var(--warning-adaptive-light); }
   .qh-mxnote.is-warn { color: var(--fg-warning); font-weight: 500; }
-  .qh-mxset.is-many .qh-mxset-k { grid-row: span 2; }
+  /* Who has five options: three rows, so the label spans three. */
+  .qh-mxset.is-many .qh-mxset-k { grid-row: span 3; }
   .qh-mxset-more { grid-column: 2 / -1; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
   @media (max-width: 760px) { .qh-mxset.is-many .qh-mxset-k { grid-row: auto; } .qh-mxset-more { grid-column: auto; } }
   .qh-health-wrap { margin-top: 3px; }
@@ -3578,7 +3579,7 @@
   .qh-steps-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; margin-bottom: 4px; }
   .qh-steps-title { font-size: 11px; font-weight: 600; color: var(--fg-secondary); }
   .qh-steps-total { font-size: 11px; color: var(--fg-tertiary); }
-  .qh-step { display: grid; grid-template-columns: max-content 24px 72px minmax(0, 250px) max-content; font-size: 12.5px; line-height: 20px; color: var(--fg-secondary); }
+  .qh-step { display: grid; grid-template-columns: max-content 24px 72px minmax(0, 440px) max-content; font-size: 12.5px; line-height: 20px; color: var(--fg-secondary); }
   .qh-step > * { padding: 2px 0; }
   .qh-step.is-last { color: var(--fg-primary); }
   .qh-step-time { font-family: var(--qh-mono); color: var(--fg-tertiary); }
@@ -3596,6 +3597,11 @@
   .qh-step-outcome.tone-warn { color: var(--warning-solid-strong); background: var(--warning-adaptive-light); }
   .qh-step-outcome.tone-bad { color: var(--danger-solid-medium); background: var(--danger-adaptive-light); }
   .qh-step-by { color: var(--fg-secondary); }
+  /* 2026-12-07: the one-list Messages tab. A step row carries its detail
+     after the outcome, and the lines the steps do not show sit under a small
+     "Messages" label. */
+  .qh-step-detail { color: var(--fg-tertiary); }
+  .qh-msgs-sub { margin: 2px 0 4px; font-family: var(--font-sans); font-size: 11px; font-weight: 600; color: var(--fg-secondary); }
   .qh-step-gap { padding-left: 12px; white-space: nowrap; color: var(--fg-tertiary); font-variant-numeric: tabular-nums; }
   @media (max-width: 640px) {
     .qh-step { grid-template-columns: max-content 24px 64px minmax(0, 1fr); }

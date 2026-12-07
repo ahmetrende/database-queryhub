@@ -2089,7 +2089,8 @@ function qhTimelineRows(timeline) {
       : (QH_STEP_OUTCOMES[o] || (o ? o.charAt(0).toUpperCase() + o.slice(1).replace(/_/g, ' ').toLowerCase() : ''));
     const ms = s.at ? new Date(s.at).getTime() : NaN;
     return { key: s.step + i, step: s.step, label: QH_STEP_WORDS[s.step], outcome: word, tone: QH_STEP_TONES[o] || '',
-      by, at: s.at || '', time: qhStepClock(s), ago: isNaN(ms) ? '' : qhAgo(s.at), ms, gap: '', gapTitle: '', strong: false };
+      by, detail: s.detail ? String(s.detail) : '',
+      at: s.at || '', time: qhStepClock(s), ago: isNaN(ms) ? '' : qhAgo(s.at), ms, gap: '', gapTitle: '', strong: false };
   });
   rows.forEach((r, i) => {
     if (i === 0) return;
@@ -2098,6 +2099,71 @@ function qhTimelineRows(timeline) {
   });
   if (rows.length) rows[rows.length - 1].strong = true;
   return rows;
+}
+
+// The Messages tab as one list (2026-12-07). The server tags each line that the
+// timeline already shows with `step`; `detail: true` moves its text onto that
+// step's row. The rest are the lines only Messages has: server notices,
+// warnings, errors, masking, a hand-off to a DBA. An older server tags
+// nothing, and the tab keeps its old layout (`tagged` is false).
+function qhMessagesSplit(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  const details = {};
+  const rest = [];
+  let tagged = false;
+  list.forEach(m => {
+    if (!m) return;
+    if (m.step) {
+      tagged = true;
+      if (m.detail) (details[m.step] = details[m.step] || []).push(String(m.text == null ? '' : m.text));
+      return;
+    }
+    rest.push(m);
+  });
+  return { tagged, details, rest };
+}
+
+// The number on the Messages tab. With the one list it counts only the lines
+// under the steps, so a badge means "there is something to read".
+function qhMessagesCount(messages, timeline) {
+  const list = Array.isArray(messages) ? messages : [];
+  const split = qhMessagesSplit(list);
+  return split.tagged && qhTimelineRows(timeline).length ? split.rest.length : list.length;
+}
+
+// "2026-12-07" -> "7 Dec 2026". Anything else gives ''.
+const QH_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+function qhDateWords(ymd) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd || ''));
+  if (!m || !QH_MONTHS[Number(m[2]) - 1]) return '';
+  return Number(m[3]) + ' ' + QH_MONTHS[Number(m[2]) - 1] + ' ' + m[1];
+}
+
+// The rows of the one-list Messages tab. The date is written once, in the
+// head, so a row shows only its clock; a row on another day keeps its date.
+// The extra details of a step (qhMessagesSplit) and, for a completed run, the
+// row count join the row's own detail.
+function qhStepRows(timeline, details, rowCount) {
+  const rows = qhTimelineRows(timeline);
+  const day = rows.length ? String(rows[0].time || '').slice(0, 10) : '';
+  return rows.map(r => {
+    const bits = [r.detail].concat((details && details[r.step]) || []);
+    if (r.step === 'finished' && r.outcome === QH_STEP_OUTCOMES.completed && typeof rowCount === 'number') bits.push(qhCount(rowCount, 'row'));
+    const t = String(r.time || '');
+    const clock = day && t.slice(0, 10) === day && t.length > 11 ? t.slice(11) : t;
+    return { ...r, detail: bits.filter(Boolean).join(' · '), clock };
+  });
+}
+
+// The head of the one-list Messages tab: "7 Dec 2026 · Request #20208 · DDL ·
+// 7 statements". Parts that are not known are left out.
+function qhStepsHead(rows, reqId, classification) {
+  const first = rows && rows[0];
+  const date = first ? qhDateWords(first.time) : '';
+  const tier = classification && classification.tier ? String(classification.tier).toUpperCase() : '';
+  const n = classification && Array.isArray(classification.statements) ? classification.statements.length : 0;
+  return [date, reqId != null && reqId !== '' ? 'Request #' + reqId : '', QH_TIER_WORDS[tier] ? tier : '',
+    n ? qhCount(n, 'statement') : ''].filter(Boolean).join(' · ');
 }
 
 // "2 min 14 s from Sent to Decided": the whole run of the list, in words.
@@ -2777,5 +2843,5 @@ Object.assign(window, { qhFoldText, qhHistoryRunTab, qhPollDelay, QH_POLL_FAST_M
   qhPendingRequests, qhResubmitOver, qhSubmittedOf, qhResultTarget, qhTargetKey, qhFleetTabKey, qhNotifSubject, qhEndNote,
   qhBrowserNotifStored, qhBrowserNotifStore, qhRaisedLoad, qhRaisedSave, qhBrowserNotifPermission, qhBrowserNotifEnable, qhRaiseBrowserNotifs,
   QH_LONGRUN_KEY, QH_LONGRUN_CHOICES, QH_LONGRUN_DEFAULT, qhLongRunLoad, qhLongRunStore, qhLongRunNotice, qhRaiseRunNotif,
-  qhAccessSummary, qhGrantEnd, qhTimelineRows, qhTimelineTotal, qhSpanText, qhStepClock, qhRunStartedAt, qhRunClock, QH_STEP_WORDS, QH_STEP_OUTCOMES, QH_STEP_TONES,
+  qhAccessSummary, qhGrantEnd, qhTimelineRows, qhTimelineTotal, qhMessagesSplit, qhMessagesCount, qhDateWords, qhStepRows, qhStepsHead, qhSpanText, qhStepClock, qhRunStartedAt, qhRunClock, QH_STEP_WORDS, QH_STEP_OUTCOMES, QH_STEP_TONES,
 });

@@ -27,12 +27,37 @@ const ahead = (d) => new Date(Date.now() + d * DAY).toISOString();
 const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
 
 const pure = loadInto(bareWindow(), 'qh-data.jsx', 'qh-admin-access.jsx', 'qh-admin-mask.jsx');
-const { mxAudText, mxEndState, mxWidens, mxNorms, MX_AUDIENCES, connHealthState } = pure;
+const { mxAudText, mxEndState, mxWidens, mxNorms, MX_AUDIENCES, connHealthState, mxAudKey, mxAudFromKey, mxAudBody } = pure;
 
 // ---------- helpers ----------
 
-test('the screen offers exactly the four audiences the server takes', () => {
-  assert.deepEqual(MX_AUDIENCES.map(a => a[0]).sort(), ['dba', 'everyone', 'super', 'team']);
+test('the screen offers exactly the five audiences the server takes', () => {
+  assert.deepEqual(MX_AUDIENCES.map(a => a[0]).sort(), ['dba', 'everyone', 'people', 'super', 'team']);
+});
+
+test('a people audience has a sorted key, a wire body and readable words', () => {
+  const row = { audience: 'people', audienceUserIds: ['U2', 'U1'], audienceUserNames: ['Bob', 'Ada'] };
+  assert.equal(mxAudKey(row), 'people:U1,U2');
+  assert.deepEqual(mxAudFromKey('people:U1,U2'), { audience: 'people', audienceTeamId: '', audienceUserIds: ['U1', 'U2'] });
+  assert.deepEqual(mxAudBody({ audience: 'people', audienceUserIds: ['U2', 'U1', 'U1'] }), { kind: 'people', userIds: ['U1', 'U2'] });
+  assert.equal(mxAudBody({ audience: 'dba' }), 'dba');
+  assert.equal(mxAudText(row), 'people: Bob, Ada');
+  // No name: the people list, then the id.
+  assert.equal(mxAudText({ audience: 'people', audienceUserIds: ['U1', 'U9'], audienceUserNames: [null, null] }, [], [{ slackId: 'U1', name: 'Ada' }]), 'people: Ada, U9');
+  assert.equal(mxAudText({ audience: 'people', audienceUserIds: ['U1', 'U2', 'U3', 'U4', 'U5'], audienceUserNames: ['Ada', 'Bob', 'Cem', 'Dan', 'Eve'] }), 'people: Ada, Bob, Cem and 2 more');
+});
+
+test('a people audience widens unless it shrinks inside the same people', () => {
+  const base = { strength: 'soft', survivesJoin: false, expiresAt: null };
+  const p = (...ids) => ({ ...base, audience: 'people', audienceUserIds: ids });
+  assert.deepEqual(mxWidens(p('U1', 'U2'), p('U1')), [], 'a subset narrows');
+  assert.deepEqual(mxWidens(p('U1'), p('U1', 'U2')), ['more people see the values'], 'a new person widens');
+  assert.deepEqual(mxWidens({ ...base, audience: 'everyone' }, p('U1')), [], 'everyone to people narrows');
+  assert.deepEqual(mxWidens(p('U1'), { ...base, audience: 'everyone' }), ['more people see the values']);
+  for (const a of [{ audience: 'dba' }, { audience: 'super' }, { audience: 'team', audienceTeamId: '1' }]) {
+    assert.deepEqual(mxWidens({ ...base, ...a }, p('U1')), ['more people see the values'], a.audience + ' to people widens');
+    assert.deepEqual(mxWidens(p('U1'), { ...base, ...a }), ['more people see the values'], 'people to ' + a.audience + ' widens');
+  }
 });
 
 test('a dba or a team audience never reads as everyone', () => {

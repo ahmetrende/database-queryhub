@@ -138,6 +138,11 @@ def _mask_who_until(row: dict,
         name, _members = team_info(row.get("audience_team_id"), "team_member")
         who = (f" for team `{name}` only" if name
                else f" for team #{row.get('audience_team_id')} only")
+    elif kind == "people":
+        # Migration 230. Slack shows a mention as the person's name.
+        ids = row.get("audience_user_ids") or []
+        who = (" for " + ", ".join(f"<@{u}>" for u in ids) + " only"
+               if ids else " for nobody")
     until = f", {_fmt_until(row.get('expires_at'))}" if row.get("expires_at") else ""
     return who + until
 
@@ -566,7 +571,8 @@ def build_notifications(
                ("target_server_id", "database_name", "schema_name",
                 "table_name", "column_name", "keep_value_scan",
                 "apply_in_joins", "super_admin_only",
-                "audience", "audience_team_id", "expires_at")):
+                "audience", "audience_team_id", "audience_user_ids",
+                "expires_at")):
             return [(uid, f":unlock: A live masking exemption changed — it now "
                           f"covers {reach}{_mask_who_until(new, team_info)}."
                           f"{_mask_why(new)}")

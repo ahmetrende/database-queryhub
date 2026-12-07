@@ -91,8 +91,8 @@ test('queue: Select all leaves DDL out, and Approve N sends only the cards shown
   const note = ui.doc.querySelector('.qh-batchbar-note');
   assert.ok(note, 'the note shows under the batch bar');
   assert.ok(note.textContent.includes('1 DDL request is not in the selection.'), note.textContent);
-  const ddlBox = ui.doc.querySelector('.qh-inbox-row.is-ddl input[type="checkbox"]');
-  assert.equal(ddlBox.disabled, true, 'a DDL card has no live box');
+  // 2026-12-07: a DDL row has no box at all (a disabled box looked clickable).
+  assert.equal(ui.doc.querySelector('.qh-inbox-row.is-ddl input[type="checkbox"]'), null, 'a DDL row has no box');
   ui.click(ui.doc.querySelector('.qh-batchbar-all input'));
   const n = ui.button('Approve 2');
   assert.ok(n, 'Approve 2, not Approve 3');

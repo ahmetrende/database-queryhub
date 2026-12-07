@@ -1873,11 +1873,13 @@ function App() {
     const ranLine = qhRanOnLine(sres.ranOn);
     if (ranLine) {
       const at = sres.status === 'done' && msgs.length ? msgs.length - 1 : msgs.length;
-      msgs.splice(at, 0, { kind: 'info', text: ranLine, time: (msgs[at] || msgs[at - 1] || {}).time || nowTime() });
+      // The one-list Messages tab shows it on the Started row (step + detail).
+      msgs.splice(at, 0, { kind: 'info', text: ranLine, time: (msgs[at] || msgs[at - 1] || {}).time || nowTime(), step: 'started', detail: true });
     }
     // The first line says how the server classified the request (G-07).
     const clsLine = qhClassifiedLine(sres.classification);
-    if (clsLine) msgs.unshift({ kind: 'info', text: clsLine, time: (msgs[0] || {}).time || nowTime() });
+    // The one-list Messages tab names the tier in its head, so the line is tagged.
+    if (clsLine) msgs.unshift({ kind: 'info', text: clsLine, time: (msgs[0] || {}).time || nowTime(), step: 'classified' });
     // `outcome` (withdrawn, expired, denied, changes_requested, null) and
     // `expiresAt` ride on the status payload. The server words a withdrawal and
     // an expiry with the same generic line, so the UI words each from `outcome`.
@@ -1886,6 +1888,8 @@ function App() {
       messages: qhOutcomeMessages(msgs, sres.outcome || null), audit: sres.audit || [],
       ranOn: sres.ranOn || null, outcome: sres.outcome || null, expiresAt: sres.expiresAt || null,
       timeline: Array.isArray(sres.timeline) ? sres.timeline : null,
+      classification: sres.classification || null,
+      rowCount: typeof sres.rowCount === 'number' ? sres.rowCount : null,
     } : x));
     // A run that took at least the chosen time (qhLongRunNotice) ends with a
     // toast. A hidden page also gets a browser notification when the bell
@@ -2725,6 +2729,7 @@ function App() {
                   unmasked={resUnmasked} conn={resConn} onStatement={pickStatement} ranOn={tab.ranOn}
                   pending={tab.status === 'pending' ? { since: tab.submittedAt || null, expiresAt: tab.expiresAt || null } : null}
                   onWithdraw={cancelRun} outcome={tab.outcome || null} endNote={qhEndNote(tab.messages, tab.outcome)} onResubmit={() => resubmitFrom(tab)} slackEnabled={slackOn} timeline={tab.timeline || null}
+                  classification={tab.classification || null} rowCount={tab.rowCount}
                   sourceSql={tab.ranSql || null} ranSchema={tab.ranSchema || null}
                   pkOf={(sql, eng, rs) => (tab.ranConn === tab.conn && tab.ranDb === tab.db ? qhResultScriptPk(sql, editorSchema, eng, rs) : [])}
                   fkOf={(sql) => (tab.ranConn === tab.conn && tab.ranDb === tab.db ? qhResultFks(sql, editorSchema) : [])}

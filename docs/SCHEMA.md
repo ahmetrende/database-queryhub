@@ -198,6 +198,9 @@ NOSUPERUSER, NOCREATEDB, NOCREATEROLE, connection limit 20).
   `bot_config`: `people_sync_max_disable` (3). See OPERATIONS.md §36.
 - **226_people_sync_switch** — New `bot_config`: `people_sync_enabled` (on).
   `off` stops the daily People sync. See OPERATIONS.md §36.
+- **230_mask_exemption_people** — `pii_masking_exemptions.audience_user_ids`
+  (text[]) and a fifth audience, `people`: the row unmasks for the user ids it
+  names and for nobody else.
 
 ---
 
@@ -1018,8 +1021,9 @@ Two more columns decide who a row applies to, and until when (migration 149):
 - `expires_at` — after this moment the row is not applied, and masking comes
   back. NULL = no end. The reader (`pii._load_exemptions`) checks it in SQL.
 - `audience` — `everyone`, `super` (super-admins), `dba` (holders of an admin
-  role, super-admins included) or `team` (members of `audience_team_id`, a
-  `team` row). A reader outside the audience keeps full masking. A row where
+  role, super-admins included), `team` (members of `audience_team_id`, a
+  `team` row) or `people` (the user ids in `audience_user_ids`, one or more;
+  migration 230). A reader outside the audience keeps full masking. A row where
   `audience` or the older `super_admin_only` says super applies to
   super-admins only.
 

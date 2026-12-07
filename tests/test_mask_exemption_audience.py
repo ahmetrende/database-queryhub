@@ -246,7 +246,8 @@ def test_an_edit_leaves_an_unsent_end_alone_and_clears_a_null_one():
 
 def test_an_edit_maps_the_audience_to_both_columns():
     got = ra._mask_edit_fields(ra.MaskPatchIn(audience={"kind": "dba"}))
-    assert got == {"super_admin_only": False, "audience": "dba", "audience_team_id": None}
+    assert got == {"super_admin_only": False, "audience": "dba", "audience_team_id": None,
+                   "audience_user_ids": None}
 
 
 def test_who_and_until_when_are_settings_not_reach():
