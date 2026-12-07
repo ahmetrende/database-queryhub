@@ -171,7 +171,11 @@ function useAdminState(pushToast, active, isAdminViewer) {
   const loadRoles = useAdminCb(() => qhApi.adminRoles().then(r => { setRoles(r.roles || []); setRolesEnforced(r.enforced !== false); setRolesState('ok'); }).catch(() => setRolesState('error')), []);
   const loadMask = useAdminCb(() => qhApi.adminMaskExemptions().then(r => { setMaskExemptions(r.exemptions || []); setMaskMeta({ maskingEnabled: r.maskingEnabled !== false, nameRules: r.nameRules || 0, valueDetectors: r.valueDetectors || [] }); }).catch(() => {}), []);
   const readEndpointReqs = (r) => { setEndpointReqs((r.requests || []).map(x => ({ ...x, tier: x.tier || null }))); if (r.accessDefaultDays >= 1) setAccessDefaultDays(r.accessDefaultDays); };
-  const loadEndpointReqs = useAdminCb(() => qhApi.adminEndpointReqs().then(readEndpointReqs).catch(() => {}), []);
+  // Access requests are super-admin only. The first 403 stops the poll from
+  // asking again, so a scoped DBA does not send a refused call every minute.
+  const endpointDenied = React.useRef(false);
+  const loadEndpointReqs = useAdminCb(() => (endpointDenied.current ? Promise.resolve()
+    : qhApi.adminEndpointReqs().then(readEndpointReqs).catch((e) => { if (e && e.status === 403) endpointDenied.current = true; })), []);
   const loadPeople = useAdminCb(() => qhApi.adminPeople().then(r => setPeople(r.people || [])).catch(() => {}), []);
   const loadTeams = useAdminCb(() => qhApi.adminTeams().then(r => setTeams(r.teams || [])).catch(() => {}), []);
   const loadPeopleSync = useAdminCb(() => qhApi.adminPeopleSync().then(r => { setPeopleSync(r || null); setPeopleSyncState('ok'); }).catch(() => setPeopleSyncState('error')), []);
@@ -227,22 +231,29 @@ function useAdminState(pushToast, active, isAdminViewer) {
   // never see a request that arrived a minute after they opened it, or one a
   // colleague had already decided.
   //
-  // Only the queue is polled (one cheap endpoint), not all thirteen sections.
+  // The four lists of Requests and approvals are polled (2026-12-07): the
+  // queue, the manual runs, the window requests and the access requests, so
+  // the one badge counts all of them. Not all thirteen sections. A 403 leaves
+  // that list empty (its loader swallows the error), which is the right count
+  // for an admin who may not decide that kind.
   // Skipped while the tab is hidden so a parked window isn't polling forever;
   // a visibilitychange refetch covers coming back.
   useAdminEffect(() => {
     if (!isAdminViewer) return undefined;
+    const pull = () => {
+      loadQueue(); loadManualRuns(); loadAutoReqs(); loadEndpointReqs();
+      loadKill();   // the approve buttons follow the kill switch
+    };
     const tick = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
-      loadQueue();
-      loadKill();   // the approve buttons follow the kill switch
+      pull();
     };
     tick();
     const iv = setInterval(tick, QH_QUEUE_POLL_MS);
-    const onVis = () => { if (!document.hidden) { loadQueue(); loadKill(); } };
+    const onVis = () => { if (!document.hidden) pull(); };
     document.addEventListener('visibilitychange', onVis);
     return () => { clearInterval(iv); document.removeEventListener('visibilitychange', onVis); };
-  }, [isAdminViewer, loadQueue, loadKill]);
+  }, [isAdminViewer, loadQueue, loadManualRuns, loadAutoReqs, loadEndpointReqs, loadKill]);
 
   const fail = (e, fallback) => {
     pushToast && pushToast((e && e.message) || fallback);
@@ -363,7 +374,7 @@ function useAdminState(pushToast, active, isAdminViewer) {
   const closeManualRun = (id, completed, reason) =>
     qhApi.adminCloseManualRun(id, { completed: !!completed, reason: reason || null })
       .then(r => { loadManualRuns(); loadAudit();
-        pushToast && pushToast(completed ? 'Marked as run by hand.' : 'Marked as failed.'); return r; })
+        pushToast && pushToast(completed ? 'Marked as run manually.' : 'Marked as failed.'); return r; })
       .catch(e => { if (e && e.status === 409) loadManualRuns(); throw e; });
   // Is this id someone? (CODE brief 2026-08-22 §3.) Also a promise, and the
   // errors are the CALLER's to render: the subject combo turns a failed lookup

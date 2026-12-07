@@ -64,7 +64,7 @@ function mountQueue(queue) {
   const win = d.window;
   win.React = React;
   win.ReactDOM = require_('react-dom');
-  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx');
+  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx', 'qh-admin-inbox.jsx');
   const calls = [];
   const st = { queue, manualRuns: [], endpointReqs: [], autoRequests: [], grants: [], people: [], teams: [],
     killSwitch: { enabled: false }, killHistory: () => Promise.resolve([]), toggleKill: () => Promise.resolve({}),
@@ -77,7 +77,11 @@ function mountQueue(queue) {
   const doc = win.document;
   const click = (el) => React.act(() => el.dispatchEvent(new win.MouseEvent('click', { bubbles: true })));
   const button = (text) => [...doc.querySelectorAll('button')].find(b => b.textContent.trim() === text);
-  return { doc, click, button, calls, st, render };
+  const type = (el, value) => React.act(() => {
+    Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value').set.call(el, value);
+    el.dispatchEvent(new win.Event('input', { bubbles: true }));
+  });
+  return { doc, click, button, calls, st, render, type };
 }
 
 const MIXED = [row('q1'), row('q2', { tier: 'DDL' }), row('q3', { tier: 'RO' })];
@@ -87,7 +91,7 @@ test('queue: Select all leaves DDL out, and Approve N sends only the cards shown
   const note = ui.doc.querySelector('.qh-batchbar-note');
   assert.ok(note, 'the note shows under the batch bar');
   assert.ok(note.textContent.includes('1 DDL request is not in the selection.'), note.textContent);
-  const ddlBox = ui.doc.querySelector('.qh-qcard.is-ddl input[type="checkbox"]');
+  const ddlBox = ui.doc.querySelector('.qh-inbox-row.is-ddl input[type="checkbox"]');
   assert.equal(ddlBox.disabled, true, 'a DDL card has no live box');
   ui.click(ui.doc.querySelector('.qh-batchbar-all input'));
   const n = ui.button('Approve 2');
@@ -103,8 +107,9 @@ test('queue: the DDL filter leaves nothing to batch, and a refetch drops a gone 
   // The queue reloads without q1: the selection keeps only q3.
   ui.render({ ...ui.st, queue: [MIXED[1], MIXED[2]] });
   assert.ok(ui.button('Approve 1'), 'q1 left the screen and the selection');
-  // The DDL-only filter: no card on screen can go in a batch.
-  ui.click([...ui.doc.querySelectorAll('button')].find(b => b.textContent.startsWith('DDL')));
+  // The Tier column filter on DDL (the old DDL chip, 2026-12-07): no row on
+  // screen can go in a batch.
+  ui.type(ui.doc.querySelector('input[aria-label="Filter Tier"]'), 'DDL');
   assert.equal(ui.button('Approve 1'), undefined, 'nothing is selected');
   assert.equal(ui.doc.querySelector('.qh-batchbar-all input').disabled, true);
 });

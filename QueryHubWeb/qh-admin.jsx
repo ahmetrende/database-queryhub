@@ -24,7 +24,7 @@ const AdminIcons = {
   sessions: () => <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M22 12h-4l-3 8-6-16-3 8H2"/></svg>,
 };
 
-const QH_ADMIN_SECTIONS = ['approvals', 'kill', 'effective', 'grants', 'auto', 'scopes', 'teams', 'roles', 'mask', 'conns', 'audit', 'metrics', 'feedback', 'config', 'ai', 'sessions', 'peoplesync'];
+const QH_ADMIN_SECTIONS = ['inbox', 'kill', 'effective', 'grants', 'auto', 'scopes', 'teams', 'roles', 'mask', 'conns', 'audit', 'metrics', 'feedback', 'config', 'ai', 'sessions', 'peoplesync'];
 // Deep-link support: the admin section lives in the URL as #admin/<section>.
 // Which door a request came through. Two values existed when this was written
 // and the chip coerced everything to them — `web`, or else Slack — so a third
@@ -66,8 +66,9 @@ const QH_LOCK_ICON = <svg width="11" height="11" viewBox="0 0 24 24" fill="none"
 
 function navFromAdminHash() {
   const m = (typeof location !== 'undefined' ? (location.hash || '') : '').match(/^#admin\/([a-z]+)/i);
-  // A bookmark to the retired DDL screen lands on the queue, where DDL now is.
-  if (m && m[1].toLowerCase() === 'ddl') return 'approvals';
+  // A bookmark to the retired DDL screen or to the old approval queue lands on
+  // Requests and approvals (2026-12-07), where both are now.
+  if (m && (m[1].toLowerCase() === 'ddl' || m[1].toLowerCase() === 'approvals')) return 'inbox';
   return m && QH_ADMIN_SECTIONS.indexOf(m[1].toLowerCase()) !== -1 ? m[1].toLowerCase() : null;
 }
 
@@ -77,18 +78,18 @@ function navFromAdminHash() {
 // `onOpenSql({ conn, db, sql })` opens a new editor tab. Only Sessions uses it.
 // Without it, Sessions copies the statement instead.
 function AdminPanel({ st, user, modeEntry, onOpenSql }) {
-  const [nav, setNav] = useAdm(() => navFromAdminHash() || 'approvals');
-  // A hand-off waiting on a DBA is the most stuck work in the system — approved,
-  // and nothing will move until someone runs it — so it counts on the badge.
-  const pendCount = st.queue.length + (st.manualRuns || []).length;
-  const erCount = st.endpointReqs.filter(e => e.status === 'submitted').length;
+  const [nav, setNav] = useAdm(() => navFromAdminHash() || 'inbox');
+  // One badge for every request that waits for this admin (2026-12-07): queries,
+  // DDL to run by hand, access requests and auto-approve window requests. The
+  // Connections and Auto-approve rows carry no request badge any more.
+  const pendCount = qhInboxCount(st);
   // Failing connections, from the health the state hook already loads. A
   // deleted one does not count. Replica rows count too (`connectionRows`).
   const failingConns = qhFailingConnCount(st.connectionRows || st.connections);
 
   const groups = [
     { label: 'Review', items: [
-      ['approvals', 'Approval queue', AdminIcons.approvals, pendCount],
+      ['inbox', 'Requests and approvals', AdminIcons.approvals, pendCount],
       ['kill', 'Kill switch', AdminIcons.kill, null],
     ]},
     { label: 'Access', items: [
@@ -96,7 +97,7 @@ function AdminPanel({ st, user, modeEntry, onOpenSql }) {
       // other Access screens are each a third of the answer to.
       ['effective', 'Effective access', AdminIcons.effective, null],
       ['grants', 'Grants', AdminIcons.grants, null],
-      ['auto', 'Auto-approve', AdminIcons.auto, (st.autoRequests || []).length || null],
+      ['auto', 'Auto-approve', AdminIcons.auto, null],
       ['scopes', 'Admin scopes', AdminIcons.scopes, null],
       ['teams', 'Teams', AdminIcons.teams, null],
       // Any admin may READ Roles: GET /admin/roles needs any admin, the writes
@@ -106,7 +107,7 @@ function AdminPanel({ st, user, modeEntry, onOpenSql }) {
       // Super-admin only: this is the one screen whose whole purpose is to
       // reduce protection.
       ['mask', 'Masking exemptions', AdminIcons.mask, null],
-      ['conns', 'Connections', AdminIcons.conns, erCount],
+      ['conns', 'Connections', AdminIcons.conns, null],
     ]},
     { label: 'Insights', items: [
       ['audit', 'Audit log', AdminIcons.audit, null],
@@ -130,7 +131,7 @@ function AdminPanel({ st, user, modeEntry, onOpenSql }) {
   // A section this admin cannot open is a LOCKED row, not a missing one
   // (2026-10-23, design takeaway 3), so they know it exists and who opens it.
   const visibleNav = (id) => qhAdminCanOpen(id, user);
-  const curNav = visibleNav(nav) ? nav : 'approvals';
+  const curNav = visibleNav(nav) ? nav : 'inbox';
 
   // Keep the URL in sync so an admin section is linkable/bookmarkable
   // (e.g. #admin/audit). Client-only — no backend involved.
@@ -209,7 +210,7 @@ function AdminPanel({ st, user, modeEntry, onOpenSql }) {
             <button className="qh-btn qh-btn-primary qh-btn-sm" disabled={st.loading} onClick={() => st.reload && st.reload()}>{st.loading ? 'Retrying…' : 'Retry'}</button>
           </div>
         )}
-        {curNav === 'approvals' && <ApprovalsView st={st} user={user} role={isSuper ? 'super' : 'dba'} />}
+        {curNav === 'inbox' && <InboxView st={st} user={user} role={isSuper ? 'super' : 'dba'} />}
         {curNav === 'kill' && <KillView st={st} user={user} canWrite={qhAdminLevel(user) !== 'admin'} />}
         {curNav === 'effective' && <EffectiveAccessView st={st} user={user} />}
         {curNav === 'grants' && <GrantsView st={st} user={user} />}
@@ -261,113 +262,92 @@ function qhQueueBatchNote(ddlLeftOut) {
   return base + ' ' + ddlLeftOut + (ddlLeftOut === 1 ? ' DDL request is' : ' DDL requests are') + ' not in the selection.';
 }
 
-function QueueCard({ it, selected, onSelect, checked, onCheck }) {
-  const who = qhPersonName(it.submitter.name) + ', ' + it.tier + ' on '
-    + it.connectionId + '/' + it.databaseId + ', ' + qhAgo(it.submittedAt);
-  // DDL is the most dangerous tier and must not be mistakable for RO at a
-  // glance: its own card treatment, a flag that leads the row rather than a
-  // badge among badges, and the elevation's end date on the card itself.
-  const ddl = qhQueueIsDdl(it);
-  const el = it.elevation;
+// The chips of one query request: where it came from, the AI mark, the default
+// schema, its place in a batch and PII. The inbox shows them in the detail
+// head (2026-12-07). They were on the queue card before.
+function QhQueryChips({ it }) {
   return (
-    <div className={'qh-qcard' + (selected ? ' is-active' : '') + (ddl ? ' is-ddl' : '')}>
-      {/* A DDL request is never in a batch. Its box is off. */}
-      <label className="qh-qcheck" title={ddl ? 'Approve a schema change (DDL) on its own.' : undefined}>
-        <input type="checkbox" checked={ddl ? false : !!checked} disabled={ddl}
-               onChange={() => { if (!ddl) onCheck(it.id); }}
-               aria-label={ddl ? 'Schema change from ' + who + '. Approve it on its own.' : 'Select request from ' + who} />
-        <span className="qh-qcheck-box">{QCHK}</span>
-      </label>
-      <button type="button" className="qh-qcard-main" onClick={() => onSelect(it.id)}
-              aria-label={'Review request from ' + who} aria-pressed={!!selected}>
-        {ddl && <div className="qh-qddl-flag"><AdminIcons.ddl />Schema change · DDL{el && el.source === 'admin' ? <span className="qh-qddl-until">as a fleet admin</span> : el && el.expiresAt ? <span className="qh-qddl-until">elevation ends {qhFmt(el.expiresAt)}</span> : el ? <span className="qh-qddl-until">elevation has no end date</span> : null}</div>}
-        <div className="qh-qcard-top">
-          <span className="qh-qavatar">{it.submitter.initials}</span>
-          <span className="qh-qname" title={qhIsHandleName(it.submitter.name) ? it.submitter.name : null}>{qhPersonName(it.submitter.name)}</span>
-          <TierBadge tier={it.tier} sm />
-          <span className={'qh-origin-chip o-' + qhOriginKey(it.origin)} title={'Submitted via ' + qhOriginWhere(it.origin)}>{qhOriginKey(it.origin)}</span>
-          {/* The requester wrote this SQL with the AI assistant. A mark only:
-              the approval rule is the same. */}
-          {it.aiAssisted && <span className="qh-ai-chip" title="The requester wrote this SQL with the AI assistant">AI</span>}
-          {/* Unqualified names in this SQL resolve to this schema first, so
-              the approver reads the SQL with it. */}
-          {it.defaultSchema && <span className="qh-dschema-chip" title="Default schema for unqualified names">schema {it.defaultSchema}</span>}
-          {/* Inside a batch the chip says WHICH one — `bundlePosition` /
-              `bundleSize` (GET /admin/queue, 2026-08-20). "bundle" alone told
-              an approver a batch existed and nothing about where this row sat
-              in it, which for a migration is the only thing that matters. */}
-          {it.bundleId && <span className="qh-bundle-chip" title={'Bundle ' + it.bundleId}>{it.bundlePosition ? it.bundlePosition + ' of ' + (it.bundleSize || '?') : 'bundle'}</span>}
-          {it.piiCols.length > 0 && <span className="qh-qpii" title={it.piiCols.join(', ')}>PII</span>}
-        </div>
-        <div className="qh-qcard-target">{it.connectionId}/{it.databaseId}</div>
-        <div className="qh-qcard-sql">{it.sql.replace(/\n/g, ' ')}</div>
-        <div className="qh-qcard-when">{qhAgo(it.submittedAt)}</div>
-      </button>
+    <div className="qh-inbox-chips">
+      <span className={'qh-origin-chip o-' + qhOriginKey(it.origin)} title={'Submitted via ' + qhOriginWhere(it.origin)}>{qhOriginKey(it.origin)}</span>
+      {/* The requester wrote this SQL with the AI assistant. A mark only:
+          the approval rule is the same. */}
+      {it.aiAssisted && <span className="qh-ai-chip" title="The requester wrote this SQL with the AI assistant">AI</span>}
+      {/* Unqualified names in this SQL resolve to this schema first, so
+          the approver reads the SQL with it. */}
+      {it.defaultSchema && <span className="qh-dschema-chip" title="Default schema for unqualified names">schema {it.defaultSchema}</span>}
+      {/* Inside a batch the chip says WHICH one: `bundlePosition` /
+          `bundleSize` (GET /admin/queue, 2026-08-20). For a migration the
+          place in the batch is the only thing that matters. */}
+      {it.bundleId && <span className="qh-bundle-chip" title={'Bundle ' + it.bundleId}>{it.bundlePosition ? it.bundlePosition + ' of ' + (it.bundleSize || '?') : 'bundle'}</span>}
+      {(it.piiCols || []).length > 0 && <span className="qh-qpii" title={it.piiCols.join(', ')}>PII</span>}
     </div>
   );
 }
 
+// The keys of the review screens act only when focus is not in a field, no
+// dialog is open, no modifier is down and the key is not held (OS key repeat).
+// Returns the key in lower case, or null when the key must do nothing.
+function qhAdminKeyOf(e) {
+  if (!e || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.repeat) return null;
+  const t = e.target || {};
+  const tag = String(t.tagName || '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable) return null;
+  if (typeof document !== 'undefined' && document.querySelector('[role="dialog"], [aria-modal="true"], .qh-modal-back')) return null;
+  return String(e.key || '').toLowerCase();
+}
+
 // ---------- Waiting for a DBA to run by hand (CODE 2026-09-23 §5) ----------
-// DDL the bot handed over because it may not run it itself — a role without
-// the attribute, "must be owner". It is past deciding (it was approved); what
-// is missing is a person with the right role at a prompt. So it sits ABOVE the
-// queue, oldest first, and each card is the next step: copy it, run it, say how
-// it went. Marking it failed needs a reason — the server refuses one without.
-function ManualRunsBlock({ st }) {
-  const items = st.manualRuns || [];
-  const [failing, setFailing] = useAdm(null);   // id whose failure reason is being typed
+// DDL the bot handed over because it may not run it itself: a role without
+// the attribute, "must be owner". It is past deciding (it was approved). What
+// is missing is a person with the right role at a prompt. The card is the next
+// step: copy it, run it, say how it went. Marking it failed needs a reason.
+// The server refuses one without. One card per row of Requests and approvals.
+function QhManualRunCard({ st, it, onClosed }) {
+  const [failing, setFailing] = useAdm(false);   // the failure reason is being typed
   const [why, setWhy] = useAdm('');
-  const [busy, setBusy] = useAdm(null);
-  const [err, setErr] = useAdm(null);           // { id, msg }
-  if (!items.length) return null;
-  const close = (it, completed) => {
+  const [busy, setBusy] = useAdm(false);
+  const [err, setErr] = useAdm(null);
+  const close = (completed) => {
     if (busy) return;
-    setBusy(it.id); setErr(null);
+    setBusy(true); setErr(null);
     st.closeManualRun(it.id, completed, completed ? null : why.trim())
-      .then(() => { setBusy(null); setFailing(null); setWhy(''); })
-      .catch(e => { setBusy(null); setErr({ id: it.id, msg: (e && e.message) || 'Not saved.' }); });
+      .then(() => { setBusy(false); setFailing(false); setWhy(''); onClosed && onClosed(it.id); })
+      .catch(e => { setBusy(false); setErr((e && e.message) || 'Not saved.'); });
   };
-  const copy = (it) => {
+  const copy = () => {
     const said = (ok) => st.pushToast && st.pushToast(ok ? 'SQL copied.' : 'Could not copy — select the SQL and copy it by hand.');
     try { navigator.clipboard.writeText(it.sql || '').then(() => said(true), () => said(false)); } catch (e) { said(false); }
   };
+  const who = qhPersonName((it.requester || {}).name) || (it.requester || {}).slackId || 'The requester';
+  // The stored text has no password in it (§5). Say so before the DBA
+  // pastes a placeholder into a prompt as if it were one.
+  const hidden = qhRedactedAt(it.sql || '').length > 0;
   return (
-    <div className="qh-mruns">
-      <div className="qh-mruns-h">Waiting for a DBA to run by hand · {items.length}</div>
-      {items.map(it => {
-        const who = qhPersonName((it.requester || {}).name) || (it.requester || {}).slackId || 'The requester';
-        // The stored text has no password in it (§5) — say so before the DBA
-        // pastes a placeholder into a prompt as if it were one.
-        const hidden = qhRedactedAt(it.sql || '').length > 0;
-        const typing = failing === it.id;
-        return (
-          <div key={it.id} className="qh-mrun">
-            <div className="qh-mrun-top">
-              <span className="qh-mrun-who">{who}</span>
-              <TierBadge tier={it.tier} sm />
-              <span className="qh-mrun-target">{it.connectionId}/{it.databaseId}</span>
-              <span className="qh-mrun-when" title={it.escalatedAt || ''}>{qhAgo(it.escalatedAt || it.createdAt)}</span>
-            </div>
-            <pre className="qh-mrun-sql" dangerouslySetInnerHTML={{ __html: qhHighlight(it.sql || '') }} />
-            {it.refusal && <div className="qh-mrun-line">The database refused the bot: <span className="qh-mono">{it.refusal}</span></div>}
-            {hidden && <div className="qh-mrun-line is-warn">QueryHub hid the password when it stored this. Agree it with {who.split(' ')[0]} before you run it.</div>}
-            {it.reason && <div className="qh-mrun-reason">“{it.reason}”</div>}
-            {typing && <input className="qh-input qh-input-sm qh-mrun-why" autoFocus placeholder="Why it could not be run (required)" value={why}
-              onChange={e => { setWhy(e.target.value); setErr(null); }}
-              onKeyDown={e => { if (e.key === 'Enter' && why.trim()) close(it, false); if (e.key === 'Escape') setFailing(null); }} />}
-            {err && err.id === it.id && <div className="qh-roleform-err">{err.msg}</div>}
-            <div className="qh-mrun-acts">
-              <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => copy(it)}>Copy SQL</button>
-              <div className="qh-flex1" />
-              {typing
-                ? <><button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => setFailing(null)}>Cancel</button>
-                    <button className="qh-btn qh-btn-danger qh-btn-sm" disabled={!why.trim() || busy === it.id} onClick={() => close(it, false)}>Mark failed</button></>
-                : <><button className="qh-btn qh-btn-ghost qh-btn-sm" disabled={busy === it.id} onClick={() => { setFailing(it.id); setWhy(''); setErr(null); }}>Mark failed</button>
-                    <button className="qh-btn qh-btn-primary qh-btn-sm" disabled={busy === it.id} onClick={() => close(it, true)}>Mark done</button></>}
-            </div>
-          </div>
-        );
-      })}
+    <div className="qh-mrun">
+      <div className="qh-mrun-top">
+        <span className="qh-mrun-who">{who}</span>
+        <TierBadge tier={it.tier} sm />
+        <span className="qh-mrun-target">{it.connectionId}/{it.databaseId}</span>
+        <span className="qh-mrun-when" title={it.escalatedAt || ''}>{qhAgo(it.escalatedAt || it.createdAt)}</span>
+      </div>
+      <div className="qh-mrun-line">Approved. The bot could not run it. A DBA runs it manually, then marks it done or failed.</div>
+      <pre className="qh-mrun-sql" dangerouslySetInnerHTML={{ __html: qhHighlight(it.sql || '') }} />
+      {it.refusal && <div className="qh-mrun-line">The database refused the bot: <span className="qh-mono">{it.refusal}</span></div>}
+      {hidden && <div className="qh-mrun-line is-warn">QueryHub hid the password when it stored this. Agree it with {who.split(' ')[0]} before you run it.</div>}
+      {it.reason && <div className="qh-mrun-reason">“{it.reason}”</div>}
+      {failing && <input className="qh-input qh-input-sm qh-mrun-why" autoFocus placeholder="Why it could not be run (required)" value={why}
+        onChange={e => { setWhy(e.target.value); setErr(null); }}
+        onKeyDown={e => { if (e.key === 'Enter' && why.trim()) close(false); if (e.key === 'Escape') setFailing(false); }} />}
+      {err && <div className="qh-roleform-err">{err}</div>}
+      <div className="qh-mrun-acts">
+        <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={copy}>Copy SQL</button>
+        <div className="qh-flex1" />
+        {failing
+          ? <><button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => setFailing(false)}>Cancel</button>
+              <button className="qh-btn qh-btn-danger qh-btn-sm" disabled={!why.trim() || busy} onClick={() => close(false)}>Mark failed</button></>
+          : <><button className="qh-btn qh-btn-ghost qh-btn-sm" disabled={busy} onClick={() => { setFailing(true); setWhy(''); setErr(null); }}>Mark failed</button>
+              <button className="qh-btn qh-btn-primary qh-btn-sm" disabled={busy} onClick={() => close(true)}>Mark done</button></>}
+      </div>
     </div>
   );
 }
@@ -495,33 +475,15 @@ function QhDdlUsedBy({ deps }) {
   );
 }
 
-function ApprovalsView({ st, user, role }) {
-  // Decisions are optimistic: st.decide() reloads the queue, but that round
-  // trip lands AFTER this render. Without hiding the decided row the detail
-  // pane kept showing it (see `cur` below) with live buttons, so a second
-  // click hit the server again and came back "already decided".
-  const [decided, setDecided] = useAdm([]);
-  const items = (st.queue || []).filter(x => decided.indexOf(x.id) === -1);
-  React.useEffect(() => {   // queue reloaded — the optimistic list can go
-    if (decided.length) setDecided([]);
-  }, [st.queue]);
-  // The DDL screen's one job — "show me only schema changes" — is a filter
-  // here now. Counted, so the number the old nav badge carried is not lost.
-  const [onlyDdl, setOnlyDdl] = useAdm(false);
-  const isDdl = qhQueueIsDdl;
-  const ddlCount = items.filter(isDdl).length;
-  const [showHist, setShowHist] = useAdm(false);
-  // On History nothing is shown to batch, so the batch bar and Select all stay off.
-  const shown = showHist ? [] : onlyDdl ? items.filter(isDdl) : items;
-  const [sel, setSel] = useAdm(items[0] ? items[0].id : null);
-  const [checked, setChecked] = useAdm([]);
+// The detail of one query request in Requests and approvals (2026-12-07). It
+// was the right half of the old approval queue, with the same rules: the
+// note, the approve step of a schema change, the bundle approve, the kill
+// switch and the keys A, D and C. `items` is the pending queue without the
+// rows that were just decided. `onDecided(id)` tells the inbox to hide the
+// row now, because the reload of the queue lands after this render.
+function QhQueryDetail({ st, user, cur, items, onDecided }) {
   const [note, setNote] = useAdm('');
   const [noteMode, setNoteMode] = useAdm(null); // 'reject' | 'changes'
-
-  // `sel === null` means "nothing left to review" — it must NOT fall back to
-  // the first row, or deciding the last item re-selects the one just decided.
-  const cur = sel == null ? null : (items.find(x => x.id === sel) || items[0]);
-  const toggleCheck = (id) => setChecked(c => c.includes(id) ? c.filter(x => x !== id) : [...c, id]);
   const actor = user ? ('dba.' + user.name.split(' ')[0].toLowerCase()) : 'dba';
 
   // While the kill switch is on, every action that approves and runs is off.
@@ -530,39 +492,6 @@ function ApprovalsView({ st, user, role }) {
   // counts as off, and the server then has the last word.
   const killOn = !!(st.killSwitch && st.killSwitch.enabled);
   const killSay = killOn ? 'Kill switch is on. Resume queries first.' : null;
-
-  // Select all / none. Tri-state, because "some selected" and "all selected"
-  // must not look identical when the next click empties the selection.
-  // Only the cards on screen, and no DDL (qhQueueBatchIds). `live` is the
-  // selection cut to that list in THIS render, so "Approve N" can never send
-  // an id that left the screen. The effect then clears it from the state too:
-  // a filter change, a refetch or a single decision drops the id.
-  const allIds = qhQueueBatchIds(shown);
-  const allKey = allIds.join('\u0001');
-  React.useEffect(() => { setChecked(c => qhQueuePrune(c, allIds)); }, [allKey]);
-  const live = qhQueuePrune(checked, allIds);
-  const ddlLeftOut = shown.length - allIds.length;
-  const allChecked = allIds.length > 0 && live.length >= allIds.length;
-  const someChecked = live.length > 0 && !allChecked;
-  const setMany = (ids, on) => setChecked(c => on ? [...new Set(c.concat(ids))] : c.filter(x => ids.indexOf(x) < 0));
-
-  // A batch arrives as N rows interleaved with everyone else's. `bundleId` +
-  // `bundlePosition` + `bundleSize` are enough to put it back together and
-  // order it AS WRITTEN — by position, not by arrival, because "item 3 of 5" of
-  // a migration means nothing out of sequence. The group takes the place of the
-  // first of its rows, so nothing jumps to the top of the queue.
-  const groups = React.useMemo(() => {
-    const out = [], seen = {};
-    shown.forEach(it => {
-      if (!it.bundleId) { out.push({ solo: it }); return; }
-      if (seen[it.bundleId]) return;
-      seen[it.bundleId] = 1;
-      const rows = shown.filter(x => x.bundleId === it.bundleId)
-        .slice().sort((a, b) => (a.bundlePosition || 0) - (b.bundlePosition || 0));
-      out.push({ bundleId: it.bundleId, rows, size: it.bundleSize || rows.length });
-    });
-    return out;
-  }, [shown]);
 
   // Deny and Request changes need a note of QH_NOTE_MIN characters. The first
   // click opens the note. The second click sends it. Until the note is long
@@ -599,59 +528,34 @@ function ApprovalsView({ st, user, role }) {
     const sendNote = decision === 'approve' ? (stepOne ? aStep.note : '') : note;
     st.decide(cur.id, decision, actor, String(sendNote || '').trim() || undefined);
     setNote(''); setNoteMode(null); setAStep(null);
-    const rest = items.filter(x => x.id !== cur.id);
-    setDecided(d => d.concat([cur.id]));   // hide it now, not when the reload lands
-    setSel(rest[0] ? rest[0].id : null);
+    onDecided && onDecided(cur.id);   // hide it now, not when the reload lands
   };
 
   // A bundle with a schema change in it gets the same step, one input per
-  // distinct DDL target. The step shows on the card `forId`. A bundle with no
-  // schema change approves in one click, as before. This path sends no note:
-  // the batch approve carries none.
-  const approveBundleStep = (bundleId, forId) => {
+  // distinct DDL target. A bundle with no schema change approves in one
+  // click, as before. This path sends no note: the batch approve carries none.
+  const approveBundleStep = (bundleId) => {
     if (killOn) return;
     const rows = items.filter(x => x.bundleId === bundleId);
     if (!rows.some(qhQueueIsDdl)) { st.approveBundle(bundleId, actor); return; }
-    if (aStep && aStep.bundleId === bundleId && aStep.for === forId) {
+    if (aStep && aStep.bundleId === bundleId && aStep.for === curId) {
       if (stepOk) { st.approveBundle(bundleId, actor); setAStep(null); }
       return;
     }
-    if (forId !== curId) setSel(forId);
-    openStep(rows, bundleId, forId);
+    openStep(rows, bundleId, curId);
   };
   const stepBundle = !!(aStep && aStep.bundleId && cur && aStep.for === curId && aStep.bundleId === cur.bundleId);
 
-  // The queue arrives after the first render on a slow load. Nothing is
-  // selected then, so the first request opens at once (2026-10-24). A decided
-  // last item leaves `items` empty, so this never re-selects it.
-  React.useEffect(() => {
-    if (sel == null && items.length > 0) setSel(items[0].id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [st.queue]);
-
-  // Keyboard: J next, K previous, A approve and run, D deny, C request changes.
-  // Ignored while focus is in a field or a dialog is open. The handler is kept
-  // in a ref so the listener binds once and always sees the current card.
-  // A held key (OS key repeat) is ignored too: after a decision the next card
-  // takes the same key, so a repeat would decide cards nobody looked at.
-  const order = groups.reduce((a, g) => a.concat(g.solo ? [g.solo] : g.rows), []);
+  // Keyboard: A approve and run, D deny, C request changes. J and K belong to
+  // the inbox list. Ignored while focus is in a field or a dialog is open
+  // (`qhAdminKeyOf`). The handler is kept in a ref so the listener binds once
+  // and always sees the current request. A held key is ignored too: after a
+  // decision the next request takes the same key, so a repeat would decide
+  // requests nobody looked at.
   const keyRef = React.useRef(null);
   keyRef.current = (e) => {
-    // History lists decided requests: no key may decide the pending one behind it.
-    if (showHist) return;
-    if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.repeat) return;
-    const t = e.target || {};
-    const tag = String(t.tagName || '').toUpperCase();
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable) return;
-    if (document.querySelector('[role="dialog"], [aria-modal="true"], .qh-modal-back')) return;
-    const k = String(e.key || '').toLowerCase();
-    if (k === 'j' || k === 'k') {
-      if (!order.length) return;
-      const i = order.findIndex(x => cur && x.id === cur.id);
-      const next = k === 'j' ? Math.min(order.length - 1, i + 1) : Math.max(0, i < 0 ? 0 : i - 1);
-      setSel(order[next].id);
-      e.preventDefault();
-    } else if (cur && (k === 'a' || k === 'd' || k === 'c')) {
+    const k = qhAdminKeyOf(e);
+    if (cur && (k === 'a' || k === 'd' || k === 'c')) {
       act(k === 'a' ? 'approve' : k === 'd' ? 'reject' : 'changes');
       e.preventDefault();
     }
@@ -668,82 +572,8 @@ function ApprovalsView({ st, user, role }) {
     if (id) location.hash = '#admin/effective?person=' + encodeURIComponent(id);
   };
 
+  if (!cur) return null;
   return (
-    <>
-    <QhQueueKillBar st={st} user={user} canWrite={qhAdminLevel(user) !== 'admin'} />
-    <div className="qh-aqueue">
-      <div className="qh-aqueue-list">
-        <div className="qh-aview-head">
-          <div>
-            <div className="qh-aview-title">Approval queue</div>
-            <div className="qh-aview-sub">{items.length} pending · you approve as {role === 'super' ? 'super-admin' : 'DBA'}</div>
-          </div>
-        </div>
-        <div className="qh-qfilter">
-          <div className="qh-seg qh-seg-sm">
-            <button className={'qh-seg-opt' + (!onlyDdl && !showHist ? ' is-active' : '')} onClick={() => { setOnlyDdl(false); setShowHist(false); }}>All · {items.length}</button>
-            {ddlCount > 0 && <button className={'qh-seg-opt qh-seg-ddl' + (onlyDdl && !showHist ? ' is-active' : '')} onClick={() => { setOnlyDdl(true); setShowHist(false); }}><AdminIcons.ddl />DDL · {ddlCount}</button>}
-            <button className={'qh-seg-opt' + (showHist ? ' is-active' : '')} onClick={() => setShowHist(true)}>History</button>
-          </div>
-        </div>
-        {shown.length > 0 && (
-          <>
-            <div className={'qh-batchbar' + (live.length ? ' is-armed' : '')}>
-              <label className="qh-qcheck qh-batchbar-all">
-                <input type="checkbox" checked={allChecked} disabled={!allIds.length}
-                       onChange={() => setChecked(allChecked ? [] : allIds)}
-                       aria-label={allChecked ? 'Deselect all requests' : 'Select all ' + qhCount(allIds.length, 'request') + ' shown'} />
-                <span className={'qh-qcheck-box' + (someChecked ? ' is-some' : '')}>{QCHK}</span>
-              </label>
-              <span>{live.length ? live.length + ' selected' : 'Select all ' + allIds.length}</span>
-              <div className="qh-flex1" />
-              {live.length > 0 && (
-                <div className="qh-batchbar-actions">
-                  <button className="qh-btn qh-btn-primary qh-btn-sm" disabled={killOn} title={killSay} onClick={() => { st.batchApprove(live, actor); setChecked([]); }}>Approve {live.length}</button>
-                  <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => setChecked([])}>Clear</button>
-                </div>
-              )}
-            </div>
-            <div className="qh-batchbar-note">{qhQueueBatchNote(ddlLeftOut)}</div>
-          </>
-        )}
-        <div className="qh-qcards">
-          {showHist && <QhApprovalsHistory />}
-          {!showHist && <ManualRunsBlock st={st} />}
-          {/* An empty queue is the most likely place to be looking for a
-              request that has already been decided, so the sentence naming
-              where it went is also the way there. `#admin/audit` is picked up
-              by the hashchange listener in AdminPanel — no prop drilling. */}
-          {!showHist && items.length === 0 && <div className="qh-aempty"><AdminIcons.approvals /><div>Queue is clear.</div><div className="qh-aempty-hint">Nothing waiting. Approved and denied queries move to the <a className="qh-aempty-link" href="#admin/audit">audit log</a>.</div></div>}
-          {groups.map(g => {
-            if (g.solo) return <QueueCard key={g.solo.id} it={g.solo} selected={cur && cur.id === g.solo.id} onSelect={setSel} checked={live.includes(g.solo.id)} onCheck={toggleCheck} />;
-            // The batch head selects its rows that can go in a batch: no DDL.
-            const ids = g.rows.filter(x => !isDdl(x)).map(x => x.id);
-            const on = ids.length > 0 && ids.every(id => live.includes(id));
-            return (
-              <div key={g.bundleId} className="qh-qbundle">
-                <div className="qh-qbundle-head">
-                  <label className="qh-qcheck">
-                    <input type="checkbox" checked={on} disabled={!ids.length} onChange={() => setMany(ids, !on)} aria-label={(on ? 'Deselect' : 'Select') + ' the whole batch'} />
-                    <span className={'qh-qcheck-box' + (!on && ids.some(id => live.includes(id)) ? ' is-some' : '')}>{QCHK}</span>
-                  </label>
-                  <span className="qh-qbundle-t">Batch · {g.size} {g.size === 1 ? 'query' : 'queries'}</span>
-                  {/* Only what is still waiting is here — say so rather than
-                      letting "5 queries" sit above three rows. */}
-                  {g.rows.length !== g.size && <span className="qh-qbundle-part">{g.rows.length} still waiting</span>}
-                  <div className="qh-flex1" />
-                  <button className="qh-btn qh-btn-ghost qh-btn-sm" disabled={killOn} title={killSay} onClick={() => approveBundleStep(g.bundleId, cur && cur.bundleId === g.bundleId ? cur.id : g.rows[0].id)}>Approve all</button>
-                </div>
-                {g.rows.map(it => <QueueCard key={it.id} it={it} selected={cur && cur.id === it.id} onSelect={setSel} checked={live.includes(it.id)} onCheck={toggleCheck} />)}
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      <div className="qh-adetail">
-        {showHist ? <div className="qh-aempty big"><AdminIcons.approvals /><div>History shows decided requests. Open All to decide.</div></div>
-        : !cur ? <div className="qh-aempty big"><AdminIcons.approvals /><div>Nothing to review.</div></div> : (
           <>
             <div className="qh-adetail-head">
               <div className="qh-adetail-who">
@@ -754,6 +584,7 @@ function ApprovalsView({ st, user, role }) {
                   <div className="qh-adetail-slack"><SlackMark size={12} />{qhIsHandleName(cur.submitter.name) ? cur.submitter.name + ' · ' : ''}{cur.submitter.slackId}{cur.submitter.trust != null ? ' · trust ' + cur.submitter.trust : ''}</div>
                   {holds && <div className="qh-adetail-holds">Requester holds: {holds}</div>}
                   {expiresIn && <div className="qh-adetail-expires">{expiresIn}</div>}
+                  <QhQueryChips it={cur} />
                 </div>
                 <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm qh-adetail-viewacc" onClick={viewAccess}>View access</button>
               </div>
@@ -834,7 +665,7 @@ function ApprovalsView({ st, user, role }) {
                 Part of bundle <b>{cur.bundleId}</b> ({cur.bundleSize || items.filter(x => x.bundleId === cur.bundleId).length} queries) — one approval round.
                 <button className="qh-btn qh-btn-primary qh-btn-sm" disabled={killOn || (stepBundle && !stepOk)}
                         title={killOn ? killSay : stepBundle ? stepWhy : null}
-                        onClick={() => approveBundleStep(cur.bundleId, cur.id)}>{stepBundle ? 'Confirm whole bundle' : 'Approve whole bundle'}</button>
+                        onClick={() => approveBundleStep(cur.bundleId)}>{stepBundle ? 'Confirm whole bundle' : 'Approve whole bundle'}</button>
               </div>
             )}
 
@@ -866,10 +697,6 @@ function ApprovalsView({ st, user, role }) {
                 switch is on, A does nothing (see `act`), so A is not listed. */}
             <div className="qh-adetail-keys" aria-hidden="true">Keys: <kbd>J</kbd> next · <kbd>K</kbd> previous · {!killOn && <><kbd>A</kbd> approve and run · </>}<kbd>D</kbd> deny · <kbd>C</kbd> request changes</div>
           </>
-        )}
-      </div>
-    </div>
-    </>
   );
 }
 
@@ -1238,4 +1065,5 @@ function ApproveStep({ step, bundle, onChange, onCancel }) {
   );
 }
 
-Object.assign(window, { qhDdlTargets, qhDdlTargetsTyped, qhDdlTypeWhy, ApproveStep, AdminPanel, AdminIcons, qhApprovalsHistoryRows, QhApprovalsHistory, qhQueueIsDdl, qhQueueBatchIds, qhQueuePrune, qhQueueBatchNote, qhExpiresIn, qhRequesterHolds, qhFailingConnCount, qhAdminLevel, qhAdminCanOpen, qhAdminLockReason, qhKillLasted, qhKillCancelSay, qhKillWho, qhKillCols, QhKillTable, KillHistory, QhQueueKillBar, qhNoteCheck, qhNoteAdd, QH_NOTE_MIN });
+Object.assign(window, { QhQueryDetail, QhQueryChips, QhManualRunCard, qhAdminKeyOf, QCHK, navFromAdminHash, QH_ADMIN_SECTIONS,
+  qhDdlTargets, qhDdlTargetsTyped, qhDdlTypeWhy, ApproveStep, AdminPanel, AdminIcons, qhApprovalsHistoryRows, QhApprovalsHistory, qhQueueIsDdl, qhQueueBatchIds, qhQueuePrune, qhQueueBatchNote, qhExpiresIn, qhRequesterHolds, qhFailingConnCount, qhAdminLevel, qhAdminCanOpen, qhAdminLockReason, qhKillLasted, qhKillCancelSay, qhKillWho, qhKillCols, QhKillTable, KillHistory, QhQueueKillBar, qhNoteCheck, qhNoteAdd, QH_NOTE_MIN });

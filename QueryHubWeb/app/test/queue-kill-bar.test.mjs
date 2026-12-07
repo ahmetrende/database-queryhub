@@ -53,7 +53,7 @@ function mount(killSwitch, user, toggle) {
   win.React = React;
   win.ReactDOM = require_('react-dom');
   loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx',
-           'qh-admin-effective.jsx', 'qh-admin-access.jsx', 'qh-admin.jsx');
+           'qh-admin-effective.jsx', 'qh-admin-access.jsx', 'qh-admin.jsx', 'qh-admin-inbox.jsx');
   const calls = [];
   const st = { queue: [ROW], manualRuns: [], endpointReqs: [], autoRequests: [], grants: [], people: [], teams: [],
     killSwitch, killHistory: () => Promise.resolve([]),

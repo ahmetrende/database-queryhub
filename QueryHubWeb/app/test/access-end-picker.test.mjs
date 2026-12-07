@@ -48,8 +48,9 @@ function mount(st, props) {
   const full = { connectionRows: [], connections: [], endpointReqs: REQS, pushToast: () => {},
     decideEndpoint: (...a) => calls.push(a), ...st };
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
-  React.act(() => root.render(React.createElement(win.ConnectionsView,
-    { st: full, user: { name: 'Example Admin', role: 'super' }, ...(props || {}) })));
+  // The card is the detail of an Access row in Requests and approvals (2026-12-07).
+  React.act(() => root.render(React.createElement(win.QhAccessRequestCard,
+    { er: REQS[0], st: full, user: { name: 'Example Admin', role: 'super' }, readOnly: false, ...(props || {}) })));
   const doc = win.document;
   const card = () => doc.querySelector('.qh-ercard');
   return {

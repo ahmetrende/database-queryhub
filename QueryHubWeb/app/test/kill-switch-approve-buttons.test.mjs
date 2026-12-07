@@ -2,7 +2,7 @@
 // (operator decision, 2026-10-24). The server refuses it too (409
 // `kill_switch_on`). Deny and Request changes stay open.
 //
-//   * "Approve and run", "Approve N", "Approve all" and "Approve whole bundle"
+//   * "Approve and run", "Approve N" and "Approve whole bundle"
 //     are disabled and say "Kill switch is on. Resume queries first."
 //   * With the switch off, they are live and have no title.
 //   * The mock refuses the same way the server does.
@@ -52,7 +52,7 @@ function mount(killSwitch) {
   const win = dom.window;
   win.React = React;
   win.ReactDOM = require_('react-dom');
-  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx');
+  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx', 'qh-admin-inbox.jsx');
   const calls = [];
   const st = { queue: QUEUE, manualRuns: [], endpointReqs: [], autoRequests: [], grants: [], people: [], teams: [],
     killSwitch, killHistory: () => Promise.resolve([]), toggleKill: () => Promise.resolve({}),
@@ -85,14 +85,15 @@ test('switch on: Approve and run is disabled with the reason, Deny and Request c
   }
 });
 
-test('switch on: Approve all (batch head) and Approve whole bundle are disabled', opts, () => {
+// The batch head of the old queue ("Approve all") is gone (2026-12-07): a
+// batch is decided from the detail of one of its rows.
+const batchRow = (ui) => [...ui.doc.querySelectorAll('.qh-inbox-open')].find(b => b.querySelector('.qh-bundle-chip'));
+
+test('switch on: Approve whole bundle is disabled', opts, () => {
   const ui = mount(ON);
-  const all = ui.button('Approve all');
-  assert.equal(all.disabled, true);
-  assert.equal(all.title, SAY);
-  ui.click(all);
+  assert.equal(ui.button('Approve all'), undefined, 'no batch head in Requests and approvals');
   // Select a row of the batch, so its detail card shows "Approve whole bundle".
-  const inBatch = ui.doc.querySelector('.qh-qbundle .qh-qcard-main');
+  const inBatch = batchRow(ui);
   assert.ok(inBatch, 'the batch has a row to select');
   ui.click(inBatch);
   const whole = ui.button('Approve whole bundle');
@@ -120,10 +121,7 @@ test('switch off: every approve button is live and has no title', opts, () => {
   const approve = ui.button('Approve and run');
   assert.equal(approve.disabled, false);
   assert.ok(!approve.title);
-  const all = ui.button('Approve all');
-  assert.equal(all.disabled, false);
-  assert.ok(!all.title);
-  ui.click(ui.doc.querySelector('.qh-qbundle .qh-qcard-main'));
+  ui.click(batchRow(ui));
   assert.equal(ui.button('Approve whole bundle').disabled, false);
   ui.click(ui.doc.querySelector('.qh-batchbar-all input'));
   const n = ui.button('Approve 3');

@@ -24,14 +24,14 @@ test('the DDL box has a "Used by" row that reads ddlDependents', () => {
 });
 
 test('a null value says "not checked"', () => {
-  const fn = admin.slice(admin.indexOf('function QhDdlUsedBy'), admin.indexOf('function ApprovalsView'));
-  assert.ok(fn.length > 0, 'QhDdlUsedBy is defined before ApprovalsView');
+  const fn = admin.slice(admin.indexOf('function QhDdlUsedBy'), admin.indexOf('function QhQueryDetail'));
+  assert.ok(fn.length > 0, 'QhDdlUsedBy is defined before QhQueryDetail');
   assert.match(fn, /if \(!deps \|\| !Array\.isArray\(deps\.objects\)\)/);
   assert.match(fn, /<span className="qh-ddlbox-miss">not checked<\/span>/);
 });
 
 test('the row says each state in words', () => {
-  const fn = admin.slice(admin.indexOf('function QhDdlUsedBy'), admin.indexOf('function ApprovalsView'));
+  const fn = admin.slice(admin.indexOf('function QhDdlUsedBy'), admin.indexOf('function QhQueryDetail'));
   assert.match(fn, /object not found/);
   assert.match(fn, /nothing found that uses it/);
   assert.match(fn, /CASCADE drops these too/);

@@ -1878,7 +1878,8 @@ function qhNotifSubject(n, opts) {
   const m = /^q(.+)-(dec|sched)$/.exec(id);
   if (m) return { kind: 'request', id: m[1] };
   if (/^kill\d+$/.test(id)) return o.isAdmin ? { kind: 'admin', section: 'kill' } : null;
-  if (/^er\d+$/.test(id)) return o.isAdmin ? { kind: 'admin', section: 'conns' } : null;
+  // An access request opens Requests and approvals (2026-12-07), where it is decided.
+  if (/^er\d+$/.test(id)) return o.isAdmin ? { kind: 'admin', section: 'inbox' } : null;
   return null;
 }
 
@@ -2610,6 +2611,141 @@ function qhWsKeepLive(prev, next, activeId) {
   });
   return (out.length === live.length && out.every((t, i) => t === live[i])) ? live : out;
 }
+
+// ---------- Requests and approvals: one row model (2026-12-07) ----------
+// The admin inbox lists four kinds of pending work in one standard table:
+//   query   a query that waits for approval (GET /admin/queue)
+//   manual  approved DDL that a DBA must run by hand (GET /admin/manual-runs)
+//   access  an access request for a connection (GET /admin/endpoint-requests)
+//   window  an auto-approve window request (GET /admin/auto-approve-requests)
+// Each list already holds only the rows that this admin may decide. The server
+// filters them, so the inbox merges them on the client and adds no rule.
+const QH_INBOX_KINDS = ['query', 'manual', 'access', 'window'];
+const QH_INBOX_KIND_LABEL = { query: 'Query', manual: 'Run manually', access: 'Access', window: 'Auto-approve' };
+const QH_INBOX_WAITING = 'Waiting for a decision';
+
+// The server and the tier ride in front of the stored reason of an access
+// request ("[server: x] [requested tier: RO] ..."). The card shows both above
+// it, so it shows the reason the requester wrote, without them.
+function qhErReason(r) {
+  return String(r || '').replace(/^\s*\[server: [^\]]*\]\s*/, '').replace(/^\s*\[requested tier: [^\]]*\]\s*/, '');
+}
+
+// The window of an auto-approve request: `windowLabel` ("8h", "7 days"). The
+// days fallback is for a payload without a label. Null when neither is there.
+function qhInboxWindowLabel(r) {
+  if (!r) return null;
+  if (r.windowLabel) return r.windowLabel;
+  return r.days ? r.days + (r.days === 1 ? ' day' : ' days') : null;
+}
+
+function qhInboxRow(kind, src, p) {
+  return {
+    key: kind + ':' + src.id, kind, kindLabel: QH_INBOX_KIND_LABEL[kind], id: src.id, src,
+    who: p.who || '', whoHandle: p.whoHandle || '', conn: p.conn || '', db: p.db || '',
+    target: (p.conn || '?') + ' / ' + (p.db || 'all databases'),
+    tier: p.tier || '', tierLabel: p.tierLabel || p.tier || '', at: p.at || null,
+    status: p.status || QH_INBOX_WAITING, reason: p.reason || '', summary: p.summary || '',
+    ddl: !!p.ddl, bundle: p.bundle || null,
+  };
+}
+
+// The four lists as one list of rows. `st` is the admin state hook (or any
+// object with the four arrays). Only access requests carry a status. The other
+// three lists hold pending rows only.
+function qhInboxRows(st) {
+  const s = st || {};
+  const out = [];
+  (s.queue || []).forEach(it => {
+    const sub = it.submitter || {};
+    const reason = it.justification || it.reason || '';
+    out.push(qhInboxRow('query', it, {
+      who: qhPersonName(sub.name) || sub.slackId, whoHandle: sub.name || sub.slackId,
+      conn: it.connectionId, db: it.databaseId, tier: it.tier, at: it.submittedAt,
+      reason, summary: qhSqlStart(it.sql, 120), ddl: !!(it.escalate || it.tier === 'DDL'),
+      bundle: it.bundleId ? (it.bundlePosition ? it.bundlePosition + ' of ' + (it.bundleSize || '?') : 'Batch') : null,
+    }));
+  });
+  (s.manualRuns || []).forEach(it => {
+    const rq = it.requester || {};
+    out.push(qhInboxRow('manual', it, {
+      who: qhPersonName(rq.name) || rq.slackId, whoHandle: rq.name || rq.slackId,
+      conn: it.connectionId, db: it.databaseId, tier: it.tier, at: it.escalatedAt || it.createdAt,
+      status: 'Waiting for a DBA to run it', reason: it.reason, summary: qhSqlStart(it.sql, 120), ddl: true,
+    }));
+  });
+  (s.endpointReqs || []).filter(e => e.status === 'submitted').forEach(er => {
+    const reason = qhErReason(er.reason);
+    out.push(qhInboxRow('access', er, {
+      who: qhPersonName(er.requester), whoHandle: er.requester,
+      conn: (er.match && er.match.typed) || er.server, db: er.database, tier: er.tier, at: er.requestedAt,
+      status: er.askedAt ? 'Asked the requester' : QH_INBOX_WAITING, reason, summary: reason,
+    }));
+  });
+  (s.autoRequests || []).forEach(r => {
+    const win = qhInboxWindowLabel(r);
+    out.push(qhInboxRow('window', r, {
+      who: qhPersonName(r.requesterName || r.requester), whoHandle: r.requester,
+      conn: r.connectionId, db: r.databaseId, tier: r.tier, tierLabel: win ? r.tier + ' · ' + win : r.tier,
+      at: r.requestedAt, reason: r.reason, summary: r.reason,
+    }));
+  });
+  return out;
+}
+
+// The badge number: every row that waits for this admin.
+function qhInboxCount(st) { return qhInboxRows(st).length; }
+
+// The count of each kind, and `all`, for the Kind chips.
+function qhInboxKindCounts(rows) {
+  const n = { all: 0, query: 0, manual: 0, access: 0, window: 0 };
+  (rows || []).forEach(r => { n.all++; if (r.kind in n) n[r.kind]++; });
+  return n;
+}
+
+// The columns of the inbox table (qh-table.jsx). The screen draws the cells.
+// Waiting sorts by the time the row started to wait: ascending = longest first.
+function qhInboxCols(sel) {
+  const cols = [
+    { key: 'kind', label: 'Kind', filter: 'values', sort: 'text', text: r => r.kindLabel },
+    { key: 'who', label: 'Who', filter: 'text', sort: 'text', text: r => [r.who, r.whoHandle], value: r => r.who },
+    { key: 'target', label: 'Connection / DB', filter: 'text', sort: 'text', text: r => r.target },
+    { key: 'tier', label: 'Tier', filter: 'values', sort: 'text', text: r => r.tier },
+    { key: 'waiting', label: 'Waiting', filter: null, sort: 'date', value: r => r.at },
+    { key: 'status', label: 'Status', filter: 'values', sort: 'text', text: r => r.status },
+  ];
+  return sel ? [{ key: 'sel', label: '', filter: null, sort: null, thClass: 'qh-inbox-selcol' }].concat(cols) : cols;
+}
+const QH_INBOX_DEFAULT_SORT = { key: 'waiting', dir: 'asc' };
+
+// The row to open after a decision: the next row on screen, else the one before.
+// Null when the decided row was the last one.
+function qhInboxNextKey(keys, cur) {
+  const list = keys || [];
+  const i = list.indexOf(cur);
+  if (i < 0) return list.length ? list[0] : null;
+  if (i + 1 < list.length) return list[i + 1];
+  return i > 0 ? list[i - 1] : null;
+}
+
+// The Kind filter that `#admin/inbox?kind=access` asks for, as a Kind label.
+// Null for no kind or a kind that does not exist.
+function qhInboxKindFromHash(hash) {
+  const m = /[?&]kind=([a-z]+)/i.exec(String(hash || ''));
+  const k = m ? m[1].toLowerCase() : null;
+  return k && QH_INBOX_KIND_LABEL[k] ? QH_INBOX_KIND_LABEL[k] : null;
+}
+
+// The line that the Connections and Auto-approve screens show in place of the
+// old request block. '' when nothing of that kind waits.
+function qhInboxLinkSay(n, one, many) {
+  if (!n) return '';
+  return qhCount(n, one, many) + (n === 1 ? ' waits' : ' wait') + ' in Requests and approvals.';
+}
+
+Object.assign(window, { QH_INBOX_KINDS, QH_INBOX_KIND_LABEL, QH_INBOX_WAITING, qhErReason, qhInboxWindowLabel,
+  qhInboxRows, qhInboxCount, qhInboxKindCounts, qhInboxCols, QH_INBOX_DEFAULT_SORT, qhInboxNextKey,
+  qhInboxKindFromHash, qhInboxLinkSay });
 
 Object.assign(window, { qhFoldText, qhHistoryRunTab, qhPollDelay, QH_POLL_FAST_MS, QH_POLL_SLOW_MS, QH_POLL_MAX_BACKOFF_MS, qhTreeObject,
   qhFleetGlob, qhFleetPairs, qhFleetFilter, qhFleetTierRank, qhFleetCovers, qhFleetDefaultOnFailure,

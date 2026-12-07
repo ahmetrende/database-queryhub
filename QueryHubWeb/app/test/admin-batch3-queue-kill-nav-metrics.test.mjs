@@ -100,7 +100,7 @@ function mount(url, props, extraWin) {
   win.React = React;
   win.ReactDOM = require_('react-dom');
   Object.assign(win, extraWin || {});
-  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx', 'qh-admin-insights.jsx');
+  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx', 'qh-admin-insights.jsx', 'qh-admin-inbox.jsx');
   for (const name of ['ConnectionsView', 'RolesView', 'GrantsView', 'AutoView', 'ScopesView', 'TeamsView',
                       'MaskingView', 'AuditView', 'FeedbackView', 'SystemConfigView', 'EffectiveAccessView']) {
     win[name] = () => React.createElement('div', { className: 'stub-' + name });

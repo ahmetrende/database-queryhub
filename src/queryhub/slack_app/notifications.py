@@ -771,7 +771,7 @@ def _bundle_item_status_line(item: dict) -> str | None:
         bit = f" — {reason}" if reason else ""
         return f":pencil2: _Changes requested{bit}._"
     if status == "awaiting_dba_manual":
-        return ":construction: _Waiting for a DBA to run it by hand._"
+        return ":construction: _Waiting for a DBA to run it manually._"
     return f"_Status: {status}._"
 
 
@@ -1817,7 +1817,7 @@ def post_dba_manual_dms(client: WebClient, request: dict, status_line: str) -> i
             posted = _post(client,
                 channel=channel_id,
                 blocks=blocks,
-                text=f"SQL request #{request['id']} needs a DBA to run it by hand",
+                text=f"SQL request #{request['id']} needs a DBA to run it manually",
                 **overrides,
             )
             db.execute(

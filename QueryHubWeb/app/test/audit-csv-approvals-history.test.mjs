@@ -84,7 +84,7 @@ function mountQueue(queue, auditRows) {
   const win = d.window;
   win.React = React;
   win.ReactDOM = require_('react-dom');
-  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx');
+  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx', 'qh-admin-inbox.jsx');
   const searches = [];
   win.qhApi = { adminAuditSearch: (p) => { searches.push(p); return Promise.resolve({ rows: auditRows }); } };
   const st = { queue, manualRuns: [], endpointReqs: [], autoRequests: [], grants: [], people: [], teams: [],
@@ -136,7 +136,11 @@ test('history: shows the 50 newest and the empty state', dom, async () => {
 });
 
 test('history: the decide keys and the detail panel are off', () => {
-  const src = web('qh-admin.jsx');
-  assert.match(src, /keyRef\.current = \(e\) => \{\n\s+\/\/ History lists decided requests[^\n]*\n\s+if \(showHist\) return;/);
+  // Requests and approvals (2026-12-07): J and K stop on History, and no
+  // request is open there, so the query detail and its A, D and C keys are
+  // not mounted.
+  const src = web('qh-admin-inbox.jsx');
+  assert.match(src, /keyRef\.current = \(e\) => \{\n\s+if \(showHist\) return;/);
+  assert.match(src, /const cur = showHist \? null :/);
   assert.match(src, /\{showHist \? <div className="qh-aempty big">/);
 });
