@@ -751,6 +751,8 @@ _EVENT_LABEL = {
     "auto_approve_disabled": "Auto-approve switched off",
     "auto_approve_enabled": "Auto-approve switched on",
     "fleet_skipped": "Not run: an earlier fleet item failed",
+    "row_limit_override_set": "Row limit set",
+    "row_limit_override_removed": "Row limit removed",
 }
 
 

@@ -443,6 +443,13 @@ def approval_texts(updated: dict, decided_by: str) -> tuple[str, str]:
                       f"tier (*{(ag.get('mode') or '?').upper()}*) already exists. "
                       "To give the requested tier, change that grant manually.")
         requester_note = "\n\nA DBA will finalize your access shortly."
+    elif ag.get("reason") == "team_covers":
+        dbs = ag.get("databases")
+        db_txt = ", ".join(f"`{d}`" for d in dbs) if dbs else "_all databases_"
+        grant_line = ("\n:busts_in_silhouette: No personal grant: the team grant "
+                      f"already gives *{(ag.get('mode') or '?').upper()}* on {db_txt}.")
+        requester_note = ("\n\nYou can now run `/sql`. Your team access "
+                          "already covers this request.")
     elif ag.get("reason") == "control_plane":
         grant_line = ("\n:no_entry: Auto-grant refused: this is the bot's own "
                       "control-plane database. It holds the audit log and the "

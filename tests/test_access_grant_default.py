@@ -27,6 +27,15 @@ from queryhub.slack_app import handlers
 from queryhub.web import config_admin
 from queryhub.web import routes_admin as ra
 
+
+@pytest.fixture(autouse=True)
+def _no_team_grant(monkeypatch):
+    """`_auto_grant` asks whether a team grant already covers the request,
+    which reads the database. These tests have none."""
+    monkeypatch.setattr("queryhub.teams.effective_grant_for_user",
+                        lambda uid, tid: None)
+
+
 DAY = timedelta(days=1)
 NOW = datetime(2026, 10, 24, 12, 0, tzinfo=timezone.utc)
 

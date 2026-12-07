@@ -179,3 +179,11 @@ def test_the_cards_are_retired_before_the_requester_is_told(slack):
     access.announce_decision("C", _row(), None, "Approved", "Hello")
     assert slack.order == ["update", "update", "dm"]
     assert slack.dms == [("U0REQUESTER", "Hello")]
+
+
+def test_approved_and_the_team_grant_covers_it():
+    ag = {"applied": False, "reason": "team_covers", "mode": "rw", "databases": None}
+    status, dm = access.approval_texts(_row(auto_grant=ag), WHO)
+    assert ("No personal grant: the team grant already gives *RW* on "
+            "_all databases_.") in status
+    assert dm.endswith("Your team access already covers this request.")

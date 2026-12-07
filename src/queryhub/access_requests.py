@@ -327,6 +327,28 @@ def withdraw(access_request_id: int, by_id: str,
     return row
 
 
+_TIER_RANK = {"ro": 0, "rw": 1, "ddl": 2}
+
+
+def _team_grant_covering(uid: str, target_id: int, tier: str,
+                         databases: list | None) -> dict | None:
+    """The person's team grant on the target when it already gives at least
+    `tier` on every requested database, else None. `databases` None asks for
+    all of them, which only an all-databases team grant covers."""
+    from . import teams
+    eff = teams.effective_grant_for_user(uid, target_id)
+    if not eff or eff.get("source") != "team":
+        return None
+    if _TIER_RANK.get(eff.get("mode") or "", -1) < _TIER_RANK.get(tier, 99):
+        return None
+    allowed = eff.get("allowed_databases")
+    if allowed is not None:
+        if databases is None or not set(databases) <= set(allowed):
+            return None
+    return {"mode": eff["mode"],
+            "databases": sorted(allowed) if allowed is not None else None}
+
+
 def _auto_grant(cur, row: dict, decided_by_slack_id: str,
                 decided_by_name: str | None, *,
                 end=None, end_source: str = "default") -> dict:
@@ -405,6 +427,23 @@ def _auto_grant(cur, row: dict, decided_by_slack_id: str,
         (uid, tid),
     )
     existing = res.fetchone()
+
+    # A team grant that already covers the request: no personal grant. A user
+    # grant beats a team grant, so a narrower personal grant would lower the
+    # person's access (a pod with RW on all databases, a request for RO on one).
+    # Only when the person has no active personal grant of their own.
+    if existing is None or not existing["active"]:
+        covering = _team_grant_covering(uid, int(tid), tier, new_dbs)
+        if covering is not None:
+            audit.log_in(cur, None, decided_by_slack_id, decided_by_name,
+                         "access_request_team_covers",
+                         {"access_request_id": row["id"], "grantee": uid,
+                          "target_server_id": tid, "requested_mode": tier,
+                          "requested_databases": new_dbs,
+                          "team_mode": covering["mode"],
+                          "team_databases": covering["databases"]})
+            return {"applied": False, "reason": "team_covers",
+                    "mode": covering["mode"], "databases": covering["databases"]}
 
     if existing is not None and existing["active"]:
         if existing["mode"] != tier:

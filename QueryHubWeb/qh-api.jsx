@@ -375,6 +375,11 @@ const qhApi = {
   adminPeopleDirectory:(q)     => qhFetch('/admin/people/directory?q=' + encodeURIComponent(q)),
   adminCopyAccess:(id, body) => qhFetch('/admin/people/' + encodeURIComponent(id) + '/copy-access',
                  { method: 'POST', body: JSON.stringify(body) }),
+  // One person's row limit (2026-12-07). Super-admin only. Both answer
+  // { rowLimitOverride, rowLimitDefault, rowLimitMax }.
+  adminSetRowLimit:(id, b) => qhFetch('/admin/people/' + encodeURIComponent(id) + '/row-limit',
+                 { method: 'PUT', body: JSON.stringify({ maxRows: b.maxRows, expiresAt: b.expiresAt || null, reason: b.reason || null }) }),
+  adminClearRowLimit:(id) => qhFetch('/admin/people/' + encodeURIComponent(id) + '/row-limit', { method: 'DELETE' }),
   adminScopes:     ()     => qhFetch('/admin/scopes'),
   adminSaveScope:  (b)    => qhFetch('/admin/scopes', { method: 'POST', body: JSON.stringify(b) }),
   adminDelScope:   (id)   => qhFetch('/admin/scopes/' + encodeURIComponent(id), { method: 'DELETE' }),

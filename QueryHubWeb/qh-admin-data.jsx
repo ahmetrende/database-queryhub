@@ -408,6 +408,20 @@ function useAdminState(pushToast, active, isAdminViewer) {
       })
       .catch(e => { fail(e, 'Copy failed.'); throw e; });
 
+  // One person's row limit (2026-12-07). Super-admin only. Both RETURN the
+  // answer ({ rowLimitOverride, rowLimitDefault, rowLimitMax }), so the person
+  // page shows the new limit without a second read. A refusal is THROWN and not
+  // toasted: the form shows the server's sentence beside the field.
+  const setRowLimit = (id, body) => qhApi.adminSetRowLimit(id, body)
+    .then(r => { loadAudit();
+      pushToast && pushToast('Row limit set: ' + Number(body.maxRows).toLocaleString('en-US') + ' rows'
+        + (body.expiresAt ? ' until ' + qhFmt(body.expiresAt) : ', no end date') + '.');
+      return r; });
+  const clearRowLimit = (id) => qhApi.adminClearRowLimit(id)
+    .then(r => { loadAudit();
+      pushToast && pushToast('Row limit removed. The default applies again.');
+      return r; });
+
   const revokeAutoGrant = (id) => {
     qhApi.adminDelAutoGrant(id).then(() => { loadAuto(); loadAudit(); pushToast && pushToast('Auto-approve grant revoked.'); })
       .catch(e => fail(e, 'Revoke failed.'));
@@ -727,7 +741,7 @@ function useAdminState(pushToast, active, isAdminViewer) {
     loadError, loading, reload: reloadAll,
     decide, decideBundle, batchApprove, approveBundle, toggleKill, killHistory,
     addGrant, updateGrant, revokeGrant, setSubjectGrants, extendGrant, setAutoGrantEnabled,
-    effectiveAccess, teamEffectiveAccess, copyAccess, resolvePerson, addPerson,
+    effectiveAccess, teamEffectiveAccess, copyAccess, resolvePerson, addPerson, setRowLimit, clearRowLimit,
     addAutoGrant, addAutoGrants, updateAutoGrant, revokeAutoGrant, decideAutoRequest, closeManualRun,
     reloadGrants: loadGrants,
     saveScope, removeScope, decideEndpoint, matchEndpoint, askEndpoint, saveConfig,
