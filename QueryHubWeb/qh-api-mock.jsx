@@ -1740,8 +1740,21 @@ function effectiveFor(p) {
       canGrant: sc.role === 'super' || ADMIN.roles.some(r => r.subject === p.handle && r.role === 'granter') } : null,
     // Nullable by contract, so exactly one person carries one: a cap lives in
     // user_row_limit_overrides, keyed to a PERSON rather than to a grant.
-    rowLimitOverride: p.handle === 'chen.yu' ? { maxRows: 250000 } : null,
+    rowLimitOverride: MOCK_ROW_LIMITS[p.handle] || null,
+    rowLimitDefault: MOCK_ROW_DEFAULT,
+    rowLimitMax: MOCK_ROW_MAX,
   };
+}
+
+// MOCK of the per-person row limit (2026-12-07). One person holds one, so the
+// person page shows both states. PUT and DELETE below change this map.
+const MOCK_ROW_DEFAULT = 5000;
+const MOCK_ROW_MAX = 1000000;
+const MOCK_ROW_LIMITS = {
+  'chen.yu': { maxRows: 250000, expiresAt: new Date(Date.now() + 1000 * 86400 * 40).toISOString(), reason: 'Quarterly export' },
+};
+function mockRowLimitOut(handle) {
+  return { rowLimitOverride: MOCK_ROW_LIMITS[handle] || null, rowLimitDefault: MOCK_ROW_DEFAULT, rowLimitMax: MOCK_ROW_MAX };
 }
 
 // MOCK of `connectionState` on GET /saved and /history (CODE brief 2026-08-21
@@ -4028,6 +4041,25 @@ const qhApi = {
   // `mode: 'replace'` also REVOKES what the source does not have, so the person
   // ends up matching the source exactly; `dryRun` resolves the whole thing and
   // writes nothing, which is what the confirm step is drawn from.
+  // PUT / DELETE /admin/people/{id}/row-limit (2026-12-07). The same refusals
+  // as the server: above the default, at most the ceiling, an end ahead.
+  adminSetRowLimit: (id, b) => mockDelay(() => {
+    const p = ADMIN.people.find(x => x.id === id || x.handle === id);
+    if (!p) return mockFail('QueryHub does not know this person. Add the person first.', 404, 'not_found');
+    const n = Number(b && b.maxRows);
+    if (!Number.isInteger(n) || n < 1) return mockFail('maxRows must be a whole number above 0.');
+    if (n > MOCK_ROW_MAX) return mockFail('maxRows can be at most ' + MOCK_ROW_MAX.toLocaleString('en-US') + '.');
+    if (n <= MOCK_ROW_DEFAULT) return mockFail('maxRows must be more than the default row limit (' + MOCK_ROW_DEFAULT.toLocaleString('en-US') + '). A lower value changes nothing.');
+    if (b.expiresAt && new Date(b.expiresAt).getTime() <= Date.now()) return mockFail('expiresAt is in the past. Send a later time, or null for no end.');
+    MOCK_ROW_LIMITS[p.handle] = { maxRows: n, expiresAt: b.expiresAt || null, reason: (b.reason || '').trim() || null };
+    return mockRowLimitOut(p.handle);
+  }, 220),
+  adminClearRowLimit: (id) => mockDelay(() => {
+    const p = ADMIN.people.find(x => x.id === id || x.handle === id);
+    if (!p || !MOCK_ROW_LIMITS[p.handle]) return mockFail('This person has no row limit of their own.', 404, 'not_found');
+    delete MOCK_ROW_LIMITS[p.handle];
+    return mockRowLimitOut(p.handle);
+  }, 220),
   adminCopyAccess: (id, b) => mockDelay(() => {
     const p = ADMIN.people.find(x => x.id === id || x.handle === id);
     const src = ADMIN.people.find(x => x.id === (b || {}).source || x.handle === (b || {}).source);

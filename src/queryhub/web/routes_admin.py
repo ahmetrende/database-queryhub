@@ -53,6 +53,7 @@ from .. import (
     pii,
     replicas,
     requesters,
+    row_limits,
     schema_catalog,
     session_viewer,
     targets,
@@ -5186,7 +5187,124 @@ def effective_access_payload(slack_id: str) -> dict:
             "expiresAt": mapping.iso(cap["expires_at"]),
             "reason": cap["reason"],
         },
+        # The cap of a person with no override (bot_config `max_rows`), and the
+        # highest override an admin can set. The screen says "(default)" from
+        # the first and checks its input against the second.
+        "rowLimitDefault": row_limits.default_rows(),
+        "rowLimitMax": row_limits.OVERRIDE_MAX_ROWS,
     }
+
+
+# ---- Per-person row limit (migration 059) ----------------------------------
+#
+# A person can hold a higher result row cap than bot_config `max_rows`, for a
+# period. Until 2026-12-07 only SQL could set it. These two routes set it and
+# remove it from the person page. Super-admin only: the cap decides how much
+# production data one person can take out in a single file.
+#
+# The override row and its audit row commit together. The auth-event trigger on
+# the table (migration 060) sends the person a Slack DM about the change.
+
+class RowLimitIn(BaseModel):
+    maxRows: int
+    # ISO-8601, or null for no end. The page offers 90 days first.
+    expiresAt: str | None = None
+    reason: str | None = None
+
+
+_ROW_LIMIT_REASON_MAX = 500
+
+
+def _row_limit_out(max_rows: int | None, expires_at, reason) -> dict:
+    return {
+        "rowLimitOverride": None if max_rows is None else {
+            "maxRows": max_rows,
+            "expiresAt": mapping.iso(expires_at),
+            "reason": reason,
+        },
+        "rowLimitDefault": row_limits.default_rows(),
+        "rowLimitMax": row_limits.OVERRIDE_MAX_ROWS,
+    }
+
+
+@router.put("/people/{slack_id}/row-limit")
+def admin_set_row_limit(slack_id: str, body: RowLimitIn,
+                        claims: dict = Depends(deps.current_user)):
+    """Set or change one person's row limit. The answer has the same
+    `rowLimitOverride` shape as the effective-access answer."""
+    uid = admin.require_admin(claims, "access")
+    if not _valid_principal(slack_id):
+        raise deps._error(400, "bad_request",
+                          "The principal id is not valid. "
+                          "Use a Slack user id or local:<username>.")
+    rows = body.maxRows
+    default = row_limits.default_rows()
+    ceiling = row_limits.OVERRIDE_MAX_ROWS
+    if rows < 1:
+        raise deps._error(400, "bad_request", "maxRows must be a whole number above 0.")
+    if rows > ceiling:
+        raise deps._error(400, "bad_request",
+                          f"maxRows can be at most {ceiling:,}.")
+    if rows <= default:
+        # effective_caps takes the higher of the default and the override, so
+        # a lower value changes nothing. Refused, so the page cannot show a
+        # limit that does not apply.
+        raise deps._error(400, "bad_request",
+                          f"maxRows must be more than the default row limit "
+                          f"({default:,}). A lower value changes nothing.")
+    reason = (body.reason or "").strip() or None
+    if reason and len(reason) > _ROW_LIMIT_REASON_MAX:
+        raise deps._error(400, "bad_request",
+                          f"reason can be at most {_ROW_LIMIT_REASON_MAX} characters.")
+    # Parsed before anything is written, so a bad date is a 400 and no write.
+    end = _future_moment(body.expiresAt) if body.expiresAt else None
+
+    person = db.fetch_one(
+        "SELECT slack_user_id FROM requesters WHERE slack_user_id = %s "
+        "UNION ALL "
+        "SELECT slack_user_id FROM admins WHERE slack_user_id = %s "
+        "LIMIT 1", (slack_id, slack_id))
+    if person is None:
+        raise deps._error(404, "not_found",
+                          "QueryHub does not know this person. Add the person first.")
+
+    with db.transaction() as cur:
+        cur.execute(
+            "SELECT max_rows, expires_at FROM user_row_limit_overrides "
+            " WHERE slack_user_id = %s FOR UPDATE", (slack_id,))
+        prev = cur.fetchone()
+        row_limits.set_override(principal_id=slack_id, max_rows=rows,
+                                expires_at=end, reason=reason,
+                                granted_by=uid, cur=cur)
+        audit.log_in(cur, None, uid, claims.get("name"), "row_limit_override_set",
+                     {"principal": slack_id, "max_rows": rows,
+                      "previous_max_rows": prev["max_rows"] if prev else None,
+                      "previous_expires_at": (mapping.iso(prev["expires_at"])
+                                              if prev else None),
+                      "expires_at": end.isoformat() if end else None,
+                      "reason": reason})
+    return _row_limit_out(rows, end, reason)
+
+
+@router.delete("/people/{slack_id}/row-limit")
+def admin_clear_row_limit(slack_id: str, claims: dict = Depends(deps.current_user)):
+    """Remove one person's row limit. The person goes back to the default."""
+    uid = admin.require_admin(claims, "access")
+    if not _valid_principal(slack_id):
+        raise deps._error(400, "bad_request",
+                          "The principal id is not valid. "
+                          "Use a Slack user id or local:<username>.")
+    with db.transaction() as cur:
+        prev = row_limits.remove_override(cur, slack_id)
+        if prev is None:
+            raise deps._error(404, "not_found",
+                              "This person has no row limit of their own.")
+        audit.log_in(cur, None, uid, claims.get("name"), "row_limit_override_removed",
+                     {"principal": slack_id,
+                      "previous_max_rows": prev["max_rows"],
+                      "previous_expires_at": mapping.iso(prev["expires_at"]),
+                      "reason": None})
+    return _row_limit_out(None, None, None)
 
 
 def _blocked_v2(slack_id: str, teams_of: list[dict]) -> list[dict]:

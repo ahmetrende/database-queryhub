@@ -1646,7 +1646,7 @@ function GrantsView({ st, user }) {
         <>
           {bulk && !pagePerson && <BulkGrantPanel st={st} actor={actor} onDone={() => setBulk(false)} />}
           {pagePerson
-            ? <PersonPage st={st} actor={actor} person={pagePerson} onBack={() => setPageHandle(null)} />
+            ? <PersonPage st={st} actor={actor} person={pagePerson} canWrite={canWrite} onBack={() => setPageHandle(null)} />
             : <GraList st={st} actor={actor} canWrite={canWrite} fleet={fleet} fleetErr={fleetErr} onFleetRetry={loadFleet}
                 onFleetRows={(rows) => { setFleet(rows); setFleetErr(null); }} onPage={setPageHandle} />}
           {addPersonOpen && <AddPersonDialog st={st} onClose={() => setAddPersonOpen(false)} onAdded={(p) => setPageHandle(p)} />}

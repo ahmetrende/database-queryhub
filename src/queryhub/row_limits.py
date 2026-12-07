@@ -86,20 +86,56 @@ def get_override(principal_id: str) -> dict | None:
     )
 
 
+# The highest per-person row cap an admin can set. No bot_config key holds a
+# row ceiling: the size cap (`csv_size_mb_ceiling`) is the real backstop, and it
+# stops a wide result long before this count. This limit only stops a typo, such
+# as one zero too many. The largest override in use so far was 500,000 rows.
+OVERRIDE_MAX_ROWS = 1_000_000
+
+
+def default_rows() -> int:
+    """The global row cap (bot_config `max_rows`). It applies to a person with
+    no active override."""
+    return cfg.get_int("max_rows", 1000)
+
+
+_UPSERT = (
+    "INSERT INTO user_row_limit_overrides "
+    "  (slack_user_id, max_rows, expires_at, reason, granted_by) "
+    "VALUES (%s, %s, %s, %s, %s) "
+    "ON CONFLICT (slack_user_id) DO UPDATE SET "
+    "  max_rows = EXCLUDED.max_rows, expires_at = EXCLUDED.expires_at, "
+    "  reason = EXCLUDED.reason, granted_by = EXCLUDED.granted_by, "
+    "  granted_at = now()")
+
+
 def set_override(*, principal_id: str, max_rows: int,
                  expires_at: datetime.datetime | None,
-                 reason: str | None, granted_by: str | None) -> None:
+                 reason: str | None, granted_by: str | None,
+                 cur=None) -> None:
     """Grant / update a user's row-limit override. expires_at=None means no
-    expiry (discouraged — prefer a period)."""
-    db.execute(
-        "INSERT INTO user_row_limit_overrides "
-        "  (slack_user_id, max_rows, expires_at, reason, granted_by) "
-        "VALUES (%s, %s, %s, %s, %s) "
-        "ON CONFLICT (slack_user_id) DO UPDATE SET "
-        "  max_rows = EXCLUDED.max_rows, expires_at = EXCLUDED.expires_at, "
-        "  reason = EXCLUDED.reason, granted_by = EXCLUDED.granted_by, "
-        "  granted_at = now()",
-        (principal_id, max_rows, expires_at, reason, granted_by),
-    )
+    expiry (discouraged — prefer a period).
+
+    Pass `cur` to write inside the caller's transaction, so the caller can
+    write its audit row in the same commit. Without it, the write commits
+    on its own."""
+    params = (principal_id, max_rows, expires_at, reason, granted_by)
+    if cur is not None:
+        cur.execute(_UPSERT, params)
+    else:
+        db.execute(_UPSERT, params)
     log.info("row-limit override set: %s -> %s rows (expires %s) by %s",
              principal_id, max_rows, expires_at, granted_by)
+
+
+def remove_override(cur, principal_id: str) -> dict | None:
+    """Delete a user's override inside the caller's transaction. Returns the
+    deleted row, or None when the user had no override."""
+    cur.execute(
+        "DELETE FROM user_row_limit_overrides WHERE slack_user_id = %s "
+        "RETURNING max_rows, expires_at, reason", (principal_id,))
+    row = cur.fetchone()
+    if row is not None:
+        log.info("row-limit override removed: %s (was %s rows)",
+                 principal_id, row.get("max_rows"))
+    return row

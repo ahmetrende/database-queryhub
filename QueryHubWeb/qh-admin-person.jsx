@@ -146,7 +146,103 @@ function BulkGrantPanel({ st, actor, onDone }) {
   );
 }
 
-function PersonPage({ st, actor, person, onBack }) {
+// ---------- The person's row limit (2026-12-07) ----------
+// A result file stops at bot_config `max_rows` (the default). A super-admin can
+// give one person a higher limit for a period (`user_row_limit_overrides`).
+// Until this block only SQL could set it. The server refuses a value at or
+// below the default (it changes nothing) and above `rowLimitMax`.
+const qhRowsText = (n) => Number(n).toLocaleString('en-US');
+function qhRowLimitDate(iso) {
+  return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+// The line the page shows: "50,000 rows until 7 Mar 2027", "50,000 rows, no
+// end date" or "5,000 rows (default)". An older server sends no default, so
+// the line then says "Default" and shows no number.
+function qhRowLimitSay(eff) {
+  const lim = eff && eff.rowLimitOverride;
+  if (lim && lim.maxRows != null) {
+    return qhRowsText(lim.maxRows) + ' rows' + (lim.expiresAt ? ' until ' + qhRowLimitDate(lim.expiresAt) : ', no end date');
+  }
+  const d = eff && eff.rowLimitDefault;
+  return d != null ? qhRowsText(d) + ' rows (default)' : 'Default';
+}
+// The form state as the editor opens: the current values, or 90 days.
+function qhRowLimitForm(lim) {
+  if (!lim) return { rows: '', ttl: '90', expDate: '', reason: '' };
+  return { rows: String(lim.maxRows), ...expForm(lim.expiresAt), reason: lim.reason || '' };
+}
+// Why Save is off, or null. The same rules as the server.
+function qhRowLimitWhy(f, dflt, max) {
+  const n = /^\d+$/.test(String(f.rows || '').trim()) ? parseInt(f.rows, 10) : NaN;
+  if (!(n >= 1)) return 'Type the number of rows.';
+  if (dflt != null && n <= dflt) return 'Type more than the default, ' + qhRowsText(dflt) + ' rows.';
+  if (max != null && n > max) return 'Type at most ' + qhRowsText(max) + ' rows.';
+  if (expBad(f)) return 'Pick an end date from today on.';
+  if ((f.reason || '').length > 500) return 'Write at most 500 characters in the reason.';
+  return null;
+}
+
+function RowLimitBlock({ st, person, eff, canWrite, onSaved }) {
+  const lim = (eff && eff.rowLimitOverride) || null;
+  const dflt = eff ? eff.rowLimitDefault : null;
+  const max = eff ? eff.rowLimitMax : null;
+  const [f, setF] = usePer(null);           // null = closed
+  const [busy, setBusy] = usePer(false);
+  const [err, setErr] = usePer(null);
+  const [askRemove, setAskRemove] = usePer(false);
+  const why = f ? qhRowLimitWhy(f, dflt, max) : null;
+  const done = (r) => { setBusy(false); setF(null); setAskRemove(false); onSaved(r || {}); };
+  const refused = (e) => { setBusy(false); setErr((e && e.message) || 'QueryHub saved nothing.'); };
+  const save = () => {
+    if (why || busy) return;
+    setBusy(true); setErr(null);
+    Promise.resolve(st.setRowLimit(person.id, { maxRows: parseInt(f.rows, 10), expiresAt: expIso(f), reason: f.reason.trim() || null }))
+      .then(done).catch(refused);
+  };
+  const remove = () => {
+    if (busy) return;
+    setBusy(true); setErr(null);
+    Promise.resolve(st.clearRowLimit(person.id)).then(done).catch(refused);
+  };
+  return (
+    <div className="qh-perlimit">
+      <div className="qh-perappr">
+        <span className="qh-perappr-nw" title={lim && lim.expiresAt ? 'Ends ' + qhFmt(lim.expiresAt) : undefined}>
+          <span className="qh-perappr-k">Row limit</span>{qhRowLimitSay(eff)}</span>
+        {lim && dflt != null && <span className="qh-perappr-nw"><span className="qh-perappr-k">Default</span>{qhRowsText(dflt)} rows</span>}
+        {lim && lim.reason && <span><span className="qh-perappr-k">Reason</span>{lim.reason}</span>}
+        {canWrite && !f && !askRemove && (
+          <span className="qh-perlimit-acts">
+            <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => { setF(qhRowLimitForm(lim)); setErr(null); }}>
+              <PerIcon.edit />{lim ? 'Change row limit' : 'Set a row limit'}</button>
+            {lim && <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => { setAskRemove(true); setErr(null); }}>Remove row limit</button>}
+          </span>
+        )}
+      </div>
+      {askRemove && (
+        <InlineConfirm danger busy={busy} confirmLabel={busy ? 'Removing…' : 'Remove row limit'}
+          say={'Remove the row limit of ' + person.name + '? Their next results stop at the default' + (dflt != null ? ', ' + qhRowsText(dflt) + ' rows' : '') + '.'}
+          onConfirm={remove} onCancel={() => setAskRemove(false)} />
+      )}
+      {f && (
+        <div className="qh-percopy" role="group" aria-label="Row limit">
+          <input className="qh-input qh-input-sm" style={{ width: 120 }} inputMode="numeric" aria-label="Rows"
+            placeholder={max != null ? 'up to ' + qhRowsText(max) : 'rows'}
+            value={f.rows} onChange={e => setF({ ...f, rows: e.target.value.replace(/[^\d]/g, '') })} />
+          <ExpiryPick f={f} defaultDays={180} onChange={p => setF({ ...f, ...p })} />
+          <input className="qh-input qh-input-sm" style={{ minWidth: 200 }} aria-label="Reason" placeholder="Reason (optional)"
+            maxLength={500} value={f.reason} onChange={e => setF({ ...f, reason: e.target.value })} />
+          <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" disabled={busy} onClick={() => { setF(null); setErr(null); }}>Cancel</button>
+          <button type="button" className="qh-btn qh-btn-primary qh-btn-sm" disabled={!!why || busy} title={why || undefined} onClick={save}>
+            {busy ? 'Saving…' : 'Save row limit'}</button>
+        </div>
+      )}
+      {err && <div className="qh-bulk-err" role="alert">{err}</div>}
+    </div>
+  );
+}
+
+function PersonPage({ st, actor, person, onBack, canWrite }) {
   const [eff, setEff] = usePer(null);
   const [failed, setFailed] = usePer(false);
   const [editing, setEditing] = usePer(false);
@@ -193,7 +289,6 @@ function PersonPage({ st, actor, person, onBack }) {
   const resetPrev = () => setPrev(null);
 
   const ap = eff && eff.admin;
-  const cap = eff && eff.rowLimitOverride && eff.rowLimitOverride.maxRows;
   const access = (eff && eff.access) || [];
   const autos = (eff && eff.autoApprove) || [];
   return (
@@ -226,7 +321,7 @@ function PersonPage({ st, actor, person, onBack }) {
         {!eff && !failed && <div className="qh-perload">Resolving…</div>}
         {eff && (
           <>
-            {(ap || cap != null) && (
+            {ap && (
               <div className="qh-perappr">
                 {ap && <span><span className="qh-perappr-k">Approver</span>{ap.superAdmin
                   ? 'Super-admin — every tier, every target'
@@ -238,9 +333,10 @@ function PersonPage({ st, actor, person, onBack }) {
                     // unlimited approval rights.
                     ap.scopeTargetsAll ? 'every target'
                       : (ap.scopeTargets && ap.scopeTargets.length ? ap.scopeTargets.join(', ') : 'no targets — this scope approves nothing'))}</span>}
-                {cap != null && <span className="qh-perappr-nw"><span className="qh-perappr-k">Row cap</span>{cap.toLocaleString()} rows</span>}
               </div>
             )}
+            <RowLimitBlock st={st} person={person} eff={eff} canWrite={!!canWrite}
+              onSaved={(r) => setEff(e => ({ ...e, ...r }))} />
             <div className="qh-perlist">
               {access.map(t => {
                 const src = perSource(t);
@@ -417,4 +513,6 @@ function PersonAccessView({ st, actor, initial }) {
 
 // PersonPage and BulkGrantPanel (2026-11-13): the Grants list (layout A) opens a
 // person's page and the several-people form without the card grid.
-Object.assign(window, { PersonAccessView, PersonPage, BulkGrantPanel });
+Object.assign(window, { PersonAccessView, PersonPage, BulkGrantPanel,
+  // The person's row limit (2026-12-07).
+  RowLimitBlock, qhRowLimitSay, qhRowLimitForm, qhRowLimitWhy });

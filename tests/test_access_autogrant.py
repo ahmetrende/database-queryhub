@@ -51,6 +51,9 @@ def _ordinary_target(monkeypatch):
     file gets the same answer instead of a confusing connection error."""
     monkeypatch.setattr("queryhub.grants.control_plane_target_ids",
                         lambda: set())
+    # No team grant unless a test says so (it would read the database).
+    monkeypatch.setattr("queryhub.teams.effective_grant_for_user",
+                        lambda uid, tid: None)
 
 
 class FakeConn:
@@ -269,3 +272,48 @@ def test_the_upsert_names_expires_at(monkeypatch, audit_calls):
     ar.decide(13, "approved", "U0EXAMPLE99", "admin", None)
     upsert = conn.sql_containing("INSERT INTO user_target_grants")[0]
     assert "expires_at = EXCLUDED.expires_at" in upsert    # FakeConn folds spaces
+
+
+def _team(monkeypatch, mode, dbs=None):
+    monkeypatch.setattr(
+        "queryhub.teams.effective_grant_for_user",
+        lambda uid, tid: {"mode": mode, "allowed_databases": set(dbs) if dbs else None,
+                          "source": "team"})
+
+
+def test_a_team_grant_that_covers_the_request_writes_no_personal_grant(monkeypatch, audit_calls):
+    # A pod with RW on all databases, a request for RO: a personal RO grant
+    # would beat the team grant and lower the access.
+    _team(monkeypatch, "rw")
+    conn = FakeConn([dict(ROW), None])
+    _wire(monkeypatch, conn)
+    ag = ar.decide(13, "approved", "U0EXAMPLE99", "admin", None)["auto_grant"]
+    assert ag["applied"] is False and ag["reason"] == "team_covers"
+    assert ag["mode"] == "rw" and ag["databases"] is None
+    assert not conn.sql_containing("INSERT INTO user_target_grants")
+
+
+def test_a_lower_team_tier_still_gets_the_personal_grant(monkeypatch, audit_calls):
+    _team(monkeypatch, "ro")
+    conn = FakeConn([dict(ROW, requested_tier="rw"), None])
+    _wire(monkeypatch, conn)
+    ag = ar.decide(13, "approved", "U0EXAMPLE99", "admin", None)["auto_grant"]
+    assert ag["applied"] is True and ag["mode"] == "rw"
+
+
+def test_a_team_grant_on_other_databases_does_not_cover(monkeypatch, audit_calls):
+    _team(monkeypatch, "rw", dbs=["other_db"])
+    conn = FakeConn([dict(ROW, database_name="shipping_service"), None])
+    _wire(monkeypatch, conn)
+    ag = ar.decide(13, "approved", "U0EXAMPLE99", "admin", None)["auto_grant"]
+    assert ag["applied"] is True
+
+
+def test_a_personal_grant_keeps_the_old_path(monkeypatch, audit_calls):
+    # The person already holds an active personal grant: the team check does
+    # not run, so the same-tier merge still happens.
+    _team(monkeypatch, "rw")
+    conn = FakeConn([dict(ROW), _grant(mode="ro")])
+    _wire(monkeypatch, conn)
+    ag = ar.decide(13, "approved", "U0EXAMPLE99", "admin", None)["auto_grant"]
+    assert ag["applied"] is True and ag["reason"] == "granted"

@@ -27,6 +27,15 @@ from queryhub.slack_app import handlers
 from queryhub.web import routes_admin as ra
 
 
+@pytest.fixture(autouse=True)
+def _no_team_grant(monkeypatch):
+    """`_auto_grant` asks whether a team grant already covers the request,
+    which reads the database. These tests have none."""
+    monkeypatch.setattr("queryhub.teams.effective_grant_for_user",
+                        lambda uid, tid: None)
+
+
+
 def _flat(text: str) -> str:
     """Source or SQL with the quotes and the extra spaces removed."""
     return re.sub(r'["\s]+', " ", text)
