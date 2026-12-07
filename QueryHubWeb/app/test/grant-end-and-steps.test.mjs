@@ -263,7 +263,7 @@ test('the Steps CSS keeps its columns together and uses real tokens', () => {
   assert.doesNotMatch(html, /var\(\s*--qh-sans/);
   assert.match(rule('.qh-steps'), /font-family:\s*var\(--font-sans\)/);
   assert.match(rule('.qh-step-time'), /font-family:\s*var\(--qh-mono\)/);
-  assert.match(rule('.qh-step'), /grid-template-columns:\s*max-content 24px 72px minmax\(0, 250px\) max-content/);
+  assert.match(rule('.qh-step'), /grid-template-columns:\s*max-content 24px 72px minmax\(0, 440px\) max-content/);
   // Every custom property the Steps rules read exists in the tokens or the page.
   const a = html.indexOf('.qh-steps {'), b = html.indexOf('/* Bell menu footer');
   const known = tokensCss() + html;
@@ -301,6 +301,6 @@ test('the mock seeds all four end states and a timeline for each status', () => 
   assert.match(fn, /Date\.now\(\) - 3 \* day/);
   assert.match(fn, /return null/);
   assert.match(m, /grantEndsAt: mockGrantEnd\(/);
-  assert.match(m, /return \{ \.\.\.s, timeline: mockTimeline\(rec, s\) \}/);
+  assert.match(m, /return \{ \.\.\.s, messages: mockTagSteps\(s\.messages\), timeline: mockTimeline\(rec, s\) \}/);
   for (const w of ['sent', 'decided', 'started', 'finished']) assert.match(m, new RegExp("step: '" + w + "'"));
 });

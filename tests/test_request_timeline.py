@@ -186,3 +186,41 @@ def test_the_detail_route_serves_the_timeline(web, monkeypatch):
 
 def test_the_history_list_mapping_has_no_timeline():
     assert "timeline" not in inspect.getsource(mapping.history_entry)
+
+
+def test_finished_detail_names_the_statements():
+    # The finished row carries what ran, so the Messages tab does not list the
+    # "N statements executed" line a second time.
+    notes = {"statements": [{"leading": "GRANT"}, {"leading": "GRANT"},
+                            {"leading": "DO"}]}
+    tl = mapping.timeline(_by_sam(status="completed", executed_at=T2,
+                                  completed_at=T3, run_notes=notes))
+    assert tl[3]["detail"] == "2 GRANT, DO"
+
+
+def test_auto_approval_detail_is_the_basis():
+    row = _row(status="completed", decided_at=T1, executed_at=T2,
+               completed_at=T3, decided_by_slack_id="AUTO")
+    audits = [{"action": "auto_approved_super",
+               "details": {"tier": "ddl", "reason": "super-admin full access"}}]
+    tl = mapping.timeline(row, audits)
+    assert tl[1]["by"] == "QueryHub"
+    assert tl[1]["detail"] == mapping.auto_approval(row, audits)["basis"]
+    assert tl[1]["detail"]
+
+
+def test_messages_tag_the_lines_the_timeline_shows():
+    notes = {"statements": [{"leading": "SELECT"}]}
+    row = _row(status="completed", decided_at=T1, executed_at=T2,
+               completed_at=T3, decided_by_slack_id="AUTO", run_notes=notes)
+    msgs = mapping.status_messages(row)
+    steps = [m.get("step") for m in msgs]
+    assert steps[:3] == ["sent", "decided", "started"]
+    assert steps[-1] == "finished"
+    # A server notice has no step: it stays a message.
+    notes["notices"] = [{"severity": "NOTICE", "text": "hello", "i": 1}]
+    msgs = mapping.status_messages(_row(status="completed", decided_at=T1,
+                                        executed_at=T2, completed_at=T3,
+                                        decided_by_slack_id="AUTO",
+                                        run_notes=notes))
+    assert [m for m in msgs if "hello" in m["text"]][0].get("step") is None

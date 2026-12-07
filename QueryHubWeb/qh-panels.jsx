@@ -2150,7 +2150,7 @@ function RequestAutoApproveModal({ conns, onClose, onSubmit, load }) {
 }
 
 // ---------- Bottom results panel ----------
-function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDba, runMs, onExport, plan, onToast, colMeta, reqId, unmasked, conn, onStatement, ranOn, pending, onWithdraw, outcome, endNote, onResubmit, slackEnabled, timeline, sourceSql, ranSchema, pkOf, fkOf, refsOf, onOpenSql, problems, onProblem, lintOn, onFixAi }) {
+function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDba, runMs, onExport, plan, onToast, colMeta, reqId, unmasked, conn, onStatement, ranOn, pending, onWithdraw, outcome, endNote, onResubmit, slackEnabled, timeline, classification, rowCount, sourceSql, ranSchema, pkOf, fkOf, refsOf, onOpenSql, problems, onProblem, lintOn, onFixAi }) {
   const [exp, setExp] = React.useState(false);
   // The sorted and filtered view of the grid (2026-12-06, IdP parity). Copy CSV
   // and Copy all as copy those rows, as the grid menu does. It counts only
@@ -2225,7 +2225,7 @@ function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDb
                 {label}
                 {pos && <span className="qh-res-count">{stN}/{stCount}</span>}
                 {pos && on && <svg className="qh-res-cv" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6"/></svg>}
-                {id === 'messages' && messages.length > 0 && <span className="qh-res-count">{messages.length}</span>}
+                {id === 'messages' && qhMessagesCount(messages, timeline) > 0 && <span className="qh-res-count">{qhMessagesCount(messages, timeline)}</span>}
                 {id === 'problems' && probs.length > 0 && (
                   <span className={'qh-res-count' + (probs.some(p => p.level === 'error') ? ' is-err' : probs.some(p => p.level === 'warn') ? ' is-warn' : '')}>{probs.length}</span>
                 )}
@@ -2374,7 +2374,7 @@ function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDb
         {tab === 'results' && !result && !pending && status === 'rejected' && qhOutcomeInfo(outcome) && <EndedCard outcome={outcome} note={endNote} onResubmit={onResubmit} />}
         {tab === 'results' && !(!result && (pending || (status === 'rejected' && qhOutcomeInfo(outcome)))) && <ResultsView key={'st' + stN} result={result} status={status} onToast={onToast} colMeta={colMeta} unmasked={unmasked} engineId={qhEngineId(conn && conn.engine)} sourceSql={stSql} ranSchema={ranSchema} pkOf={pkOf} fkOf={fkOf} refsOf={refsOf} onOpenSql={onOpenSql} onView={(v) => { viewRef.current = v; }} />}
         {tab === 'plan' && <PlanView plan={plan} />}
-        {tab === 'messages' && <MessagesView messages={messages} timeline={timeline} />}
+        {tab === 'messages' && <MessagesView messages={messages} timeline={timeline} reqId={reqId} classification={classification} rowCount={rowCount} />}
         {tab === 'problems' && <ProblemsView problems={probs} onPick={onProblem} lintOn={lintOn} />}
         {tab === 'audit' && <RunAuditView audit={audit} />}
       </div>
@@ -3481,33 +3481,37 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
 // The step list sits under the first line and above the rest (2026-10-24). It
 // renders nothing when the server sends no timeline or an empty one. Each row
 // has the same columns as a Messages line: the clock, then a dot, the step,
-// what happened and the wait since the step before (2026-10-31).
-function StepsList({ timeline }) {
-  const rows = qhTimelineRows(timeline);
+// what happened and the wait since the step before (2026-10-31). With `rows`
+// and `head` (2026-12-07) it is the one list of the Messages tab: the head
+// names the day and the request, and each row carries its detail.
+function StepsList({ timeline, rows: given, head }) {
+  const rows = given || qhTimelineRows(timeline);
   if (!rows.length) return null;
   const total = qhTimelineTotal(rows);
   return <div className="qh-steps" role="list" aria-label="Steps">
     <div className="qh-steps-head">
-      <span className="qh-steps-title">Steps</span>
+      <span className="qh-steps-title">{head || 'Steps'}</span>
       {total && <span className="qh-steps-total">{total}</span>}
     </div>
     {rows.map(r => (
       <div key={r.key} role="listitem" data-step={r.step}
         className={'qh-step' + (r.strong ? ' is-last' : '') + (r.tone ? ' tone-' + r.tone : '')}>
-        <time className="qh-step-time" dateTime={r.at || undefined} title={r.ago}>{r.time}</time>
+        <time className="qh-step-time" dateTime={r.at || undefined} title={r.clock && r.clock !== r.time ? r.time + (r.ago ? ' (' + r.ago + ')' : '') : r.ago}>{r.clock || r.time}</time>
         <span className="qh-step-rail" aria-hidden="true"><span className="qh-step-dot" /></span>
         <span className="qh-step-word">{r.label}</span>
         <span className="qh-step-what">
           {r.outcome && <span className={'qh-step-outcome' + (r.tone ? ' tone-' + r.tone : '')}>{r.outcome}</span>}
           {r.outcome && r.by && ' '}
           {r.by && <span className="qh-step-by">by {r.by}</span>}
+          {r.detail && (r.outcome || r.by) && ' '}
+          {r.detail && <span className="qh-step-detail">{(r.outcome || r.by ? '· ' : '') + r.detail}</span>}
         </span>
         <span className="qh-step-gap" title={r.gapTitle}>{r.gap ? '+' + r.gap : ''}</span>
       </div>
     ))}
   </div>;
 }
-function MessagesView({ messages, timeline }) {
+function MessagesView({ messages, timeline, reqId, classification, rowCount }) {
   const hasSteps = qhTimelineRows(timeline).length > 0;
   if (!messages.length && !hasSteps) return <div className="qh-empty"><div>No messages.</div></div>;
   const line = (m, i) => (
@@ -3516,6 +3520,17 @@ function MessagesView({ messages, timeline }) {
       <span className="qh-msg-text">{m.text}</span>
     </div>
   );
+  const split = qhMessagesSplit(messages);
+  if (hasSteps && split.tagged) {
+    // One list (2026-12-07): the steps carry what the tagged lines said, and
+    // only the lines that the steps do not show stay below them.
+    const rows = qhStepRows(timeline, split.details, rowCount);
+    return <div className="qh-msgs">
+      <StepsList rows={rows} head={qhStepsHead(rows, reqId, classification)} />
+      {split.rest.length > 0 && <div className="qh-msgs-sub">Messages</div>}
+      {split.rest.map((m, i) => line(m, i))}
+    </div>;
+  }
   return <div className="qh-msgs">
     {messages.slice(0, 1).map((m, i) => line(m, i))}
     <StepsList timeline={timeline} />

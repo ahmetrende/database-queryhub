@@ -2038,9 +2038,20 @@ function mockTimelineSteps(rec, s) {
   }
   return out;
 }
+// MOCK of the server's `step` tags (mapping.status_messages): a line that the
+// timeline shows says which step it belongs to.
+const MOCK_STEP_TAGS = [[/^Submitted /, 'sent'], [/^(Auto-approved by|Approved by) /, 'decided'],
+  [/^(Execution started|Running on )/, 'started'], [/^Ran on a read replica/, 'started', true],
+  [/^(\d[\d,]* rows? in |Done |Completed in |\d+ statements? executed)/, 'finished']];
+function mockTagSteps(messages) {
+  return (messages || []).map(m => {
+    const hit = MOCK_STEP_TAGS.find(([re]) => re.test(String(m && m.text || '')));
+    return hit ? { ...m, step: hit[1], ...(hit[2] ? { detail: true } : {}) } : m;
+  });
+}
 function statusOf(rec) {
   const s = statusOfBase(rec);
-  return { ...s, timeline: mockTimeline(rec, s) };
+  return { ...s, messages: mockTagSteps(s.messages), timeline: mockTimeline(rec, s) };
 }
 function statusOfBase(rec) {
   if (rec.seed) return seededStatus(rec);
@@ -4519,10 +4530,12 @@ function qhScheduleToISO(when, now) {
 //                           super-admin gets no `credentials`,
 //                           `secretsProvider` or `notes`.
 //   GET /admin/people       `lastQueryAt` (null: never sent a query).
-//   mask exemptions         `audience` (everyone, super, dba, team),
-//                           `audienceTeamId`, `audienceTeamName`, `expiresAt`,
-//                           `expired`. POST and PATCH take `expiresAt` and
-//                           `audience` as a string or {kind, teamId}.
+//   mask exemptions         `audience` (everyone, super, dba, team, people),
+//                           `audienceTeamId`, `audienceTeamName`,
+//                           `audienceUserIds`, `audienceUserNames` (parallel,
+//                           null = unknown person), `expiresAt`, `expired`.
+//                           POST and PATCH take `expiresAt` and `audience` as
+//                           a string, {kind, teamId} or {kind, userIds}.
 // Each branch a screen draws has a row: healthy, failing with an error, not
 // checked, a replica in and out of rotation, each audience, an exemption that
 // ended, one that ends soon, one with no end, a person with and without a query.
@@ -4577,14 +4590,21 @@ function qhScheduleToISO(when, now) {
     const set = (id, v) => { const r = ADMIN.mask.find(x => x.id === id); if (r) Object.assign(r, v); };
     set('mx_2', { audience: 'dba' });
     if (team) set('mx_5', { audience: 'team', audienceTeamId: String(team.id) });
+    // Two invented people from the mock People list.
+    const ppl = (ADMIN.people || []).slice(0, 2).map(personSlackId);
+    if (ppl.length) set('mx_4', { audience: 'people', audienceUserIds: ppl });
     set('mx_6', { expiresAt: ahead(6) });
     set('mx_7', { expiresAt: ahead(40) });
     set('mx_8', { expiresAt: ago(60 * 24 * 3) });
   };
+  const personSlackId = (p) => String(p.slackId || p.id);
+  const personName = (id) => { const p = (ADMIN.people || []).find(x => personSlackId(x) === String(id)); return p ? p.name : null; };
   const teamName = (id) => { const t = (ADMIN.teams || []).find(x => String(x.id) === String(id)); return t ? t.name : null; };
   const wire = (r) => ({ ...r, audience: r.audience || 'everyone',
     audienceTeamId: r.audience === 'team' && r.audienceTeamId != null ? String(r.audienceTeamId) : null,
     audienceTeamName: r.audience === 'team' ? teamName(r.audienceTeamId) : null,
+    audienceUserIds: r.audience === 'people' ? (r.audienceUserIds || []).slice() : null,
+    audienceUserNames: r.audience === 'people' ? (r.audienceUserIds || []).map(personName) : null,
     expiresAt: r.expiresAt || null, expired: !!r.expiresAt && Date.parse(r.expiresAt) <= Date.now() });
   const list0 = qhApi.adminMaskExemptions;
   qhApi.adminMaskExemptions = () => { decorate(); return list0().then(r => ({ ...r, exemptions: (r.exemptions || []).map(wire) })); };
@@ -4593,10 +4613,20 @@ function qhScheduleToISO(when, now) {
   const audienceOf = (v) => {
     const kind = String((v && typeof v === 'object' ? v.kind : v) || '').trim().toLowerCase();
     const teamId = v && typeof v === 'object' && v.teamId != null && v.teamId !== '' ? String(v.teamId) : null;
-    if (['everyone', 'super', 'dba', 'team'].indexOf(kind) < 0) return { err: 'audience must be everyone, super, dba or team.' };
+    if (['everyone', 'super', 'dba', 'team', 'people'].indexOf(kind) < 0) return { err: 'audience must be everyone, super, dba, team or people.' };
     if (kind !== 'team' && teamId) return { err: 'teamId is only for the team audience.' };
     if (teamId && !teamName(teamId)) return { err: 'No team with id ' + teamId + '.', status: 404 };
-    return { kind, teamId };
+    const rawIds = v && typeof v === 'object' ? v.userIds : undefined;
+    if (kind !== 'people' && rawIds !== undefined) return { err: 'userIds is only for the people audience.' };
+    // On a PATCH, people with no userIds keeps the row's people (null here).
+    let userIds = null;
+    if (kind === 'people' && rawIds !== undefined) {
+      if (!Array.isArray(rawIds) || !rawIds.length) return { err: 'A people audience needs at least one user id.' };
+      userIds = [...new Set(rawIds.map(String))];
+      const unknown = userIds.find(id => !personName(id));
+      if (unknown) return { err: 'No person with user id ' + unknown + '.', status: 404 };
+    }
+    return { kind, teamId, userIds };
   };
   const pastEnd = (v) => !!v && !(Date.parse(v) > Date.now());
   const bad = (msg, status) => mockDelay(() => mockFail(msg, status || 400, status === 404 ? 'not_found' : 'bad_request'), 120);
@@ -4607,11 +4637,12 @@ function qhScheduleToISO(when, now) {
     const aud = audienceOf((b && b.audience) || 'everyone');
     if (aud.err) return bad(aud.err, aud.status);
     if (aud.kind === 'team' && !aud.teamId) return bad('A team audience needs teamId: {"kind": "team", "teamId": ...}.');
+    if (aud.kind === 'people' && !aud.userIds) return bad('A people audience needs userIds: {"kind": "people", "userIds": [...]}.');
     if (pastEnd(b.expiresAt)) return bad('expiresAt is in the past. Send a later time, or null for no end.');
     const { expiresAt, ...rest } = b;
     return add0({ ...rest, audience: aud.kind === 'super' ? 'super' : 'everyone' }).then(row => {
       const r = ADMIN.mask.find(x => x.id === row.id) || row;
-      Object.assign(r, { audience: aud.kind, audienceTeamId: aud.teamId, expiresAt: expiresAt || null });
+      Object.assign(r, { audience: aud.kind, audienceTeamId: aud.teamId, audienceUserIds: aud.userIds, expiresAt: expiresAt || null });
       return wire(r);
     });
   };
@@ -4635,8 +4666,12 @@ function qhScheduleToISO(when, now) {
         // A team sent without its id keeps the team the row names.
         const teamId = aud.kind === 'team' ? (aud.teamId || (r.audience === 'team' ? r.audienceTeamId : null)) : null;
         if (aud.kind === 'team' && !teamId) return mockFail('A team audience needs teamId: {"kind": "team", "teamId": ...}.', 400, 'bad_request');
-        if (aud.kind !== (r.audience || 'everyone') || String(teamId || '') !== String(r.audienceTeamId || '')) {
-          Object.assign(r, { audience: aud.kind, audienceTeamId: teamId }); moved = true;
+        // People sent without userIds keep the people the row names.
+        const userIds = aud.kind === 'people' ? (aud.userIds || (r.audience === 'people' ? r.audienceUserIds : null)) : null;
+        if (aud.kind === 'people' && !userIds) return mockFail('A people audience needs userIds: {"kind": "people", "userIds": [...]}.', 400, 'bad_request');
+        const sameIds = (userIds || []).slice().sort().join(',') === ((r.audience === 'people' ? r.audienceUserIds : null) || []).slice().sort().join(',');
+        if (aud.kind !== (r.audience || 'everyone') || String(teamId || '') !== String(r.audienceTeamId || '') || !sameIds) {
+          Object.assign(r, { audience: aud.kind, audienceTeamId: teamId, audienceUserIds: userIds }); moved = true;
         }
       }
       if (hasExp && (r.expiresAt || null) !== exp) { r.expiresAt = exp; moved = true; }

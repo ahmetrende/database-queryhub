@@ -687,3 +687,24 @@ def test_a_fold_two_colleagues_share_resolves_to_neither(monkeypatch):
                         lambda *a, **k: [{"name": "Ali \u015eah\u0131n"},
                                          {"name": "Ali \u015eahin"}])
     assert people_mod.display_names(["Ali Sahin"]) == {}
+
+
+def test_classification_reads_keyword_after_comments():
+    # A script that starts each statement with a comment line showed "--"
+    # as the keyword.
+    c = mapping.classification_of("-- header\nSELECT 1;\n-- next\nSELECT 2")
+    assert [s["kw"] for s in c["statements"]] == ["SELECT", "SELECT"]
+
+
+def test_classification_super_admin_do_block_is_ddl():
+    # Request 20209: a super-admin's DO block ran at DDL, but the Messages
+    # line said "Classified as RO" because the block analysis refused it.
+    sql = "-- setup\nDO $$ BEGIN RAISE NOTICE 'x'; END $$"
+    c = mapping.classification_of(sql, unrestricted=True)
+    assert c["tier"] == "DDL"
+    assert c["statements"] == [{"kw": "DO", "tier": "DDL"}]
+
+
+def test_classification_stored_tier_wins():
+    c = mapping.classification_of("DO $$ BEGIN NULL; END $$", tier="ddl")
+    assert c["tier"] == "DDL"

@@ -11,6 +11,10 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Upgrading
 
+- **Apply migration 230 before you restart.** It adds
+  `pii_masking_exemptions.audience_user_ids` and allows the audience `people`. A CHECK
+  constraint requires the ids for that audience and forbids them for every other one.
+  Existing rows keep their audience.
 - **Apply migration 229 before you restart.** It adds the `target_database_team` table,
   three columns on `role_assignment` (`all_databases`, `scope_database_name`,
   `excluded_databases`), four CHECK constraints, a rebuilt `role_assignment_live_uq` and
@@ -45,6 +49,21 @@ frontend and the endpoints it calls are explicitly outside it.
   is off on every install, so a deploy never opens the door.
 
 ### Changed
+
+- **The Messages tab shows each step once.** A head line names the day, the request, the
+  tier and the statement count. Each step row carries its detail: the reason for an
+  automatic approval, the replica, the statements and the row count. Under the steps stay
+  only the lines the steps do not show: notices, warnings, errors, masking. The server
+  adds `step` (and `detail: true`) to the messages of `GET /api/queries/{id}` and
+  `detail` to its `timeline` steps. Both are additive. `classification` now reads the
+  keyword after comments and uses the stored tier, so a DDL script no longer reads as RO.
+
+  | Before | After |
+  |---|---|
+  | ![Messages tab with the steps and the same events again as log lines](docs/whatsnew/messages-tab-before.png) | ![Messages tab with one list of steps and the date at the top](docs/whatsnew/messages-tab-after.png) |
+
+- **Requests and approvals shows a checkbox only where a batch is possible.** Run manually,
+  access, window and DDL rows have none.
 
 - **An access request names one database, or asks for all of them.** The web form and
   the Slack form refuse a request with no database. A new "All databases" option asks for
@@ -258,6 +277,16 @@ frontend and the endpoints it calls are explicitly outside it.
   on, an exact alias resolves again. The default is `off`. Migration 197 seeds the key.
 
 ### Added
+
+- **A masking exemption can name specific people.** The "Who" setting has a fifth option,
+  "specific people", with a type-to-filter list of people. Only those people see the
+  column unmasked. Everyone else keeps the mask. The admin API takes
+  `{"kind": "people", "userIds": [...]}` and returns `audienceUserIds` with
+  `audienceUserNames`. The DM to admins names the people.
+
+  | Before | After |
+  |---|---|
+  | ![The Who setting with four options: everyone, admins only, super-admins only and one team](docs/whatsnew/mask-people-before.png) | ![The Who setting with a fifth option, specific people, and two picked people](docs/whatsnew/mask-people-after.png) |
 
 - **A fleet run shows all results as one table.** "By database | All results" shows on
   a fleet run with at least one result. "All results" lists server, database, then every

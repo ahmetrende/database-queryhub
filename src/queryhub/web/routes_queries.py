@@ -408,7 +408,9 @@ def submit_query(body: QueryIn, request: Request,
     resp = {
         "id": str(row["id"]),
         "status": mapping.status_to_web(row["status"]),
-        "classification": mapping.classification_of(prep.query),
+        "classification": mapping.classification_of(
+            prep.query, engine=t.engine,
+            tier=getattr(prep, "required_mode", None)),
         "pii": mapping.pii_preview(prep.query),
         "decision": "auto_approve" if outcome.auto_approved else "needs_approval",
         "createdAt": mapping.iso(row["created_at"]),
@@ -1337,7 +1339,9 @@ def query_status(request_id: int, claims: dict = Depends(deps.current_user)):
         "seenAt": mapping.iso(row.get("requester_seen_at")),
         "status": mapping.status_to_web(row["status"]),
         "awaitingDba": mapping.awaiting_dba(row["status"]),
-        "classification": mapping.classification_of(row["query"]),
+        "classification": mapping.classification_of(
+            row["query"], engine=row.get("engine") or "postgres",
+            tier=row.get("required_tier")),
         "approver": mapping.approver_label(row.get("decided_by_slack_id"),
                                            row.get("decided_by_name"),
                                            people.display_name, claims["sub"]),

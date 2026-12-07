@@ -170,6 +170,8 @@ def test_screen_sends_the_end_and_the_audience_the_routes_read():
     assert "expiresAt: expIso(f.exp)" in src
     assert "patch.expiresAt = expIso(f.exp)" in src
     assert "{ kind: 'team', teamId: f.audienceTeamId }" in src
+    # Migration 230: a people audience goes out as {kind, userIds}.
+    assert "{ kind: 'people', userIds: " in src
     for model in (routes_admin.MaskExemptionIn, routes_admin.MaskPatchIn):
         assert {"expiresAt", "audience"} <= set(model.model_fields)
-    assert set(routes_admin.MaskAudienceIn.model_fields) == {"kind", "teamId"}
+    assert set(routes_admin.MaskAudienceIn.model_fields) == {"kind", "teamId", "userIds"}

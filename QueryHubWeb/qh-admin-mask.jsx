@@ -85,30 +85,81 @@ const MX_AUDIENCES = [
   ['dba', 'admins only', 'Anyone with an admin role, super-admins too.'],
   ['super', 'super-admins only', 'Everyone else still gets the mask.'],
   ['team', 'one team', 'Only the members of the team you pick.'],
+  ['people', 'specific people', 'Only the people you pick. Everyone else keeps full masking.'],
 ];
-// One key per audience: two teams are two audiences.
-const mxAudKey = (e) => (e.audience === 'team' ? 'team:' + (e.audienceTeamId == null ? '' : String(e.audienceTeamId)) : (e.audience || 'everyone'));
-const mxAudFromKey = (k) => (String(k).indexOf('team:') === 0 ? { audience: 'team', audienceTeamId: String(k).slice(5) } : { audience: k || 'everyone', audienceTeamId: '' });
+// The people of a `people` audience, as Slack user ids. Sorted and unique, so
+// the same set is always the same key.
+const mxAudIds = (e) => (e && e.audience === 'people' && Array.isArray(e.audienceUserIds)
+  ? [...new Set(e.audienceUserIds.map(String))].sort() : []);
+// One key per audience: two teams are two audiences, and so are two sets of people.
+const mxAudKey = (e) => (e.audience === 'team' ? 'team:' + (e.audienceTeamId == null ? '' : String(e.audienceTeamId))
+  : e.audience === 'people' ? 'people:' + mxAudIds(e).join(',')
+    : (e.audience || 'everyone'));
+const mxAudFromKey = (k) => {
+  const s = String(k);
+  if (s.indexOf('team:') === 0) return { audience: 'team', audienceTeamId: s.slice(5), audienceUserIds: [] };
+  if (s.indexOf('people:') === 0) return { audience: 'people', audienceTeamId: '', audienceUserIds: s.slice(7) ? s.slice(7).split(',') : [] };
+  return { audience: k || 'everyone', audienceTeamId: '', audienceUserIds: [] };
+};
 // The audience in words. A team is named by the row, then by the team list,
-// then by its id. A value this screen does not know is printed as it came.
-function mxAudText(e, teams) {
+// then by its id. A person is named by the row, then by the people list, then
+// by the Slack id. A value this screen does not know is printed as it came.
+function mxAudText(e, teams, people) {
   const a = (e && e.audience) || 'everyone';
   if (a === 'team') {
     const t = (teams || []).find(x => String(x.id) === String(e.audienceTeamId));
     const name = e.audienceTeamName || (t && t.name);
     return name ? 'team ' + name : (e.audienceTeamId ? 'team #' + e.audienceTeamId : 'one team');
   }
+  if (a === 'people') {
+    const ids = Array.isArray(e.audienceUserIds) ? e.audienceUserIds : [];
+    if (!ids.length) return 'specific people';
+    const names = ids.map((id, i) => {
+      const own = Array.isArray(e.audienceUserNames) ? e.audienceUserNames[i] : null;
+      return own || mxPersonName(people, id) || String(id);
+    });
+    return 'people: ' + (names.length > 3 ? names.slice(0, 3).join(', ') + ' and ' + (names.length - 3) + ' more' : names.join(', '));
+  }
   const o = MX_AUDIENCES.find(x => x[0] === a);
   return o ? o[1] : a;
 }
+// The Slack user id of a People row. The server's own id field is the fallback.
+const mxPersonId = (p) => String((p && (p.slackId || p.id)) || '');
+function mxPersonName(people, id) {
+  const p = (people || []).find(x => mxPersonId(x) === String(id));
+  return p ? (p.name || p.handle || null) : null;
+}
 // Whether audience key `a` holds every reader of audience key `b`. An edit
 // whose new audience sits inside the old one narrows. Every other change widens.
+// A set of people holds another set when it is a superset. It never holds a
+// team, admins or super-admins: this screen cannot prove who is in those.
 function mxAudCovers(a, b) {
   if (a === b || a === 'everyone') return true;
+  if (a.indexOf('people:') === 0 && b.indexOf('people:') === 0) {
+    const have = a.slice(7).split(',');
+    return b.slice(7).split(',').every(id => id === '' || have.indexOf(id) >= 0);
+  }
   return a === 'dba' && b === 'super';
 }
-// What the wire takes: the plain string, or {kind, teamId} for a team.
-const mxAudBody = (f) => (f.audience === 'team' ? { kind: 'team', teamId: f.audienceTeamId } : f.audience);
+// What the wire takes: the plain string, {kind, teamId} for a team, or
+// {kind, userIds} for people.
+const mxAudBody = (f) => (f.audience === 'team' ? { kind: 'team', teamId: f.audienceTeamId }
+  : f.audience === 'people' ? { kind: 'people', userIds: mxAudIds({ audience: 'people', audienceUserIds: f.audienceUserIds }) }
+    : f.audience);
+// The audience fields of a form, shaped like a stored row. `userNames` is the
+// id-to-name map the form keeps for the chips.
+const mxFormAud = (f) => {
+  const ids = Array.isArray(f.audienceUserIds) ? f.audienceUserIds : [];
+  return { audience: f.audience, audienceTeamId: f.audienceTeamId, audienceUserIds: f.audience === 'people' ? ids : null,
+    audienceUserNames: f.audience === 'people' ? ids.map(id => (f.userNames && f.userNames[id]) || null) : null };
+};
+// The audience fields of a stored row, as the form starts with them.
+const mxRowAud = (e) => {
+  const ids = Array.isArray(e.audienceUserIds) ? e.audienceUserIds.map(String) : [];
+  const userNames = {};
+  ids.forEach((id, i) => { const n = Array.isArray(e.audienceUserNames) ? e.audienceUserNames[i] : null; if (n) userNames[id] = n; });
+  return { audience: e.audience || 'everyone', audienceTeamId: e.audienceTeamId == null ? '' : String(e.audienceTeamId), audienceUserIds: ids, userNames };
+};
 
 // The end of an exemption. `expired` is the server's word. The clock decides
 // only for a row whose end passed after the list was read.
@@ -138,12 +189,12 @@ function mxWidens(b, a) {
 }
 
 // The settings in a few words each — the summary that replaces asking.
-function mxSummary(e, teams) {
+function mxSummary(e, teams, people) {
   const end = mxEndState(e);
   return [
     e.strength === 'full' ? 'Values not checked' : 'Values still checked',
     e.survivesJoin ? 'stays exempt in joins' : 're-masked on joins',
-    mxAudText(e, teams),
+    mxAudText(e, teams, people),
     end.kind === 'none' ? 'no end date' : (end.kind === 'ended' ? 'ended ' : 'ends ') + mxDay(e.expiresAt),
   ].join(' · ');
 }
@@ -175,7 +226,7 @@ const mxNormShort = (n) => [
 // What differs from the norm, and nothing else. Absence of a chip is information.
 // The end chip is the exception that proves it: a date is never the norm, so a
 // row with an end always says when. "No end date" chips only where most rows end.
-function MxFlags({ e, norms, teams }) {
+function MxFlags({ e, norms, teams, people }) {
   const n = norms || MX_NORM0;
   const wide = mxWide(e.scope);
   const end = mxEndState(e);
@@ -195,7 +246,9 @@ function MxFlags({ e, norms, teams }) {
         ? <span className="qh-mxchip is-aud" title="Anyone with an admin role sees it unmasked, super-admins too. Everyone else sees the mask.">admins only</span>
         : e.audience === 'team'
           ? <span className="qh-mxchip is-aud" title="Only the members of this team see it unmasked. Everyone else sees the mask.">{mxAudText(e, teams)}</span>
-          : <span className="qh-mxchip" title="Everyone who can read the table sees it unmasked">{mxAudText(e, teams)}</span>)}
+          : e.audience === 'people'
+            ? <span className="qh-mxchip is-aud" title="Only these people see it unmasked. Everyone else sees the mask.">{mxAudText(e, teams, people)}</span>
+            : <span className="qh-mxchip" title="Everyone who can read the table sees it unmasked">{mxAudText(e, teams)}</span>)}
     {end.kind === 'ended' && <span className="qh-mxchip is-off" title={'Ended ' + mxDay(e.expiresAt) + '. QueryHub masks this again for every reader.'}>ended</span>}
     {(end.kind === 'soon' || end.kind === 'ends') && <span className={'qh-mxchip' + (end.kind === 'soon' ? ' is-soon' : '')} title={'Ends ' + mxDay(e.expiresAt) + '. Then QueryHub masks this again.'}>{end.text}</span>}
     {end.kind === 'none' && n.ends && <span className="qh-mxchip" title="It applies until somebody disables it.">no end date</span>}
@@ -270,8 +323,20 @@ const MX_SETTINGS = [
 // the norm key of a team audience names the team too.
 const mxUsual = (norms, k, v) => !!norms && (k === 'audience' ? String(norms.audience).split(':')[0] === v : norms[k] === v);
 const MX_NO_END = { ttl: 'none', expDate: '' };
-function MxOptions({ f, set, norms, joinStats, table, fleet, teams }) {
+function MxOptions({ f, set, norms, joinStats, table, fleet, teams, people }) {
   const teamOpts = (teams || []).map(t => ({ value: String(t.id), label: t.name || String(t.id) }));
+  // People come from the People list the admin screens already load. A person
+  // with no Slack id cannot be named in an audience, so is not offered.
+  const pickedIds = Array.isArray(f.audienceUserIds) ? f.audienceUserIds : [];
+  const personOpts = (people || []).filter(p => mxPersonId(p) && pickedIds.indexOf(mxPersonId(p)) < 0)
+    .map(p => ({ value: mxPersonId(p), label: p.name || p.handle || mxPersonId(p), hint: p.handle && p.name ? p.handle : null }));
+  const personLabel = (id) => (f.userNames && f.userNames[id]) || mxPersonName(people, id) || id;
+  const addPerson = (id) => {
+    if (!id || pickedIds.indexOf(id) >= 0) return;
+    const o = personOpts.find(x => x.value === id);
+    set({ audienceUserIds: pickedIds.concat([id]), userNames: { ...(f.userNames || {}), [id]: o ? o.label : id } });
+  };
+  const dropPerson = (id) => set({ audienceUserIds: pickedIds.filter(x => x !== id) });
   const exp = f.exp || MX_NO_END;
   return (
     <div className="qh-mxsettings">
@@ -297,6 +362,21 @@ function MxOptions({ f, set, norms, joinStats, table, fleet, teams }) {
                   : <span className="qh-mxnote is-bad">There are no teams to pick. Add a team on the Teams screen first.</span>}
               </div>
             )}
+            {/* A people audience names one or more people from the People screen. */}
+            {q.k === 'audience' && f.audience === 'people' && (
+              <div className="qh-mxset-more">
+                <div className="qh-mxcols">
+                  {pickedIds.map(id => (
+                    <span key={id} className="qh-mxcolchip">{personLabel(id)}
+                      <button type="button" title={'Remove ' + personLabel(id)} onClick={() => dropPerson(id)}><MxIcon.x /></button>
+                    </span>
+                  ))}
+                  <MxCombo ariaLabel="People" clearOnPick wide value="" placeholder={pickedIds.length ? 'Add another person' : 'Pick people'}
+                    options={personOpts} onPick={addPerson} />
+                </div>
+                {!pickedIds.length && <span className="qh-mxnote is-bad">Pick at least one person.</span>}
+              </div>
+            )}
           </div>
           {/* The screen cannot count how this table is really queried. The
               server can, and that count is the evidence the decision needs. */}
@@ -316,7 +396,7 @@ function MxOptions({ f, set, norms, joinStats, table, fleet, teams }) {
   );
 }
 // The form's end as a row field: what the summary and the widening check read.
-const mxFormRow = (f) => ({ ...f, expiresAt: expIso(f.exp || MX_NO_END) });
+const mxFormRow = (f) => ({ ...f, ...mxFormAud(f), expiresAt: expIso(f.exp || MX_NO_END) });
 
 // ---------- Editing one in place ----------
 // Reach is absent from this form on purpose, and the line says so with the
@@ -329,18 +409,18 @@ const mxFormRow = (f) => ({ ...f, expiresAt: expIso(f.exp || MX_NO_END) });
 const mxExpMoved = (f0, f1) => f0.ttl !== f1.ttl || (f1.ttl === 'date' && f0.expDate !== f1.expDate);
 function MxEdit({ e, st, norms, onDone, onReplace }) {
   const exp0 = expForm(e.expiresAt);
-  const [f, setF] = useMx({ strength: e.strength || 'soft', survivesJoin: !!e.survivesJoin, audience: e.audience || 'everyone',
-    audienceTeamId: e.audienceTeamId == null ? '' : String(e.audienceTeamId), exp: exp0, reason: e.reason || '' });
+  const [f, setF] = useMx({ strength: e.strength || 'soft', survivesJoin: !!e.survivesJoin, ...mxRowAud(e), exp: exp0, reason: e.reason || '' });
   const [busy, setBusy] = useMx(false);
   const [err, setErr] = useMx(null);
   const set = (patch) => { setF(x => ({ ...x, ...patch })); setErr(null); };
   const expMoved = mxExpMoved(exp0, f.exp);
-  const after = { ...e, strength: f.strength, survivesJoin: f.survivesJoin, audience: f.audience, audienceTeamId: f.audienceTeamId,
+  const after = { ...e, strength: f.strength, survivesJoin: f.survivesJoin, ...mxFormAud(f),
     expiresAt: expMoved ? expIso(f.exp) : e.expiresAt, expired: expMoved ? false : e.expired };
   const dirty = f.strength !== (e.strength || 'soft') || f.survivesJoin !== !!e.survivesJoin
     || mxAudKey(after) !== mxAudKey(e) || expMoved || f.reason.trim() !== (e.reason || '');
   const why = !f.reason.trim() ? 'Write a reason.'
     : f.audience === 'team' && !f.audienceTeamId ? 'Pick a team.'
+      : f.audience === 'people' && !mxAudIds(after).length ? 'Pick at least one person.'
       : expMoved && expBad(f.exp) ? 'Pick an end date from today on.'
         : !dirty ? 'Change a field first.' : null;
   // A widening edit says what it widens and renames its button (DESIGN §4).
@@ -360,7 +440,7 @@ function MxEdit({ e, st, norms, onDone, onReplace }) {
       <div className="qh-mxfield"><span className="qh-mxlab">Why</span>
         <textarea className="qh-input qh-mxreason-in" rows={2} value={f.reason} onChange={x => set({ reason: x.target.value })} /></div>
       <div className="qh-mxfield"><span className="qh-mxlab">Settings</span>
-        <MxOptions f={f} set={set} norms={norms} teams={st.teams} /></div>
+        <MxOptions f={f} set={set} norms={norms} teams={st.teams} people={st.people} /></div>
       {widens.length > 0 && <div className="qh-mxnote is-warn">This edit widens the exemption: {widens.join(', ')}.</div>}
       {err && <div className="qh-roleform-err">{err}</div>}
       <div className="qh-mxacts">
@@ -387,7 +467,7 @@ function MxItem({ e, canWrite, moot, norms, open, onToggleOpen, st, onReplace, o
         <span className="qh-mxbody">
           <span className="qh-mxline1">
             <span className="qh-mxtitle">{mxWhat(e)}</span>
-            <MxFlags e={e} norms={norms} teams={st.teams} />
+            <MxFlags e={e} norms={norms} teams={st.teams} people={st.people} />
           </span>
           {e.reason && <span className="qh-mxsaid">{e.reason}</span>}
         </span>
@@ -399,7 +479,7 @@ function MxItem({ e, canWrite, moot, norms, open, onToggleOpen, st, onReplace, o
             ? <MxEdit e={e} st={st} norms={norms} onDone={() => setEditing(false)} onReplace={onReplace} />
             : <>
               <MxReach e={e} />
-              <div className="qh-mxlines">{mxSummary(e, st.teams)}</div>
+              <div className="qh-mxlines">{mxSummary(e, st.teams, st.people)}</div>
               {ended && <div className="qh-mxwhy">This exemption ended on {mxDay(e.expiresAt)}. It applies to nobody, and QueryHub masks the data again.{canWrite ? ' To use it again, edit the end date.' : ''}</div>}
               {e.maskedBy && <div className="qh-mxwhy">Caught by the name rule <code>{e.maskedBy.key}</code> — {e.maskedBy.label}, {e.maskedBy.mask === 'full' ? 'fully' : 'partially'} masked.</div>}
               {e.missing && <div className="qh-mxwhy is-gone">That table or column is not in the catalog now. The exemption still applies, but it matches nothing today.</div>}
@@ -528,7 +608,7 @@ function MxForm({ st, seed, norms, onDone }) {
   const orig = (seed && seed.replaceOf) || null;
   // A replace starts on the original's audience and end. A new row starts on
   // the usual audience and no end date.
-  const aud0 = orig ? { audience: orig.audience || 'everyone', audienceTeamId: orig.audienceTeamId == null ? '' : String(orig.audienceTeamId) } : mxAudFromKey(n.audience);
+  const aud0 = orig ? mxRowAud(orig) : { ...mxAudFromKey(n.audience), userNames: {} };
   const exp0 = orig ? expForm(orig.expiresAt) : MX_NO_END;
   const [f, setF] = useMx(() => ({
     connectionId: (seed && seed.connectionId) || '', databaseId: (seed && seed.databaseId) || '',
@@ -608,10 +688,11 @@ function MxForm({ st, seed, norms, onDone }) {
         : !sameReach && needsConfirm && !f.confirmed ? 'Tick the confirmation above.'
           : !sameReach && !typedOk ? 'Type “' + FLEET_PHRASE + '” to confirm.'
             : f.audience === 'team' && !f.audienceTeamId ? 'Pick a team.'
+              : f.audience === 'people' && !mxAudIds({ audience: 'people', audienceUserIds: f.audienceUserIds }).length ? 'Pick at least one person.'
               : (!sameReach || expMoved) && expBad(f.exp) ? 'Pick an end date from today on.'
                 : !f.reason.trim() ? 'Write a reason.' : null;
   // A same-place replace is an edit of the original: it says when it widens.
-  const widens = sameReach ? mxWidens(orig, { ...orig, strength: f.strength, survivesJoin: f.survivesJoin, audience: f.audience, audienceTeamId: f.audienceTeamId,
+  const widens = sameReach ? mxWidens(orig, { ...orig, strength: f.strength, survivesJoin: f.survivesJoin, ...mxFormAud(f),
     expiresAt: expMoved ? expIso(f.exp) : orig.expiresAt }) : [];
 
   const preview = { connectionId: f.connectionId, databaseId: f.databaseId, scope: f.scope, schema: f.schema, table: f.table, column: picked[0] || f.column };
@@ -758,11 +839,11 @@ function MxForm({ st, seed, norms, onDone }) {
                 placeholder="e.g. Holds a wallet address, not a postal one." />
 
       <MxStep n="3" t="Settings" />
-      {orig ? <MxOptions f={f} set={set} norms={n} teams={st.teams} fleet={isFleet} table={f.table} joinStats={prev && prev.joinStats ? { ...prev.joinStats, days: prev.days } : null} /> : <>
+      {orig ? <MxOptions f={f} set={set} norms={n} teams={st.teams} people={st.people} fleet={isFleet} table={f.table} joinStats={prev && prev.joinStats ? { ...prev.joinStats, days: prev.days } : null} /> : <>
       <button type="button" className="qh-mxsum" onClick={() => setMore(m => !m)} aria-expanded={more}>
-        <span className="qh-mxsum-t">{mxSummary(mxFormRow(f), st.teams)}</span><span className="qh-linkbtn">{more ? 'Done' : 'Change settings'}</span>
+        <span className="qh-mxsum-t">{mxSummary(mxFormRow(f), st.teams, st.people)}</span><span className="qh-linkbtn">{more ? 'Done' : 'Change settings'}</span>
       </button>
-      {more && <MxOptions f={f} set={set} norms={n} teams={st.teams} fleet={isFleet} table={f.table} joinStats={prev && prev.joinStats ? { ...prev.joinStats, days: prev.days } : null} />}
+      {more && <MxOptions f={f} set={set} norms={n} teams={st.teams} people={st.people} fleet={isFleet} table={f.table} joinStats={prev && prev.joinStats ? { ...prev.joinStats, days: prev.days } : null} />}
       </>}
 
       {prev && (
@@ -989,4 +1070,4 @@ function MaskingView({ st, user }) {
 }
 
 // MxCombo is shared: the Owners dialog in qh-admin-access.jsx uses it (2026-12-04).
-Object.assign(window, { MaskingView, MxReach, MxCombo, QH_MX_RUNGS, mxEndState, mxAudText, mxWidens, mxNorms, MX_AUDIENCES });
+Object.assign(window, { MaskingView, MxReach, MxCombo, QH_MX_RUNGS, mxEndState, mxAudText, mxWidens, mxNorms, MX_AUDIENCES, mxAudKey, mxAudFromKey, mxAudBody, mxAudCovers });

@@ -997,21 +997,45 @@ _PII_MASK_STYLE = {
 }
 
 
-def classification_of(query: str) -> dict:
+def classification_of(query: str, *, engine: str = "postgres",
+                      unrestricted: bool = False,
+                      tier: str | None = None) -> dict:
     """Server-authoritative echo of the frontend's qhClassify shape:
-    {tier, statements: [{kw, tier}], multi}."""
+    {tier, statements: [{kw, tier}], multi}.
+
+    `tier` is the stored `requests.required_tier` when the caller has a row.
+    It wins, because it is the tier the request was checked and run at.
+    `unrestricted` is the requester's super-admin standing. Without it a
+    super-admin's DO block is blocked, and a blocked query reports RO. Request
+    20209 showed "Classified as RO" for a DO block that ran at DDL.
+
+    The keyword of a statement is read after its comments. A script that
+    starts each statement with a `--` line showed "--" as the keyword.
+    """
     import sqlparse
 
     from .. import query_safety
-    statements = []
-    for stmt in sqlparse.split(query or ""):
-        s = stmt.strip().rstrip(";").strip()
-        if not s:
-            continue
-        kw = s.split(None, 1)[0].upper()
-        statements.append({"kw": kw, "tier": query_safety.required_mode(s).upper()})
+    rep = query_safety.analyze(query or "", engine=engine,
+                               unrestricted=unrestricted)
+    statements: list[dict] = []
+    if not rep.blocked and rep.statements:
+        for st in rep.statements:
+            kind = "ro" if st.kind == "set" else st.kind
+            statements.append({"kw": (st.leading or "").upper(),
+                               "tier": kind.upper()})
+        derived = rep.main_tier
+    else:
+        for stmt in sqlparse.split(query or ""):
+            body = query_safety._strip_sql_comments(stmt).strip().rstrip(";").strip()
+            if not body:
+                continue
+            kw = body.split(None, 1)[0].upper()
+            statements.append({"kw": kw, "tier": query_safety.required_mode(
+                stmt, engine=engine, unrestricted=unrestricted).upper()})
+        derived = query_safety.required_mode(query or "", engine=engine,
+                                             unrestricted=unrestricted)
     return {
-        "tier": query_safety.required_mode(query).upper(),
+        "tier": (tier or derived or "ro").upper(),
         "statements": statements,
         "multi": len(statements) > 1,
     }
@@ -1083,6 +1107,28 @@ def audit_entries(rows: list[dict], caller_id: str) -> list[dict]:
     return out
 
 
+def _run_notes_of(row: dict) -> dict | None:
+    notes = row.get("run_notes")
+    if isinstance(notes, str):
+        try:
+            notes = json.loads(notes)
+        except Exception:
+            return None
+    return notes if isinstance(notes, dict) else None
+
+
+def statement_kinds(row: dict) -> str:
+    """The statements of a finished run by leading keyword: "4 GRANT, 2 ALTER,
+    DO". Empty when the run recorded no statements."""
+    notes = _run_notes_of(row) or {}
+    kinds: dict[str, int] = {}
+    for st in notes.get("statements") or []:
+        k = (st.get("leading") or "?").upper()
+        kinds[k] = kinds.get(k, 0) + 1
+    return ", ".join(f"{c} {k}" if c > 1 else k
+                     for k, c in sorted(kinds.items(), key=lambda kv: -kv[1]))
+
+
 def _run_note_messages(row: dict, when: str,
                        replica_name: str | None = None) -> list[dict]:
     """The statement summary and the server's own output, for the Messages tab.
@@ -1093,28 +1139,19 @@ def _run_note_messages(row: dict, when: str,
     script's own voice, and for an idempotent role script they are the only
     thing that distinguishes "created" from "already there".
     """
-    notes = row.get("run_notes")
-    if isinstance(notes, str):
-        try:
-            notes = json.loads(notes)
-        except Exception:
-            return []
-    if not isinstance(notes, dict):
+    notes = _run_notes_of(row)
+    if notes is None:
         return []
 
     out: list[dict] = []
     stmts = notes.get("statements") or []
     if stmts:
-        kinds: dict[str, int] = {}
-        for st in stmts:
-            k = (st.get("leading") or "?").upper()
-            kinds[k] = kinds.get(k, 0) + 1
-        parts = ", ".join(f"{c} {k}" if c > 1 else k
-                          for k, c in sorted(kinds.items(), key=lambda kv: -kv[1]))
+        parts = statement_kinds(row)
         n = len(stmts)
         # "executed", not "ran": the line above this one says "Execution
         # started", and the row's own columns are executed_at / executed_tier.
-        out.append({"time": when, "kind": "info",
+        # The `finished` step of the timeline shows the same summary.
+        out.append({"time": when, "kind": "info", "step": "finished",
                     "text": f"{n} statement{'' if n == 1 else 's'} executed: {parts}."})
 
     # Only the AUTOMATIC routing's replica has a line here. A node a
@@ -1124,7 +1161,8 @@ def _run_note_messages(row: dict, when: str,
     replica = notes.get("replica")
     if isinstance(replica, dict):
         from .. import replicas
-        out.append({"time": when, "kind": "info",
+        out.append({"time": when, "kind": "info", "step": "started",
+                    "detail": True,
                     "text": replicas.served_note(replica.get("lag_s"),
                                                  replica_name)})
 
@@ -1316,6 +1354,12 @@ def status_messages(row: dict, audit_rows: list[dict] | None = None,
     """Derived, human-readable message feed {time, kind, text} the UI
     shows under the editor. kind ∈ info | ok | err (exact strings).
 
+    A line that the `timeline` already shows carries `step` (sent, decided,
+    started or finished). The web UI hides it when it draws the timeline, so
+    the same event is not listed twice. With `detail` set, the UI shows the
+    text on that step's row. A client that knows neither key shows every line,
+    as before.
+
     The first line names the request, so that the number in the tab bar and the
     number in a conversation about it are the same one.
 
@@ -1337,7 +1381,7 @@ def status_messages(row: dict, audit_rows: list[dict] | None = None,
     auto = auto_approval(row, audit_rows)
     rid = row.get("id")
     what = f"Submitted {tier} query" + (f" as request #{rid}" if rid is not None else "")
-    msgs.append({"time": t(row.get("created_at")), "kind": "info",
+    msgs.append({"time": t(row.get("created_at")), "kind": "info", "step": "sent",
                  "text": what + ("." if auto else " for DBA approval.")})
     status = row.get("status")
     sf = row.get("scheduled_for")
@@ -1359,17 +1403,20 @@ def status_messages(row: dict, audit_rows: list[dict] | None = None,
         elif auto:
             why = f": {auto['basis']}" if auto["basis"] else ""
             msgs.append({"time": t(row.get("decided_at")), "kind": "ok",
+                         "step": "decided",
                          "text": f"Auto-approved by QueryHub{why}."})
         else:
             msgs.append({"time": t(row.get("decided_at")), "kind": "ok",
+                         "step": "decided",
                          "text": f"Approved by {approver}."})
     if row.get("executed_at"):
         msgs.append({"time": t(row.get("executed_at")), "kind": "info",
-                     "text": "Execution started."})
+                     "step": "started", "text": "Execution started."})
     if status == "completed":
         msgs.extend(_run_note_messages(row, t(row.get("completed_at")),
                                        replica_name=replica_name))
         msgs.append({"time": t(row.get("completed_at")), "kind": "ok",
+                     "step": "finished",
                      "text": done_line(row.get("row_count"), run_ms(row))})
         masked = masked_line(masked_columns)
         if masked:
@@ -1405,6 +1452,10 @@ def timeline(row: dict, audit_rows: list[dict] | None = None,
     when it approved the request by itself. `finished` carries `completed` or
     `failed`. The list holds no SQL text, no row count and no result value.
 
+    `detail` is short plain text for the row, when there is one: the reason
+    for an automatic approval ("super-admin access"), and for a completed run
+    the statements by keyword ("4 GRANT, 2 ALTER, DO").
+
     The detail route serves it. The list routes do not, to keep them small."""
     def stamp(name: str, dt: datetime) -> dict:
         return {"step": name, "at": iso(dt), "time": fmt_ts_ms(dt)}
@@ -1424,6 +1475,8 @@ def timeline(row: dict, audit_rows: list[dict] | None = None,
             step["outcome"] = outcome
         if auto and outcome == "approved":
             step["by"] = "QueryHub"
+            if auto.get("basis"):
+                step["detail"] = str(auto["basis"])
         else:
             who = approver_label(row.get("decided_by_slack_id"),
                                  row.get("decided_by_name"), name_of,
@@ -1437,6 +1490,10 @@ def timeline(row: dict, audit_rows: list[dict] | None = None,
         step = stamp("finished", row["completed_at"])
         if row.get("status") in ("completed", "failed"):
             step["outcome"] = row["status"]
+        if row.get("status") == "completed":
+            kinds = statement_kinds(row)
+            if kinds:
+                step["detail"] = kinds
         steps.append(step)
     return steps
 

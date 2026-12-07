@@ -101,16 +101,15 @@ function InboxView({ st, user, role }) {
   const cell = (c, r) => {
     switch (c.key) {
       case 'sel': {
-        if (r.kind !== 'query') {
-          return <label className="qh-qcheck" title="Only queries go in a batch. Decide this request on its own.">
-            <input type="checkbox" checked={false} disabled aria-label={r.kindLabel + ' from ' + r.who + '. Decide it on its own.'} />
-            <span className="qh-qcheck-box">{QCHK}</span></label>;
-        }
+        // Only a query that is not DDL goes in a batch (2026-12-07). Any other
+        // row has no box: a box that looked clickable and was not confused
+        // people. The cell keeps its width, so the columns stay in line.
+        if (r.kind !== 'query' || r.ddl) return null;
         return (
-          <label className="qh-qcheck" title={r.ddl ? 'Approve a schema change (DDL) on its own.' : undefined}>
-            <input type="checkbox" checked={r.ddl ? false : live.includes(r.id)} disabled={r.ddl}
-                   onChange={() => { if (!r.ddl) toggleCheck(r.id); }}
-                   aria-label={r.ddl ? 'Schema change from ' + r.who + '. Approve it on its own.' : 'Select request from ' + r.who} />
+          <label className="qh-qcheck">
+            <input type="checkbox" checked={live.includes(r.id)}
+                   onChange={() => toggleCheck(r.id)}
+                   aria-label={'Select request from ' + r.who} />
             <span className="qh-qcheck-box">{QCHK}</span>
           </label>
         );

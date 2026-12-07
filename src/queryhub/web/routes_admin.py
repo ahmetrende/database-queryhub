@@ -7135,7 +7135,7 @@ def admin_mask_exemptions(claims: dict = Depends(deps.current_user)):
         "       e.table_name, e.column_name, e.reason, e.enabled, "
         "       e.created_by, e.created_at, e.updated_by, e.updated_at, "
         "       e.apply_in_joins, e.keep_value_scan, e.super_admin_only, "
-        "       e.audience, e.audience_team_id, e.expires_at, "
+        "       e.audience, e.audience_team_id, e.audience_user_ids, e.expires_at, "
         "       (e.expires_at IS NOT NULL AND e.expires_at <= NOW()) AS expired, "
         "       ts.alias "
         "  FROM pii_masking_exemptions e "
@@ -7245,11 +7245,14 @@ class MaskAudienceIn(BaseModel):
     """Who an exemption unmasks for (migration 149): `{kind, teamId?}`.
 
     `kind` is everyone, super, dba (any admin role holder, super-admins
-    included) or team. `teamId` names a team from GET /admin/teams, only for
-    kind team. The plain string form ("everyone", "super", "dba") is still
-    accepted, so a client that sends the old shape keeps working."""
+    included), team or people. `teamId` names a team from GET /admin/teams,
+    only for kind team. `userIds` names one or more people by Slack user id,
+    only for kind people (migration 230). The plain string form ("everyone",
+    "super", "dba") is still accepted, so a client that sends the old shape
+    keeps working."""
     kind: str
     teamId: int | str | None = None
+    userIds: list[str] | None = None
 
     model_config = {"extra": "forbid"}
 
@@ -7274,33 +7277,72 @@ class MaskExemptionIn(BaseModel):
     model_config = {"populate_by_name": True}
 
 
-def _mask_audience(value) -> tuple[str, int | None]:
-    """(audience, team id) from either wire form, or a 400.
+def _mask_audience(value) -> tuple[str, int | None, list[str] | None]:
+    """(audience, team id, people) from either wire form, or a 400.
 
-    A team audience with no `teamId` comes back as ("team", None). A new row
-    refuses that; an edit reads it as "the team this row already names", so
-    a client that echoes the plain string back changes nothing."""
+    A team audience with no `teamId` comes back as ("team", None, None), and a
+    people audience with no `userIds` as ("people", None, None). A new row
+    refuses both. An edit reads them as "what this row already names", so a
+    client that echoes the plain string back changes nothing."""
     if isinstance(value, MaskAudienceIn):
         kind = (value.kind or "").strip().lower()
         team = value.teamId
+        users = value.userIds
     else:
         kind = (value or "").strip().lower()
         team = None
+        users = None
     if kind not in pii.AUDIENCES:
         raise deps._error(400, "bad_request",
-                          "audience must be everyone, super, dba or team.")
+                          "audience must be everyone, super, dba, team or people.")
+    if kind != "team" and team not in (None, ""):
+        raise deps._error(400, "bad_request",
+                          "teamId is only for the team audience.")
+    if kind != "people" and users:
+        raise deps._error(400, "bad_request",
+                          "userIds is only for the people audience.")
+    if kind == "people":
+        return "people", None, _mask_user_ids(users)
     if kind != "team":
-        if team not in (None, ""):
-            raise deps._error(400, "bad_request",
-                              "teamId is only for the team audience.")
-        return kind, None
+        return kind, None, None
     if team in (None, ""):
-        return "team", None
+        return "team", None, None
     try:
-        return "team", int(team)
+        return "team", int(team), None
     except (TypeError, ValueError):
         raise deps._error(400, "bad_request",
                           "teamId must be a team id from GET /admin/teams.")
+
+
+def _mask_user_ids(users: list[str] | None) -> list[str] | None:
+    """The people of a people audience: trimmed, without repeats, in the order
+    sent. None or an empty list comes back as None (see `_mask_audience`)."""
+    out: list[str] = []
+    for u in users or []:
+        uid = str(u or "").strip()
+        if not uid:
+            continue
+        if not _valid_principal(uid):
+            raise deps._error(400, "bad_request",
+                              f"{uid} is not a user id.")
+        if uid not in out:
+            out.append(uid)
+    return out or None
+
+
+def _mask_people_check(user_ids: list[str]) -> None:
+    """Every person of a people audience is someone QueryHub knows: a
+    requester or an admin. Refused before anything is written, for the same
+    reason as `_mask_team_check`: a row for an id nobody reads with would look
+    like a protection removed for somebody."""
+    known = {r["slack_user_id"] for r in db.fetch_all(
+        "SELECT slack_user_id FROM requesters WHERE slack_user_id = ANY(%s) "
+        "UNION SELECT slack_user_id FROM admins WHERE slack_user_id = ANY(%s)",
+        (user_ids, user_ids))}
+    missing = [u for u in user_ids if u not in known]
+    if missing:
+        raise deps._error(404, "not_found",
+                          "QueryHub does not know " + ", ".join(missing) + ".")
 
 
 def _mask_team_check(team_id: int) -> None:
@@ -7316,7 +7358,9 @@ def _mask_team_check(team_id: int) -> None:
 
 
 def _mask_team_names(rows: list[dict]) -> None:
-    """Fill `audience_team_name` on the rows that name a team, in one read."""
+    """Fill `audience_team_name` on the rows that name a team, and
+    `audience_user_names` on the rows that name people, one read each."""
+    _mask_people_names(rows)
     ids = sorted({int(r["audience_team_id"]) for r in rows
                   if r.get("audience_team_id") is not None})
     if not ids:
@@ -7327,6 +7371,25 @@ def _mask_team_names(rows: list[dict]) -> None:
     for r in rows:
         if r.get("audience_team_id") is not None:
             r["audience_team_name"] = names.get(int(r["audience_team_id"]))
+
+
+def _mask_people_names(rows: list[dict]) -> None:
+    """Fill `audience_user_names` (parallel to `audience_user_ids`, None for an
+    unknown id) on the rows that name people."""
+    ids = sorted({u for r in rows for u in (r.get("audience_user_ids") or [])})
+    if not ids:
+        return
+    names = {x["slack_user_id"]: x["name"] for x in db.fetch_all(
+        "SELECT slack_user_id, name FROM requesters WHERE slack_user_id = ANY(%s) "
+        "UNION ALL "
+        "SELECT a.slack_user_id, a.name FROM admins a "
+        " WHERE a.slack_user_id = ANY(%s) "
+        "   AND NOT EXISTS (SELECT 1 FROM requesters r "
+        "                    WHERE r.slack_user_id = a.slack_user_id)",
+        (ids, ids))}
+    for r in rows:
+        if r.get("audience_user_ids"):
+            r["audience_user_names"] = [names.get(u) for u in r["audience_user_ids"]]
 
 
 class MaskPatchIn(BaseModel):
@@ -7395,10 +7458,11 @@ def _mask_edit_fields(body: MaskPatchIn) -> dict:
         # The old flag follows the new column, so the two never disagree on a
         # row this endpoint writes. A team with no id is resolved against the
         # stored row by the caller (`admin_set_mask_exemption`).
-        audience, team_id = _mask_audience(body.audience)
+        audience, team_id, user_ids = _mask_audience(body.audience)
         out["super_admin_only"] = audience == "super"
         out["audience"] = audience
         out["audience_team_id"] = team_id
+        out["audience_user_ids"] = user_ids
     if "expiresAt" in body.model_fields_set:
         out["expires_at"] = _future_moment(body.expiresAt) if body.expiresAt else None
     if body.reason is not None:
@@ -7445,6 +7509,10 @@ def _mask_row_core(r: dict, alias_of: dict | None = None) -> dict:
         "audienceTeamId": (str(r["audience_team_id"])
                            if r.get("audience_team_id") is not None else None),
         "audienceTeamName": r.get("audience_team_name"),
+        # The people a people audience names (migration 230), and their names
+        # in the same order (None for an id QueryHub does not know).
+        "audienceUserIds": list(r["audience_user_ids"]) if r.get("audience_user_ids") else None,
+        "audienceUserNames": r.get("audience_user_names"),
         # The end, and whether it has passed. An ended row is listed and
         # applies to nobody: masking is back for every reader.
         "expiresAt": mapping.iso(r.get("expires_at")),
@@ -7515,13 +7583,19 @@ def _mask_fields(body: MaskExemptionIn) -> tuple[int | None, dict]:
     strength = (body.strength or "soft").lower()
     if strength not in ("soft", "full"):
         raise deps._error(400, "bad_request", "strength must be soft or full.")
-    audience, team_id = _mask_audience(body.audience or "everyone")
+    audience, team_id, user_ids = _mask_audience(body.audience or "everyone")
     if audience == "team":
         if team_id is None:
             raise deps._error(400, "bad_request",
                               "A team audience needs teamId: "
                               "{\"kind\": \"team\", \"teamId\": ...}.")
         _mask_team_check(team_id)
+    if audience == "people":
+        if not user_ids:
+            raise deps._error(400, "bad_request",
+                              "A people audience needs userIds: "
+                              "{\"kind\": \"people\", \"userIds\": [...]}.")
+        _mask_people_check(user_ids)
     expires_at = _future_moment(body.expiresAt) if body.expiresAt else None
 
     return tid, {
@@ -7538,6 +7612,7 @@ def _mask_fields(body: MaskExemptionIn) -> tuple[int | None, dict]:
         "super_admin_only": audience == "super",
         "audience": audience,
         "audience_team_id": team_id,
+        "audience_user_ids": user_ids,
         "expires_at": expires_at,
         "reason": reason,
     }
@@ -7633,12 +7708,13 @@ def admin_add_mask_exemption(body: MaskExemptionIn,
             "INSERT INTO pii_masking_exemptions "
             "  (target_server_id, database_name, schema_name, table_name, "
             "   column_name, keep_value_scan, apply_in_joins, "
-            "   super_admin_only, audience, audience_team_id, expires_at, "
-            "   reason, created_by) "
+            "   super_admin_only, audience, audience_team_id, audience_user_ids, "
+            "   expires_at, reason, created_by) "
             "VALUES (%(target_server_id)s, %(database_name)s, %(schema_name)s, "
             "        %(table_name)s, %(column_name)s, %(keep_value_scan)s, "
             "        %(apply_in_joins)s, %(super_admin_only)s, %(audience)s, "
-            "        %(audience_team_id)s, %(expires_at)s, %(reason)s, %(by)s) "
+            "        %(audience_team_id)s, %(audience_user_ids)s, %(expires_at)s, "
+            "        %(reason)s, %(by)s) "
             "RETURNING id", {**f, "by": uid})
         new_id = cur.fetchone()["id"]
         audit.log_in(cur, None, uid, claims.get("name"), "pii_exemption_added",
@@ -7650,6 +7726,7 @@ def admin_add_mask_exemption(body: MaskExemptionIn,
                       "survives_join": f["apply_in_joins"],
                       "audience": f["audience"],
                       "audience_team_id": f["audience_team_id"],
+                      "audience_user_ids": f["audience_user_ids"],
                       "expires_at": mapping.iso(f["expires_at"]),
                       "reason": f["reason"]})
     return {"id": str(new_id)}
@@ -7676,7 +7753,7 @@ def admin_set_mask_exemption(exemption_id: int, body: MaskPatchIn,
             "       table_name, column_name, reason, enabled, created_by, "
             "       created_at, updated_by, updated_at, apply_in_joins, "
             "       keep_value_scan, super_admin_only, audience, "
-            "       audience_team_id, expires_at, "
+            "       audience_team_id, audience_user_ids, expires_at, "
             "       (expires_at IS NOT NULL AND expires_at <= NOW()) AS expired "
             "  FROM pii_masking_exemptions WHERE id = %s FOR UPDATE",
             (exemption_id,))
@@ -7697,6 +7774,18 @@ def admin_set_mask_exemption(exemption_id: int, body: MaskPatchIn,
                 fields["audience_team_id"] = before["audience_team_id"]
             elif fields["audience_team_id"] != before.get("audience_team_id"):
                 _mask_team_check(fields["audience_team_id"])
+        # The same for people: `{kind: people}` with no userIds keeps the
+        # people this row already names. New people are checked like a new
+        # row's.
+        if fields.get("audience") == "people":
+            if fields["audience_user_ids"] is None:
+                if pii.audience_of(before) != "people" or not before.get("audience_user_ids"):
+                    raise deps._error(400, "bad_request",
+                                      "A people audience needs userIds: "
+                                      "{\"kind\": \"people\", \"userIds\": [...]}.")
+                fields["audience_user_ids"] = list(before["audience_user_ids"])
+            elif fields["audience_user_ids"] != list(before.get("audience_user_ids") or []):
+                _mask_people_check(fields["audience_user_ids"])
 
         # Only what actually differs. An edit that changes nothing must not
         # stamp `updated_by`, or every visit to the form rewrites the row's
@@ -7715,7 +7804,7 @@ def admin_set_mask_exemption(exemption_id: int, body: MaskPatchIn,
             "          table_name, column_name, reason, enabled, created_by, "
             "          created_at, updated_by, updated_at, apply_in_joins, "
             "          keep_value_scan, super_admin_only, audience, "
-            "          audience_team_id, expires_at, "
+            "          audience_team_id, audience_user_ids, expires_at, "
             "          (expires_at IS NOT NULL AND expires_at <= NOW()) AS expired",
             {**changes, "by": uid, "id": exemption_id})
         after = cur.fetchone()

@@ -133,3 +133,12 @@ test('the access reason loses the server and tier prefixes only', () => {
   assert.equal(pure.qhErReason('Plain [server: x] text.'), 'Plain [server: x] text.');
   assert.equal(pure.qhErReason(null), '');
 });
+
+test('a row that cannot go in a batch has no checkbox', async () => {
+  // 2026-12-07: a disabled box on a "Run manually" row looked clickable.
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../src/qh-admin-inbox.jsx', import.meta.url), 'utf8');
+  const sel = src.slice(src.indexOf("case 'sel':"), src.indexOf("case 'kind':"));
+  assert.match(sel, /if \(r\.kind !== 'query' \|\| r\.ddl\) return null;/);
+  assert.doesNotMatch(sel, /disabled/);
+});
