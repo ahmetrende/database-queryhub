@@ -29,6 +29,16 @@ test('an auto name is DB_NAME (SERVER_NAME) with the full alias', () => {
   assert.equal(H.qhAutoTabName(tab('a', { conn: 'srv-beta' }), conns, []), 'shop (srv-beta)');
 });
 
+test('a tab opened from History is auto-named, not named after its SQL', () => {
+  const run = H.qhHistoryRunTab(
+    { id: 20415, sql: '-- Huawei RDS for PostgreSQL DRS setup\nDO $$ BEGIN END $$;', conn: 'srv-alpha', db: 'ledger' }, null);
+  assert.equal(run.autoName, true);
+  const ts = H.qhNameTabs([tab('a'), { ...run, id: 'r' }], conns);
+  assert.deepEqual(names(ts), ['shop (srv-alpha)', 'ledger (srv-alpha)']);
+  const twin = H.qhNameTabs([tab('a', { db: 'ledger' }), { ...run, id: 'r' }], conns);
+  assert.deepEqual(names(twin), ['ledger (srv-alpha)', 'ledger (srv-alpha) 2']);
+});
+
 test('a repeat gets 2, then 3', () => {
   const ts = H.qhNameTabs([tab('a'), tab('b'), tab('c')], conns);
   assert.deepEqual(names(ts), ['shop (srv-alpha)', 'shop (srv-alpha) 2', 'shop (srv-alpha) 3']);

@@ -1727,13 +1727,18 @@ function qhHistoryRow(h) {
 // The tab that a History row opens: the request itself, with its status, so
 // the tab tracks it and shows its result (pure). `s` is the status read and
 // wins over the row. The row fills what the read lacks.
+// The tab is auto-named like every other tab: `DB_NAME (SERVER_NAME)`, set by
+// qhNameTabs once the connections are known. `Request N` shows until then. The
+// request number is in the tab's hover text. It used the first 24 characters
+// of the SQL before, so a script that starts with a comment got a comment as
+// its name (2026-12-08).
 function qhHistoryRunTab(h, s) {
   const r = h || {}, st = s || {};
   const qid = String(r.id);
   const sql = st.sql || r.sql || '';
   const conn = st.connectionId || r.conn || null;
   const db = st.databaseId || r.db || null;
-  return { name: sql.slice(0, 24) || ('Request ' + qid), autoName: false, sql, conn, db, connState: r.state || null,
+  return { name: 'Request ' + qid, autoName: true, sql, conn, db, connState: r.state || null,
     qid, reqId: qid, status: st.status || r.status || null, submittedAt: st.submittedAt || st.createdAt || r.createdAt || null,
     ranSql: sql || null, ranDb: db, ranConn: conn,
     // The schema the run used. The tab keeps it so a resubmit and a related-rows tab carry it.
