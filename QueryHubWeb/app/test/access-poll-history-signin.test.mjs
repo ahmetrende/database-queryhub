@@ -128,7 +128,8 @@ test('the tab of a History row is the request itself, and the status read wins',
   assert.equal(t.db, 'ledger');
   assert.equal(t.ranSql, 'select 1 as x');
   assert.equal(t.status, 'done');
-  assert.equal(t.autoName, false);
+  assert.equal(t.autoName, true);
+  assert.equal(t.name, 'Request 812');
   const fallback = H.qhHistoryRunTab(row, null);
   assert.deepEqual([fallback.sql, fallback.conn, fallback.db, fallback.submittedAt], ['select 1', 'prod-main', 'payments', '2026-11-19T10:00:00Z']);
 });

@@ -509,6 +509,14 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Fixed
 
+- **A tab opened from History has the usual name, `DB_NAME (SERVER_NAME)`.** It took the
+  first 24 characters of the SQL before, so a script that starts with a comment got a
+  comment as its name. The request number is in the tab's hover text.
+
+  | Before | After |
+  |---|---|
+  | ![A tab named after the first characters of its SQL](docs/whatsnew/history-tab-name-before.png) | ![The same tab named payments (prod-main)](docs/whatsnew/history-tab-name-after.png) |
+
 - **A column masking exemption follows an alias and a view.** The masker follows
   `a.email AS mail_address` back to `email`, but the exemption matched only the result
   column name. So an exemption for `email` did nothing on that query. Now the exemption
