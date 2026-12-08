@@ -201,6 +201,10 @@ NOSUPERUSER, NOCREATEDB, NOCREATEROLE, connection limit 20).
 - **230_mask_exemption_people** — `pii_masking_exemptions.audience_user_ids`
   (text[]) and a fifth audience, `people`: the row unmasks for the user ids it
   names and for nobody else.
+- **231_superadmin_owner_grant_sync** — New `bot_config`:
+  `superadmin_owner_grant_sync` (report). What the daily owner-role sync does
+  with an owner role that super-admin DDL cannot SET: `off`, `report` (DM the
+  admins) or `apply` (grant it). See OPERATIONS.md, "Super-admin elevation".
 
 ---
 

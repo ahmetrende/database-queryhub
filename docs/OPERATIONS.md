@@ -1986,6 +1986,52 @@ COMMIT;
 SELECT current_user;                                        -- back to the login
 ```
 
+### Owner roles
+
+A super-admin DDL script can run `SET ROLE <owner>`, for example to change an
+object as its owner. PostgreSQL checks that step against the session user,
+the ddl login. The login reaches the owner only through a chain of SET
+options: ddl login -> `queryhub_superadmin` -> owner. So each role that
+owns a database, a schema, a relation or a function needs one grant:
+
+```sql
+GRANT <owner> TO queryhub_superadmin WITH INHERIT FALSE, SET TRUE;
+```
+
+Without it, the request goes to DBA manual execution, and the reason names
+the role. `root` on Huawei and `rds_superuser` on RDS do not give the login
+this step: the login does not inherit them.
+
+`scripts/sync_superadmin_owner_roles.py` finds the missing grants on every
+enabled Postgres primary that has a `super_ddl_role`. It skips system roles,
+superusers and the control-plane target. It reads every database except
+`rdsadmin`, in read-only transactions.
+
+```bash
+# Print the missing grants. This changes nothing.
+.venv/bin/python scripts/sync_superadmin_owner_roles.py
+.venv/bin/python scripts/sync_superadmin_owner_roles.py --target <alias>
+
+# The daily job. What it does depends on superadmin_owner_grant_sync.
+.venv/bin/python scripts/sync_superadmin_owner_roles.py --commit
+```
+
+| `superadmin_owner_grant_sync` | `--commit` does |
+|---|---|
+| `off` | nothing |
+| `report` (default) | DMs the admins the missing roles |
+| `apply` | grants them, one transaction per target, then DMs the result |
+
+In `apply`, the script enters the super role, grants each role in its own
+savepoint and checks `pg_has_role(session_user, <owner>, 'SET')`. A role that
+fails rolls back alone. One `audit_log` row (`superadmin_owner_roles_granted`)
+records each run that granted something. No DM goes out when nothing is
+missing.
+
+For a new cluster, run the script with `--target <alias>` after the
+`super_ddl_role` step. A database that the ddl login cannot CONNECT to stays
+unread: the run log names it.
+
 ### What to exclude, and why
 
 - **The control-plane cluster.** `audit_log` lives there. An elevated
