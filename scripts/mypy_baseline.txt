@@ -2,7 +2,7 @@
 # error that is not listed here. One line per error, with the line number
 # removed so that unrelated edits do not move it. Regenerate rather than
 # hand-edit: python scripts/check_mypy_baseline.py --update
-# generated-with: mypy 2.3.1
+# generated-with: mypy 2.4.1
 src/queryhub/access.py: error: Argument 2 to "fetch_all" has incompatible type "dict[str, Any]"; expected "tuple[Any, ...] | None"  [arg-type]
 src/queryhub/access.py: error: Argument 2 to "fetch_all" has incompatible type "dict[str, Sequence[object]]"; expected "tuple[Any, ...] | None"  [arg-type]
 src/queryhub/access.py: error: Argument 2 to "fetch_all" has incompatible type "dict[str, Sequence[object]]"; expected "tuple[Any, ...] | None"  [arg-type]
