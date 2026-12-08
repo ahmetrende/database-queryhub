@@ -2002,6 +2002,12 @@ Without it, the request goes to DBA manual execution, and the reason names
 the role. `root` on Huawei and `rds_superuser` on RDS do not give the login
 this step: the login does not inherit them.
 
+A script can also run `RESET ROLE` after `SET ROLE <owner>`. `RESET ROLE`
+returns to the connection-time role. The executor opens an elevated DDL
+connection with the super role as that role, so the script returns to
+`queryhub_superadmin` and keeps its rights. `SET ROLE NONE` still returns
+to the login.
+
 `scripts/sync_superadmin_owner_roles.py` finds the missing grants on every
 enabled Postgres primary that has a `super_ddl_role`. It skips system roles,
 superusers and the control-plane target. It reads every database except
