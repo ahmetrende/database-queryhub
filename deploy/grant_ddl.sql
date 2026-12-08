@@ -47,6 +47,11 @@ SELECT format('ALTER ROLE queryhub_ddl WITH LOGIN PASSWORD %L', :'ddl_password')
 -- 3. Connection limit — DDL traffic is rare, keep it tight.
 ALTER ROLE queryhub_ddl CONNECTION LIMIT 3;
 
+-- 3b. Session audit (DBA pgaudit standard): log every statement of this role.
+--     See deploy/pgaudit_role.sql. Optional: -v pgaudit_log=write|skip.
+\set audit_role queryhub_ddl
+\ir pgaudit_role.sql
+
 -- 4. CONNECT on the current database.
 SELECT format('GRANT CONNECT ON DATABASE %I TO queryhub_ddl', current_database())\gexec
 

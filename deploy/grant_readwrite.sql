@@ -58,6 +58,11 @@ SELECT format('ALTER ROLE queryhub_rw WITH LOGIN PASSWORD %L', :'rw_password')\g
 -- 3. Connection limit so a runaway bot can never starve other clients.
 ALTER ROLE queryhub_rw CONNECTION LIMIT 5;
 
+-- 3b. Session audit (DBA pgaudit standard): log every statement of this role.
+--     See deploy/pgaudit_role.sql. Optional: -v pgaudit_log=write|skip.
+\set audit_role queryhub_rw
+\ir pgaudit_role.sql
+
 -- 4. CONNECT on the current database.
 SELECT format('GRANT CONNECT ON DATABASE %I TO queryhub_rw', current_database())\gexec
 

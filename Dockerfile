@@ -47,9 +47,14 @@ FROM python:3.14-slim@sha256:cea0e6040540fb2b965b6e7fb5ffa00871e632eef63719f0ea5
 # which a SQL Server target needs. It is off by default because the driver is
 # not open source: it carries a Microsoft EULA, and the build accepts that
 # EULA (ACCEPT_EULA=Y) when you turn it on. See THIRD_PARTY_NOTICES.md.
+#
+# `apt-get upgrade` takes the Debian security fixes that came out after the
+# pinned base image was built. Without it, an image scan (Trivy) finds fixed
+# HIGH and CRITICAL CVEs in apt, util-linux, gzip and pcre2.
 ARG QH_MSSQL_DRIVER=0
 RUN set -eu; \
     apt-get update; \
+    apt-get upgrade -y; \
     apt-get install -y --no-install-recommends libpq5 libodbc2; \
     if [ "$QH_MSSQL_DRIVER" = "1" ]; then \
         apt-get install -y --no-install-recommends ca-certificates curl; \

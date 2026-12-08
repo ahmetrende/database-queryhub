@@ -282,6 +282,15 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Added
 
+- **The grant scripts set pgaudit session audit on each bot role.** The new
+  `deploy/pgaudit_role.sql` sets `pgaudit.log = all`, `log_catalog = off`,
+  `log_parameter = off` and `log_relation = on` on the role. The server default
+  `DDL, ROLE` does not record reads and writes. `grant_readonly.sql`,
+  `grant_readwrite.sql` and `grant_ddl.sql` include it after the role exists.
+  `-v pgaudit_log=write` or `-v pgaudit_log=skip` changes the value. If the
+  settings cannot be written, for example on Huawei RDS, the step prints a WARNING
+  and the script continues.
+
 - **Super-admin DDL can enter every owner role.** A super-admin DDL script that runs
   `SET ROLE <owner>` failed when the ddl login had no SET option on that owner.
   `scripts/sync_superadmin_owner_roles.py` finds each role that owns a database, a schema,
