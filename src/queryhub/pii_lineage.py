@@ -115,6 +115,32 @@ def _names_in(expr: str) -> set[str]:
     return out
 
 
+# An identifier that is not a qualifier (`a` in `a.email`) and not a function
+# name (`concat` in `concat(...)`): the column names alone.
+_COLUMN_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*\b(?!\s*[.(])")
+
+
+class LineageNames(set):
+    """The candidate names of one result position, as `_names_in` gives them,
+    plus `columns`: the column names alone.
+
+    Masking reads the set itself. Every extra candidate there only causes more
+    checking, so a qualifier stays in. A masking EXEMPTION must not read it
+    that way: it lifts masking only when every source of a position is exempt,
+    and a qualifier such as `a` is never exempt. So the exemption reads
+    `columns`. A name it cannot read there (a cast type, an unknown function)
+    keeps the column masked."""
+    columns: frozenset[str]
+
+
+def _lineage_names(expr: str) -> LineageNames:
+    names = LineageNames(_names_in(expr))
+    names.columns = frozenset(
+        w for w in (m.group(0).lower() for m in _COLUMN_IDENT.finditer(expr or ""))
+        if w not in _NOISE)
+    return names
+
+
 def _postgres(cur, sql: str, n_columns: int | None,
               tag: str = "") -> list[set[str]] | None:
     """Postgres lineage via EXPLAIN VERBOSE.
@@ -165,7 +191,7 @@ def _postgres(cur, sql: str, n_columns: int | None,
         log.info("lineage: plan output arity %d != %d result columns — ignoring",
                  len(out), n_columns)
         return None
-    return [_names_in(e) for e in out]
+    return [_lineage_names(e) for e in out]
 
 
 _RESOLVERS = {

@@ -2450,10 +2450,10 @@ def _write_result_set(rows, columns: list, description, stmt, res: _StmtResult, 
         try:
             skip_all, pii_skip = pii.exemption_decision(
                 target_id, database or "", stmt.rewritten, columns,
-                engine=engine, principal_id=requester_id)
+                engine=engine, principal_id=requester_id, lineage=lineage)
             pii_namescan = pii.exemption_namescan(
                 target_id, database or "", stmt.rewritten, columns,
-                engine=engine, principal_id=requester_id)
+                engine=engine, principal_id=requester_id, lineage=lineage)
         except Exception:
             log.exception("pii exemption check failed; keeping masking on")
             skip_all, pii_skip, pii_namescan = False, set(), set()

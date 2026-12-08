@@ -500,6 +500,12 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Fixed
 
+- **A column masking exemption follows an alias and a view.** The masker follows
+  `a.email AS mail_address` back to `email`, but the exemption matched only the result
+  column name. So an exemption for `email` did nothing on that query. Now the exemption
+  reads the same sources as the masker: the database lineage, then the static resolver.
+  A column built from more sources stays masked unless every source is exempt.
+
 - **RESET ROLE in a super-admin DDL script keeps the elevated role.** The executor now
   opens an elevated DDL connection with the super role as the connection-time role
   (`-c role=<super_ddl_role>`), not with `SET LOCAL ROLE` after it connects. Before, a
