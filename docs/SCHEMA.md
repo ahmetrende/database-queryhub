@@ -1018,6 +1018,15 @@ wildcards. The four usable shapes:
 | table | `(target, db, table, NULL)` | masking off only when the query references **only** exempt tables. A join with any non-exempt table keeps masking ON (sqlglot table extraction, CTE aliases excluded). Unparseable SQL = no exemption (fail-closed). |
 | column | `(target, db, table-or-NULL, column)` | the named result column stays unmasked (catalog + content scan both skipped). A table-scoped column row also requires the only-that-table condition. |
 
+A column row matches a result column by its name, or by the source column
+behind it. The masker follows an alias, a cast or a view back to the source
+column. The exemption reads the same sources: the database lineage
+(`EXPLAIN VERBOSE`, sees through views) first, then the static resolver
+(aliases, casts, derived tables, CTEs). So a row for `email` also exempts
+`a.email AS mail_address`. A result column built from more than one source
+is exempt only when every source is exempt: `concat(email, phone)` with only
+`email` exempt stays masked. The table and schema rules above still apply.
+
 `pii.exemption_decision()` resolves the exemptions per statement. This is
 runtime-effective, with no restart. Every exempted execution writes a
 `pii_masking_exempted` audit row, and the requester DM carries an `:unlock:`

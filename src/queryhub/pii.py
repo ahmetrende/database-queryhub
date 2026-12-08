@@ -1019,8 +1019,22 @@ def _schema_admits(row: dict, refs: set[tuple] | None) -> bool:
     return any(r[0] is None or r[0] == schema for r in seen)
 
 
+def _row_admits(r: dict, tables: set[str] | None,
+                refs: set[tuple] | None) -> bool:
+    """Pure: may column row `r` lift masking for a column of this query?
+    The name has already matched. See `_column_skips` for the rules."""
+    if not r["table_name"]:
+        return True
+    if not tables:
+        return False  # table-scoped + unparseable SQL -> fail-closed
+    tbl = r["table_name"].lower()
+    matched = (tbl in tables) if r.get("apply_in_joins") else (tables == {tbl})
+    return matched and _schema_admits(r, refs)
+
+
 def _column_skips(col_rows: list[dict], tables: set[str] | None,
-                  columns: list[str], refs: set[tuple] | None = None) -> set[int]:
+                  columns: list[str], refs: set[tuple] | None = None,
+                  sources: list[set[str]] | None = None) -> set[int]:
     """Pure: result-column indexes exempted by column-level rows.
 
     `tables` is the set of table names in the query (None = unparseable);
@@ -1033,31 +1047,66 @@ def _column_skips(col_rows: list[dict], tables: set[str] | None,
         the query's tables — accepts a same-named co-joined column also being
         unmasked (opt-in, for db-wide-non-sensitive names).
     A row that names a schema is additionally held to it — see
-    `_schema_admits`, which can only ever refuse, never admit more."""
+    `_schema_admits`, which can only ever refuse, never admit more.
+
+    `sources` gives the source column names per result position (see
+    `_exemption_sources`). The masker follows an alias back to its source
+    column, so `a.email AS mail_adresi` is masked as `email`. An exemption for
+    `email` must follow it the same way, or the exemption does nothing
+    (2026-12-08). A column whose own name matches no row is exempt when EVERY
+    one of its source names is admitted by some row: `concat(email, phone)`
+    with only `email` exempt stays masked."""
     skip: set[int] = set()
+
+    def admitted(name: str) -> bool:
+        return any(name == r["column_name"].lower() and _row_admits(r, tables, refs)
+                   for r in col_rows)
+
     for i, col in enumerate(columns):
-        name = (col or "").lower()
-        for r in col_rows:
-            if name != r["column_name"].lower():
-                continue
-            if not r["table_name"]:
-                skip.add(i)
-                break
-            if not tables:
-                continue  # table-scoped + unparseable SQL -> fail-closed
-            tbl = r["table_name"].lower()
-            matched = (tbl in tables) if r.get("apply_in_joins") else (tables == {tbl})
-            if matched and _schema_admits(r, refs):
-                skip.add(i)
-                break
+        if admitted((col or "").lower()):
+            skip.add(i)
+            continue
+        src = sources[i] if sources and i < len(sources) else None
+        if src and all(admitted((n or "").lower()) for n in src):
+            skip.add(i)
     return skip
+
+
+def _exemption_sources(sql: str, columns: list[str], engine: str,
+                       lineage: list[set[str]] | None) -> list[set[str]] | None:
+    """Source column names per result position, from the same two sources
+    `column_pii_map` masks by. The database's lineage wins where it has an
+    answer: the planner sees through views, aliases and expressions alike,
+    while the static resolver stops at a view and reports the view's own
+    column name. The static resolver (aliases, casts, derived tables, CTEs)
+    fills the rest. None when neither knows."""
+    try:
+        static = _source_columns_by_position(sql, columns, engine=engine)
+    except Exception:
+        static = None
+    if not static and not lineage:
+        return None
+    out: list[set[str]] = []
+    for i in range(len(columns)):
+        names: set[str] = set()
+        for src in (lineage, static):
+            if src and i < len(src) and src[i]:
+                # A lineage entry carries its column names apart from its
+                # qualifiers (pii_lineage.LineageNames). A plain set is used
+                # as it is.
+                names = {n for n in getattr(src[i], "columns", src[i]) if n}
+                if names:
+                    break
+        out.append(names)
+    return out
 
 
 def exemption_decision(target_id: int, database: str, sql: str,
                        columns: list[str],
                        engine: str = "postgres",
                        principal_id: str | None = None,
-                       rows: list[dict] | None = None) -> tuple[bool, set[int]]:
+                       rows: list[dict] | None = None,
+                       lineage: list[set[str]] | None = None) -> tuple[bool, set[int]]:
     """Resolve pii_masking_exemptions for one statement's result.
 
     Returns (skip_all, skip_cols):
@@ -1069,8 +1118,10 @@ def exemption_decision(target_id: int, database: str, sql: str,
                         a column from a PII table must not slip through by
                         riding along an exempt table's query).
       skip_cols      -> result-column indexes exempted by column-level rows
-                        (matched by name; a table-scoped column row also
-                        requires the only-exempt-tables condition).
+                        (matched by name, or by the source column behind an
+                        alias or a view, see `_column_skips`; a table-scoped
+                        column row also requires the only-exempt-tables
+                        condition).
 
     `rows` overrides the DB read. It exists for the Add-exemption preview,
     which has to answer "what would this row change" and therefore needs the
@@ -1116,14 +1167,18 @@ def exemption_decision(target_id: int, database: str, sql: str,
     # exemption_namescan, NOT here, so they never fully pass through.
     col_rows = [r for r in rows
                 if r["column_name"] and not r.get("keep_value_scan")]
-    return False, _column_skips(col_rows, tables, columns, refs)
+    if not col_rows:
+        return False, set()
+    return False, _column_skips(col_rows, tables, columns, refs,
+                                _exemption_sources(sql, columns, engine, lineage))
 
 
 def exemption_namescan(target_id: int, database: str, sql: str,
                        columns: list[str],
                        engine: str = "postgres",
                        principal_id: str | None = None,
-                       rows: list[dict] | None = None) -> set[int]:
+                       rows: list[dict] | None = None,
+                       lineage: list[set[str]] | None = None) -> set[int]:
     """Result-column indexes for SOFT exemptions (keep_value_scan=true):
     the column-name mask is lifted, but the per-value content detectors still
     run. For a column that is mostly non-PII yet can hold the odd real PII
@@ -1140,7 +1195,8 @@ def exemption_namescan(target_id: int, database: str, sql: str,
         return set()
     tables = _tables_in(sql, engine=engine)
     return _column_skips(ns_rows, tables, columns,
-                         _table_refs_in(sql, engine=engine))
+                         _table_refs_in(sql, engine=engine),
+                         _exemption_sources(sql, columns, engine, lineage))
 
 
 def _match_pii_type(name: str, patterns) -> str | None:
