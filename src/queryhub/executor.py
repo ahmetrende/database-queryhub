@@ -165,9 +165,10 @@ def _super_role_for(principal_id: str, target_id: int,
 
     The bot's login owns nothing on a target, so DDL fails with 42501 — and
     giving that login standing privileges would put them in every session it
-    opens, for every user. Instead the session ENTERS a role for one statement
-    (`SET LOCAL ROLE`, the same machinery team grants already use), and the
-    membership is granted WITH INHERIT FALSE so it is inert until entered.
+    opens, for every user. Instead the connection of one request ENTERS the
+    role: the executor gives it as the connection-time role (`-c role=`, see
+    _role_at_connect), and the membership is granted WITH INHERIT FALSE so it
+    is inert until entered.
 
     Read live and gated on is_super_admin here rather than passed in, for the same
     reason the tier re-check is: this runs at EXECUTION, and standing can have
@@ -183,6 +184,26 @@ def _super_role_for(principal_id: str, target_id: int,
     row = db.fetch_one(
         "SELECT super_ddl_role FROM target_servers WHERE id = %s", (target_id,))
     return (row or {}).get("super_ddl_role") or None
+
+
+_PLAIN_ROLE_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+
+
+def _role_at_connect(super_role: str | None) -> str | None:
+    """The super role to give in the connection options, or None.
+
+    `-c role=X` makes X the connection-time role. The session starts as X, and
+    RESET ROLE returns to X, not to the ddl login. Membership is checked the
+    same way as for SET ROLE: the login needs SET on X, which it has
+    (docs/OPERATIONS.md, "Super-admin elevation"). Verified on Huawei and AWS
+    targets on 2026-12-08.
+
+    Only a plain name goes into the options string: the string has its own
+    quoting rules. Any other name returns None, and the executor uses SET ROLE
+    as before."""
+    if super_role and _PLAIN_ROLE_NAME.match(super_role):
+        return super_role
+    return None
 
 
 def _team_role_for(principal_id: str, target_id: int) -> str | None:
@@ -1083,8 +1104,8 @@ def _run(request: dict, client: WebClient) -> None:
         # else entirely. For a path whose entire justification is that the
         # powerful thing is the LOGGED thing, the one fact worth logging was
         # the one missing.
-        assume_role = (_super_role_for(request["requester_slack_id"], target.id,
-                                       mode)
+        super_role = _super_role_for(request["requester_slack_id"], target.id, mode)
+        assume_role = (super_role
                        or _team_role_for(request["requester_slack_id"], target.id))
 
         # rowcount==0 means the claim was lost — the row was cancelled,
@@ -1187,6 +1208,14 @@ def _run(request: dict, client: WebClient) -> None:
         # RW/DDL tiers must be able to write, so this is scoped to RO only.
         if mode == "ro":
             options += " -c default_transaction_read_only=on"
+        # The super role is given when the connection opens, not with SET ROLE
+        # after it. RESET ROLE returns to the connection-time role. With SET
+        # ROLE, a script that enters an owner role and then runs RESET ROLE
+        # dropped to the bare ddl login, and its next statement failed with
+        # "permission denied" (request 20396). See _role_at_connect.
+        connect_role = _role_at_connect(super_role)
+        if connect_role:
+            options += f" -c role={connect_role}"
 
         prelude_stmts = [s for s in report.statements if s.kind == "set"]
         main_stmts = [s for s in report.statements if s.kind != "set"]
@@ -1297,7 +1326,7 @@ def _run(request: dict, client: WebClient) -> None:
                         except Exception:
                             log.debug("could not record backend pid for request %s",
                                       request["id"], exc_info=True)
-                        if assume_role:
+                        if assume_role and not connect_role:
                             set_role = pgsql.SQL(
                                 "SET " + scope + "ROLE {}"
                             ).format(pgsql.Identifier(assume_role))

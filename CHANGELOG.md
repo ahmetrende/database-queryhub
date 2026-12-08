@@ -500,6 +500,13 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Fixed
 
+- **RESET ROLE in a super-admin DDL script keeps the elevated role.** The executor now
+  opens an elevated DDL connection with the super role as the connection-time role
+  (`-c role=<super_ddl_role>`), not with `SET LOCAL ROLE` after it connects. Before, a
+  script that ran `SET ROLE <owner>` and then `RESET ROLE` returned to the bare ddl login,
+  and its next statement failed with "permission denied". Team roles still use
+  `SET LOCAL ROLE`.
+
 - **Distinct values counts every row of the result, up to 5,000.** Before, it counted
   only the 100 to 1,000 rows of the open page. It follows the sort and the filter of the
   grid. Past 5,000 rows, the Group panel says "Groups the first 5,000 rows."

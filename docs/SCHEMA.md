@@ -395,7 +395,7 @@ Fernet-encrypted with the master key on disk and stored as ciphertext in
 | `username_rw`, `password_rw_encrypted` | RW login (typically `queryhub_rw` with `pg_read_all_data` + `pg_write_all_data`). Used when the effective tier for (user, target) is `rw` or `ddl` and the query classifies as write. NULL = RW not configured. The bot then rejects write queries on this target. |
 | `username_ddl`, `password_ddl_encrypted` | DDL login (typically `queryhub_ddl`). Used when the effective tier is `ddl` and the query classifies as DDL. NULL = DDL not configured. The bot then rejects DDL on this target before execution. |
 | `engine` | `postgres` (default) or `mssql`. Selects the driver and the engine spec (system schemas, tier classification, quoting). |
-| `super_ddl_role` | Name of a role that a **super-admin's** session enters with `SET LOCAL ROLE` before the statement runs. NULL = no elevation on this target. The query then runs as the login, exactly as for everyone else. See "Super-admin elevation" below. |
+| `super_ddl_role` | Name of a role that a **super-admin's** DDL connection enters when it opens (the connection-time role) before the statement runs. NULL = no elevation on this target. The query then runs as the login, exactly as for everyone else. See "Super-admin elevation" below. |
 | `tags` | JSONB object (CHECK enforces object shape) that describes where the target actually runs. |
 | `enabled` | Soft-delete flag. Disabled targets disappear from the modal (admins still see them). |
 | `replica_of` | The primary that this row is a read replica of (migration 131). `import_targets_from_inventory.py` links it from the inventory's `replica_source`. A replica never appears in a picker, and nobody can submit to it. When it is `enabled` and healthy, it runs its primary's read-only requests with the primary's login. See OPERATIONS.md §26. |
@@ -417,10 +417,14 @@ GRANT queryhub_superadmin TO queryhub_ddl
 ```
 
 `NOLOGIN` means there is no credential for the role to leak.
-`INHERIT FALSE, SET TRUE` means the membership is **inert** until an explicit
-`SET LOCAL ROLE`. So a leaked DDL password still gives only that login's own
-weak rights. `SET LOCAL` ties the elevation to the transaction: it is gone at
-COMMIT.
+`INHERIT FALSE, SET TRUE` means the membership is **inert** until a session
+enters the role. So a leaked DDL password still gives only that login's own
+weak rights. The executor enters the role for one request. It gives the role
+as the connection-time role (`-c role=queryhub_superadmin` in the
+connection options). The connection closes when the request ends. A
+connection-time role also makes `RESET ROLE` in a script return to the super
+role, not to the login. A role name that is not a plain identifier falls back
+to `SET LOCAL ROLE`.
 
 Two properties are worth stating, because they are easy to get wrong:
 
