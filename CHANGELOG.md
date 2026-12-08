@@ -11,6 +11,10 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Upgrading
 
+- **Apply migration 231 before you restart.** It adds the setting
+  `superadmin_owner_grant_sync` (report). To run the sync every day, add
+  `scripts/sync_superadmin_owner_roles.py --commit` to the host scheduler. See
+  `docs/OPERATIONS.md`, "Owner roles".
 - **Apply migration 230 before you restart.** It adds
   `pii_masking_exemptions.audience_user_ids` and allows the audience `people`. A CHECK
   constraint requires the ids for that audience and forbids them for every other one.
@@ -278,6 +282,14 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Added
 
+- **Super-admin DDL can enter every owner role.** A super-admin DDL script that runs
+  `SET ROLE <owner>` failed when the ddl login had no SET option on that owner.
+  `scripts/sync_superadmin_owner_roles.py` finds each role that owns a database, a schema,
+  a relation or a function and that the ddl login cannot SET. With
+  `superadmin_owner_grant_sync = report` it DMs the admins the list. With `apply` it runs
+  `GRANT <owner> TO <super_ddl_role> WITH INHERIT FALSE, SET TRUE`, checks the grant and
+  writes one `audit_log` row (`superadmin_owner_roles_granted`). When such a `SET ROLE`
+  still fails, the DBA-manual reason names the role and the script.
 - **A masking exemption can name specific people.** The "Who" setting has a fifth option,
   "specific people", with a type-to-filter list of people. Only those people see the
   column unmasked. Everyone else keeps the mask. The admin API takes

@@ -37,7 +37,7 @@ if TYPE_CHECKING:  # only a type hint — no runtime dependency on slack_sdk
     from slack_sdk.web import WebClient
 
 from . import display_time
-from . import access, admins, audit, auto_approve, cancellation, cell_format, core_submit, db, engines, errors, origins, pg_types, pii, pii_lineage, profile_sync, query_safety, query_secrets, ratings, replicas, requesters, row_limits, schema_catalog, sql_audit_comment, stmt_guard, targets, teams
+from . import access, admins, audit, auto_approve, cancellation, cell_format, core_submit, db, engines, errors, origins, owner_roles, pg_types, pii, pii_lineage, profile_sync, query_safety, query_secrets, ratings, replicas, requesters, row_limits, schema_catalog, sql_audit_comment, stmt_guard, targets, teams
 from . import config as cfg
 from .slack_app import notifications
 
@@ -856,6 +856,9 @@ def _run(request: dict, client: WebClient) -> None:
     # UnboundLocalError — the one place that must not fail. Surfaced by adding a
     # new early return above it; the hazard was already there.
     committed = {"mutation": False}
+    # Assigned before the try for the same reason: the InsufficientPrivilege
+    # handler reads it.
+    assume_role: str | None = None
     try:
         # The row stores the statement with its passwords masked; the one to
         # send comes from the encrypted copy, and lives in this dict only.
@@ -1435,7 +1438,7 @@ def _run(request: dict, client: WebClient) -> None:
                 pass
         if mode == "ddl":
             _escalate_to_dba(client, request,
-                             errors.scrub(e, query=request.get("query")))
+                             _ddl_privilege_reason(e, request, assume_role))
         else:
             # Non-DDL perm errors are genuine failures (RO/RW shouldn't
             # hit owner-required ops). Surface as fail.
@@ -3419,6 +3422,25 @@ def _complete_multi(
     )
     if deliver:
         ratings.maybe_prompt(client, request)
+
+
+def _ddl_privilege_reason(error: Exception, request: dict,
+                          assume_role: str | None) -> str:
+    """The reason text for a DDL run that PostgreSQL refused with 42501.
+
+    One case gets a clear next step. An elevated run entered the super role,
+    and then a `SET ROLE <owner>` in the script failed: the super role has no
+    grant on that owner. The scrubbed error hides the role name, so the text
+    names it here. Only a super-admin runs elevated, so the name goes to
+    nobody who could not read it from the catalog."""
+    said = errors.scrub(error, query=request.get("query"))
+    if not assume_role or not _super_role_for(
+            request["requester_slack_id"], request["target_server_id"], "ddl"):
+        return said
+    role = owner_roles.set_role_denied(str(error))
+    if not role:
+        return said
+    return f"{said}. {owner_roles.owner_grant_hint(role, assume_role)}"
 
 
 def _escalate_to_dba(client: WebClient, request: dict, pg_error: str) -> None:

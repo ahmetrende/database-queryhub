@@ -296,6 +296,15 @@ each run. See [OPERATIONS.md §36](OPERATIONS.md#36-pod-teams-from-the-people-di
 | `people_sync_enabled` | `on` | `off` = the daily run writes no team change, disables nobody and sends no card. It writes one `people_sync_skipped` audit row. A dry run works in both states. A super-admin sets it in Admin > People sync. Migration 226 seeds it. |
 | `people_sync_max_disable` | `3` | The most people that one run disables. When Slack shows more deleted accounts, the run disables nobody and the report names them. Migration 225 seeds it. |
 
+## Super-admin owner roles
+
+The daily job `scripts/sync_superadmin_owner_roles.py --commit` reads this key
+at the start of each run. See [OPERATIONS.md, "Owner roles"](OPERATIONS.md#owner-roles).
+
+| Key | Default | What it does |
+|---|---|---|
+| `superadmin_owner_grant_sync` | `report` | What the job does with an owner role that the ddl login cannot SET. `off`: nothing. `report`: DM the admins the list. `apply`: run `GRANT <owner> TO <super_ddl_role> WITH INHERIT FALSE, SET TRUE`, write one `superadmin_owner_roles_granted` audit row and DM the result. An unknown value counts as `report`. Migration 231 seeds it. |
+
 ## Connection health
 
 A scheduled job, `scripts/check_connection_health.py`, checks the connection
