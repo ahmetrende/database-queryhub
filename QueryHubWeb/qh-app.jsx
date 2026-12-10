@@ -5,7 +5,7 @@ const { useState, useEffect, useRef, useCallback } = React;
 // Keyboard-shortcut labels (mac-aware) surfaced as hover tooltips on action buttons.
 const QH_MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const QH_KBD = { run: QH_MAC ? '⌘ ↵  ·  F5' : 'Ctrl ↵  ·  F5', newq: QH_MAC ? '⌘ ⌥ N' : 'Ctrl Alt N', wrap: QH_MAC ? '⌥ Z' : 'Alt Z', fmt: QH_MAC ? '⇧ ⌥ F' : 'Shift Alt F',
-  stmt: QH_MAC ? '⌥ ← / →' : 'Alt ← / →' };
+  stmt: QH_MAC ? '⌥ ← / →' : 'Alt ← / →', split: QH_MAC ? '⌘ \\' : 'Ctrl \\' };
 window.QH_KBD = QH_KBD;
 
 // Said when a selection exists but holds no statement. Worth a constant: it
@@ -38,6 +38,22 @@ function whatsNewTab() {
 function bundleTab(bundleId, name) {
   const id = String(bundleId);
   return { id: 'bundle-' + id, kind: 'bundle', bundleId: id, name: name || qhBundleTitle(null, id), sql: '', conn: null, db: null,
+    dirty: false, result: null, status: null, runMs: null, messages: [], audit: [], touchedAt: Date.now() };
+}
+// Roles and grants of one database (2026-12-10, row 9.8). A super-admin opens
+// it from the tree. It has no editor: RolesGrantsPage reads the roles and
+// builds GRANT or REVOKE SQL for a new query tab. One tab per database: a
+// second open selects it.
+function rolesTab(connId, dbId) {
+  return { id: 'roles-' + connId + '/' + dbId, kind: 'roles', name: 'Roles and grants · ' + dbId, sql: '', conn: connId, db: dbId,
+    dirty: false, result: null, status: null, runMs: null, messages: [], audit: [], touchedAt: Date.now() };
+}
+
+// One tab per database for its reports (row 9.6). It has no editor: it shows
+// DbReports. The id holds the connection and the database, so a second open
+// of the same database selects the tab that is already open.
+function reportsTab(conn, db, label) {
+  return { id: 'reports:' + conn + ':' + db, kind: 'reports', name: (label || db) + ' · Reports', sql: '', conn, db,
     dirty: false, result: null, status: null, runMs: null, messages: [], audit: [], touchedAt: Date.now() };
 }
 
@@ -380,6 +396,8 @@ function App() {
   const [canDelShared, setCanDelShared] = useState(false);
   const [sessions, setSessions] = useState(qhLoadSessions);
   const [sessionModal, setSessionModal] = useState(false);
+  // Import data (2026-12-10): { c, db } of the open dialog, or null.
+  const [importFor, setImportFor] = useState(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [pwOpen, setPwOpen] = useState(false);   // voluntary change-password overlay (local accounts)
   const closedStack = useRef(qhLoadClosed());
@@ -457,7 +475,10 @@ function App() {
     const at = schemaReq.current[key];
     if (!force && at && (at === true || Date.now() - at < SCHEMA_TTL_MS)) return;
     schemaReq.current[key] = true;
-    qhApi.schema(connId, dbId).then(r => {
+    // The tree objects load beside the schema (partitions, sequences, triggers,
+    // types). A failure or an older server leaves them out: the folders hide.
+    const objReq = qhApi.objects ? qhApi.objects(connId, dbId).catch(() => null) : Promise.resolve(null);
+    Promise.all([qhApi.schema(connId, dbId), objReq]).then(([r, objs]) => {
       // Key by "schema.table" AND (first one wins) by the bare name. Keying
       // by name alone let two same-named tables in different schemas
       // overwrite each other — one of them silently showed the other's
@@ -468,6 +489,9 @@ function App() {
                         indexes: t.indexes || [], approxRows: t.approxRows };
         // The catalog comment (P2.4). The server sends it only when there is one.
         if (t.comment) entry.comment = String(t.comment);
+        // A partitioned table (2026-12-10). The children come from `objects`.
+        if (t.partitionCount) entry.partitionCount = t.partitionCount;
+        if (t.partitionKey) entry.partitionKey = String(t.partitionKey);
         if (t.schema) tables[t.schema + '.' + t.name] = entry;
         if (!tables[t.name]) tables[t.name] = entry;
       };
@@ -476,6 +500,7 @@ function App() {
       schemaReq.current[key] = Date.now();   // stamp: lets the TTL expire it
       setSchemaCache(prev => ({ ...prev, [key]: {
         tables, views: (r.views || []).map(v => v.name),
+        objects: objs || null,
         stamp: { at: r.snapshotAt || null, sig: r.sig || null } } }));
     }).catch(() => { schemaReq.current[key] = false; });
   }, []);
@@ -536,6 +561,13 @@ function App() {
         if (!(QH_MAC && inText)) { e.preventDefault(); stepStmtRef.current(e.code === 'ArrowLeft' ? -1 : 1); return; }
       }
       if ((e.metaKey || e.ctrlKey) && e.altKey && (e.code === 'KeyN' || e.key === 'n' || e.key === 'N')) { e.preventDefault(); if (newTabRef.current) newTabRef.current(); return; }
+      // Ctrl/Cmd+\ opens or closes the split editor of the open query tab
+      // (CodeMirror plan PR-4). Read from e.code: the key types another
+      // character on many layouts. Ctrl/Cmd+Shift+\ stays the pair jump of
+      // the editor. The ref is null on the textarea engine and on a page tab.
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.code === 'Backslash' && splitKeyRef.current) {
+        e.preventDefault(); splitKeyRef.current(); return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'T' || e.key === 't')) {
         e.preventDefault();
         const snap = closedStack.current.pop();
@@ -1401,6 +1433,19 @@ function App() {
   // The connection the rows on screen came from — the tab's target may have been
   // re-pointed since the run, and the results header must not relabel a grid.
   const resConn = conns.find(c => c.id === (tab.ranConn || tab.conn));
+  // The pinned result on screen, or null when the live result shows. It holds
+  // the pin, the loaded result or the error, the connection of that run, and
+  // whether that result came back unmasked (same rule as resUnmasked).
+  const pinViewOf = (t) => {
+    const ps = t && t.pinShown;
+    if (!ps) return null;
+    const pin = qhPinsClean(t.pins).find(p => qhPinKey(p) === ps.key);
+    if (!pin) return null;
+    const res = ps.result || null;
+    return { key: ps.key, pin, result: res, error: ps.error || null,
+      conn: conns.find(c => c.id === pin.conn) || null,
+      unmasked: !!(res && res.unmasked != null ? res.unmasked : pin.unmasked) };
+  };
 
   // `env` is the tab connection's environment. EditorTabs gives a PROD tab its
   // orange tint from it (qhTabIsProd, 2026-11-10; tint only since 2026-12-06).
@@ -1412,6 +1457,8 @@ function App() {
   const isWelcome = tab.kind === 'welcome';
   const isWhatsNew = tab.kind === 'whatsnew';
   const isBundle = tab.kind === 'bundle';
+  const isReports = tab.kind === 'reports';
+  const isRoles = tab.kind === 'roles';
 
   // ----- editor change -----
   const onCode = (sql) => patch(activeId, { sql, dirty: true, touchedAt: Date.now() });
@@ -1487,6 +1534,12 @@ function App() {
     if (tab.kind || view !== 'dev') { loadSaved(s); return; }
     setInsSig(x => ({ text: s.sql || '', n: (x ? x.n : 0) + 1 }));
   };
+  // A name from the tree (a function or a procedure) at the caret of the
+  // active query tab. Nothing runs. A tab of another kind gets nothing.
+  const insertTreeName = (text) => {
+    if (!text || tab.kind || view !== 'dev') return;
+    setInsSig(x => ({ text, n: (x ? x.n : 0) + 1 }));
+  };
   // "New tab with this SQL" on a History row: a new draft tab with the SQL and
   // the target, and a new request id. Nothing runs.
   const loadHistory = (h) => {
@@ -1534,6 +1587,15 @@ function App() {
     setTabs(ts => [...ts, f]); setActiveId(f.id); reserveFor(f.id); focusEditor();
     pushToast('Opened a new tab with the same SQL and target. Change it, then submit again.');
   };
+  // Admin > Sessions (2026-12-10): "Cancel query" or "End session" opens a new
+  // tab on that connection and database with the SQL. Nothing runs. The normal
+  // Run path asks for confirmation and runs it at the ddl tier.
+  const openAdminSql = (o) => {
+    if (!o || !o.sql || !o.conn || !o.db) return;
+    setView('dev');
+    const f = freshTab({ name: 'Session ' + (String(o.sql).match(/\d+/) || [''])[0], autoName: false, sql: o.sql + '\n', conn: o.conn, db: o.db });
+    setTabs(ts => [...ts, f]); setActiveId(f.id); reserveFor(f.id); focusEditor();
+  };
   // A bell item that points at a request: its tab when one is open, else the
   // History list, scrolled to the row.
   const [histFocus, setHistFocus] = useState(null);
@@ -1551,6 +1613,26 @@ function App() {
     if (!bundleId) return;
     setView('dev');
     const f = bundleTab(bundleId, name);
+    setTabs(ts => ts.some(x => x.id === f.id) ? ts : [...ts, f]);
+    setActiveId(f.id);
+  };
+  // The reports of one database (row 9.6), from the tree's database menu.
+  const openReports = (c, db) => {
+    if (!c || !db) return;
+    setView('dev');
+    const f = reportsTab(c.id, db.id, (c.name || c.id) + '/' + (db.name || db.id));
+    setTabs(ts => ts.some(x => x.id === f.id) ? ts : [...ts, f]);
+    setActiveId(f.id);
+  };
+  // Roles and grants (2026-12-10): `c` is a connection row, `db` a database row
+  // or null for the connection's first database. The schema read fills the
+  // builder's table list when the connection row has no table names.
+  const openRoles = (c, db) => {
+    const d = db || ((c && c.databases) || [])[0];
+    if (!c || !d) return;
+    setView('dev');
+    loadSchema(c.id, d.id);
+    const f = rolesTab(c.id, d.id);
     setTabs(ts => ts.some(x => x.id === f.id) ? ts : [...ts, f]);
     setActiveId(f.id);
   };
@@ -1816,6 +1898,10 @@ function App() {
   const liveRuns = useRef(new Set());
   const tabsNow = useRef(tabs);
   tabsNow.current = tabs;
+  // Editor bookmarks live in memory per tab (qh-cm.jsx). A closed tab loses them.
+  React.useEffect(() => {
+    if (typeof window.qhCmBookmarksKeep === 'function') window.qhCmBookmarksKeep(tabs.map(t => t.id));
+  }, [tabs]);
   const stopTrack = (id) => {
     const tr = trackers.current[id];
     if (!tr) return;
@@ -1912,7 +1998,8 @@ function App() {
       if (sres.status === 'done') {
         try {
           const res = await qhApi.result(qid);
-          setTabs(ts => ts.map(x => x.id === id ? { ...x, result: res } : x));
+          // A new result is the default view again, also over a pinned result.
+          setTabs(ts => ts.map(x => x.id === id ? { ...x, result: res, pinShown: null } : x));
           // No grid to look at: open Messages, which holds what the run said.
           setResTab(qhTabAfterResult(res));
         } catch (e) { setResTab('messages'); }
@@ -2018,7 +2105,9 @@ function App() {
     // refuses it on other engines.
     const defSchema = qhTabDefaultSchema(conns.find(c => c.id === cur.conn), cur.schema);
     setResTab('messages');
-    patch(id, { status: 'pending', result: null, ranOn: null, outcome: null, expiresAt: null, submittedAt: new Date().toISOString(),
+    // `pins` stay: a run replaces only the live result. `pinShown` goes, so
+    // the new run is on screen.
+    patch(id, { status: 'pending', result: null, pinShown: null, ranOn: null, outcome: null, expiresAt: null, submittedAt: new Date().toISOString(),
       messages: [{ kind: 'info', text: 'Submitting to QueryHub…', time: nowTime() }] });
     try {
       const r = await qhApi.submit({
@@ -2101,10 +2190,45 @@ function App() {
     if (!tab.qid || n < 1) return;
     try {
       const res = await qhApi.result(tab.qid, n);
-      patch(activeId, { result: res });
+      patch(activeId, { result: res, pinShown: null });
       setResTab('results');
     } catch (e) { pushToast((e && e.message) || 'Could not load that result.'); }
   };
+
+  // Pinned results (2026-12-10). `tab.pins` is stored in the workspace (request
+  // id, statement, label). `tab.pinShown` is the pin on screen: { key, result,
+  // error }. It is not stored. The rows come from qhApi.result, the path that
+  // pickStatement uses, so masking is the same as for the live result.
+  const pinLive = () => {
+    const res = tab && tab.result;
+    if (!res || res.kind !== 'table' || !tab.qid) return;
+    const pin = qhPinFrom({ reqId: tab.qid, result: res, sql: tab.ranSql, conn: tab.ranConn || tab.conn,
+      db: tab.ranDb || tab.db, unmasked: resUnmasked, at: tab.submittedAt || null });
+    const out = qhPinsAdd(tab.pins, pin);
+    if (!out.added) { pushToast('This result is already pinned.'); return; }
+    patch(activeId, { pins: out.pins });
+    pushToast(out.dropped
+      ? 'Pinned. A tab keeps ' + QH_PIN_MAX + ' pins, so the oldest pin is removed: ' + qhPinLabel(out.dropped) + '.'
+      : 'Pinned. The next run does not replace it.');
+  };
+  const showPin = async (key) => {
+    const tid = activeId;
+    if (!key) { patch(tid, { pinShown: null }); return; }
+    const pin = qhPinsClean(tab.pins).find(p => qhPinKey(p) === key);
+    if (!pin) return;
+    patch(tid, { pinShown: { key, result: null, error: null } });
+    setResTab('results');
+    // Write the answer only while the same pin is still on screen.
+    const put = (v) => setTabs(ts => ts.map(x => x.id === tid && x.pinShown && x.pinShown.key === key ? { ...x, pinShown: { key, ...v } } : x));
+    try {
+      const res = await qhApi.result(pin.reqId, pin.statement);
+      put({ result: res, error: null });
+    } catch (e) {
+      put({ result: null, error: qhPinGone(e) ? 'gone' : ((e && e.message) || 'Could not load the pinned result.') });
+    }
+  };
+  const unpin = (key) => patch(activeId, { pins: qhPinsRemove(tab.pins, key),
+    ...(tab.pinShown && tab.pinShown.key === key ? { pinShown: null } : null) });
   // Latest stepper for the keyboard handler above. Null unless there is a second
   // statement, which is what keeps that keystroke from being taken for nothing.
   stepStmtRef.current = (tab && !tab.kind && tab.result && tab.result.statementCount > 1)
@@ -2163,6 +2287,33 @@ function App() {
   const [blankStop, setBlankStop] = useState(() => { try { return localStorage.getItem('qh.f8blank.v1') === '1'; } catch (e) { return false; } });
   useEffect(() => { try { localStorage.setItem('qh.f8blank.v1', blankStop ? '1' : '0'); } catch (e) {} }, [blankStop]);
   const [fmtSig, setFmtSig] = useState(0);   // the Format button bumps it, SqlEditor formats
+  // The split editor (CodeMirror plan PR-4). CodeMirror engine only: the same
+  // pick as SqlEditor's (qhEditorEngine). The split is per tab and in memory,
+  // as the bookmarks are: a tab that had it shows it again when it comes back,
+  // and a reload starts with one pane. The direction is per browser
+  // (qh.splitdir.v1, out of QH_PREFS_SYNC_KEYS). The editor keeps the size.
+  const [splitAble] = useState(() => typeof window.qhEditorEngine === 'function' && window.qhEditorEngine() === 'cm6');
+  const [splitIds, setSplitIds] = useState(() => new Set());
+  const [splitDir, setSplitDir] = useState(() => (typeof window.qhSplitDirLoad === 'function' ? window.qhSplitDirLoad() : 'v'));
+  useEffect(() => { if (typeof window.qhSplitDirSave === 'function') window.qhSplitDirSave(splitDir); }, [splitDir]);
+  const toggleSplit = (id) => setSplitIds((s) => {
+    const n = new Set(s);
+    if (n.has(id)) n.delete(id); else n.add(id);
+    return n;
+  });
+  // A closed tab loses its split.
+  useEffect(() => {
+    setSplitIds((s) => {
+      if (!s.size) return s;
+      const ids = new Set(tabs.map(x => x.id));
+      const n = new Set(Array.from(s).filter(id => ids.has(id)));
+      return n.size === s.size ? s : n;
+    });
+  }, [tabs]);
+  const splitKeyRef = useRef(null);
+  // A query tab only: a page tab (home, What's new, reports) has no editor.
+  const splitTab = splitAble && tab && !tab.kind ? tab.id : null;
+  splitKeyRef.current = splitTab ? () => toggleSplit(splitTab) : null;
 
   // Destructive-statement confirmation. The server answers a DROP / TRUNCATE /
   // unqualified UPDATE with a question instead of running it; confirming re-sends
@@ -2315,7 +2466,9 @@ function App() {
   // `view` is the grid's sorted and filtered view (ResultsPanel). The copy
   // actions use it, so they copy what the grid shows. The files come from the
   // server and keep the stored order.
-  const exportResult = (format, view) => {
+  // A pinned result exports its own rows under its own request id.
+  const exportResult = (format, view, pinned) => exportFrom(pinned ? { ...tab, result: pinned.result, qid: pinned.qid } : tab, format, view);
+  const exportFrom = (tab, format, view) => {
     if (!tab.result || tab.result.kind !== 'table') return;
     const src = view && view.kind === 'table' ? view : tab.result;
     const cols = src.cols;
@@ -2460,6 +2613,13 @@ function App() {
     const f = freshTab({ name: String(name || 'Related rows'), autoName: false, sql: sql + '\n', conn: rt.conn, db: rt.db, schema: rt.schema });
     setTabs(ts => [...ts, f]); setActiveId(f.id); focusEditor();
   };
+  // A GRANT or REVOKE from the Roles and grants page: a new query tab on the
+  // page's connection and database. Nothing runs. Run sends it to DDL approval.
+  const openSqlOn = (o) => {
+    if (!o || !o.sql || !o.conn || !o.db) return;
+    const f = freshTab({ name: String(o.name || 'Grant'), autoName: false, sql: o.sql + '\n', conn: o.conn, db: o.db });
+    setTabs(ts => [...ts, f]); setActiveId(f.id); focusEditor();
+  };
 
   const [sideWidth, setSideWidth] = useState(() => { try { const n = parseInt(localStorage.getItem('qh.sidewidth.v1'), 10); return (n >= 224 && n <= 560) ? n : 264; } catch (e) { return 264; } });
   // The separator is a keyboard control too (WAI-ARIA window splitter).
@@ -2574,17 +2734,20 @@ function App() {
     <Sidebar modeEntry={modeEntry('side')} focusSearch={sideFocus} mode={sideMode} setMode={setSideMode} conns={conns} connsLoading={connsLoading} schemaCache={schemaCache} onLoadSchema={loadSchema} rolesCache={rolesCache} onLoadRoles={loadRoles}
       canRefresh={!!(user && user.role !== 'developer')} onRefreshSchema={refreshSchema}
       onReloadCatalog={reloadCatalog} hiddenDbs={hiddenDbs} onToggleHiddenDb={toggleHiddenDb}
+      // With `probe` it only answers whether the menu shows "Import data".
+      onImportData={user && user.canImport ? ((c, db, probe) => (probe ? qhImportCanShow(user, c, db) : setImportFor({ c, db }))) : undefined}
       onToast={pushToast}
       active={{ conn: tab.conn, db: tab.db }} onPick={pickDb} bindOnClick={bindOnClick}
-      saved={savedList} onLoadSaved={loadSaved} onInsertSaved={insertSaved} onDeleteSaved={deleteSaved}
+      saved={savedList} onLoadSaved={loadSaved} onInsertSaved={insertSaved} onDeleteSaved={deleteSaved} onInsertText={insertTreeName}
       snippets={userSnippets} canDeleteShared={canDelShared} onSaveSnippet={saveEditorSnippet} onDeleteSnippet={deleteEditorSnippet}
       sessions={sessions} onSaveSession={() => setSessionModal(true)} onRestoreSession={restoreSession} onDeleteSession={deleteSession}
       scheduled={scheduled} onOpenScheduled={openScheduled} onCancelScheduled={cancelScheduled}
       history={history} onLoadHistory={openHistoryRun} onCopyHistory={loadHistory} pending={pendingReqs} onOpenPending={openPending} onResubmit={resubmitFrom} histFocus={histFocus}
       onOpenBundle={(id) => openBundle(id)}
       width={sideWidth} onResizerDown={onResizerDown} onResizerFit={fitSidebar} onResizerKey={onResizerKey}
-      onRequestEndpoint={() => setReqOpen(true)} onRequestAuto={() => setAutoReqOpen(true)} onOpenTable={openTable} onScriptCreate={scriptCreate} revealTable={treeReveal} onNewQuery={newQueryOn} onNewTab={newTab}
-      onOpenSqlFile={openSqlFile} onDownloadSql={() => requestDownloadSql(activeId)} canDownloadSql={activeHasSql} isSuper={isSuper} />
+      onRequestEndpoint={() => setReqOpen(true)} onRequestAuto={() => setAutoReqOpen(true)} onOpenTable={openTable} onScriptCreate={scriptCreate} onOpenReports={openReports} revealTable={treeReveal} onNewQuery={newQueryOn} onNewTab={newTab}
+      onOpenSqlFile={openSqlFile} onDownloadSql={() => requestDownloadSql(activeId)} canDownloadSql={activeHasSql} isSuper={isSuper}
+      onOpenRoles={isSuper ? openRoles : undefined} />
   );
 
   // The modal stays open on a refusal (it names the field), so this RETURNS the
@@ -2632,7 +2795,7 @@ function App() {
 
       {/* The editor ↔ admin switch sits at the head of the left column (CODE
           2026-09-23 (j) §3; see ModeEntry). */}
-      {view === 'admin' && <AdminPanel st={admin} user={user} modeEntry={modeEntry('admin')} />}
+      {view === 'admin' && <AdminPanel st={admin} user={user} modeEntry={modeEntry('admin')} onOpenSql={openAdminSql} />}
 
       {killed && view === 'dev' && (
         <div className="qh-killbanner">
@@ -2664,7 +2827,9 @@ function App() {
               wrap={wrap} onToggleWrap={() => setWrap(w => !w)} blankStop={blankStop} onToggleBlankStop={() => setBlankStop(v => !v)}
               askParams={askParams} onToggleAskParams={() => setAskParams(v => !v)} lint={lint} onToggleLint={() => setLint(v => !v)} lintCount={lintRanges.length} onFormat={() => setFmtSig(n => n + 1)} fmtEngine={editorEngine}
               onCloseOthers={(id) => requestClose('others', id)} onCloseRight={(id) => requestClose('right', id)} onCloseAll={() => requestClose('all', activeId)} onDuplicate={duplicateTab} onRename={renameTab} onCopySql={copyTabSql} onDownloadSql={requestDownloadSql} onReorder={reorderTabs}
-              onAi={aiStatus.enabled && aiConnAllowed && !tab.kind ? () => setAiOpen(o => !o) : null} aiOpen={aiOpen} />
+              onAi={aiStatus.enabled && aiConnAllowed && !tab.kind ? () => setAiOpen(o => !o) : null} aiOpen={aiOpen}
+              split={!!splitTab && splitIds.has(splitTab)} splitDir={splitDir} onSplitDir={setSplitDir}
+              onToggleSplit={splitTab ? () => toggleSplit(splitTab) : null} />
           </div>
 
           {isWelcome ? (
@@ -2683,6 +2848,11 @@ function App() {
           ) : isBundle ? (
             <FleetRunPage key={tab.bundleId} bundleId={tab.bundleId} onOpenItem={openBundleItem}
               onKind={(k) => nameBundleTab(tab.bundleId, k)} />
+          ) : isReports ? (
+            <DbReports key={tab.id} conn={tab.conn} db={tab.db} label={tab.conn + '/' + tab.db} onToast={pushToast} />
+          ) : isRoles ? (
+            <RolesGrantsPage key={tab.id} conn={tab.conn} db={tab.db} connObj={conns.find(c => c.id === tab.conn) || null}
+              schemaEntry={schemaCache[tab.conn + '/' + tab.db]} onOpenSql={openSqlOn} onToast={pushToast} />
           ) : (
             <>
               <ActionBar
@@ -2716,7 +2886,7 @@ function App() {
                 onRequest={() => setReqOpen(true)} onDismiss={() => patch(activeId, { expired: null })} />
 
               <div className="qh-ed-host">
-                <SqlEditor value={tab.sql} onChange={onCode} docId={tab.id} fontSize={t.editorFont} wrap={wrap} blankStop={blankStop} onRun={primary} onRunSelection={runSelection} selectionGetter={selGet} onSelectionChange={setSel} revealRange={reveal} schema={editorSchema} engineId={editorEngine} focusSignal={edFocus} formatSignal={fmtSig} insertSignal={insSig} issues={blockerRanges} revealSignal={issueSig} lints={lintRanges} onNotice={pushToast} onScriptCreate={scriptCreateHere} onRevealObject={revealObjectHere} />
+                <SqlEditor value={tab.sql} onChange={onCode} docId={tab.id} fontSize={t.editorFont} wrap={wrap} blankStop={blankStop} onRun={primary} onRunSelection={runSelection} selectionGetter={selGet} onSelectionChange={setSel} revealRange={reveal} schema={editorSchema} engineId={editorEngine} focusSignal={edFocus} formatSignal={fmtSig} insertSignal={insSig} issues={blockerRanges} revealSignal={issueSig} lints={lintRanges} onNotice={pushToast} onScriptCreate={scriptCreateHere} split={splitTab && splitIds.has(splitTab) ? splitDir : null} onRevealObject={revealObjectHere} />
               </div>
 
               <div className="qh-res-grip" onMouseDown={onDragStart} onDoubleClick={() => setResH(QH_RES_H_DEFAULT)} onKeyDown={onGripKey}
@@ -2725,7 +2895,9 @@ function App() {
                 title="Drag to resize. Double-click to reset."><span /></div>
               <div style={{ height: resH, flexShrink: 0 }}>
                 <ResultsPanel colMeta={colMeta} tab={resTab} setTab={setResTab} result={tab.result} messages={tab.messages}
-                  audit={tab.audit} status={tab.status} awaitingDba={tab.awaitingDba} runMs={tab.runMs} onExport={exportResult} plan={qhPlanForScope(tab.plan, tab.planScope, qhPlanScope(tab.conn, tab.db, qhTabDefaultSchema(conn, tab.schema)))} onToast={pushToast} reqId={tab.reqId}
+                  pins={qhPinsClean(tab.pins)} pinView={pinViewOf(tab)} onPin={tab.qid ? pinLive : null} onPinShow={showPin} onUnpin={unpin}
+                  audit={tab.audit} status={tab.status} awaitingDba={tab.awaitingDba} runMs={tab.runMs}
+                  onExport={(f, v) => { const pv = pinViewOf(tab); exportResult(f, v, pv && pv.result ? { result: pv.result, qid: pv.pin.reqId } : null); }} plan={qhPlanForScope(tab.plan, tab.planScope, qhPlanScope(tab.conn, tab.db, qhTabDefaultSchema(conn, tab.schema)))} onToast={pushToast} reqId={tab.reqId}
                   unmasked={resUnmasked} conn={resConn} onStatement={pickStatement} ranOn={tab.ranOn}
                   pending={tab.status === 'pending' ? { since: tab.submittedAt || null, expiresAt: tab.expiresAt || null } : null}
                   onWithdraw={cancelRun} outcome={tab.outcome || null} endNote={qhEndNote(tab.messages, tab.outcome)} onResubmit={() => resubmitFrom(tab)} slackEnabled={slackOn} timeline={tab.timeline || null}
@@ -2735,6 +2907,7 @@ function App() {
                   fkOf={(sql) => (tab.ranConn === tab.conn && tab.ranDb === tab.db ? qhResultFks(sql, editorSchema) : [])}
                   refsOf={(sql) => (tab.ranConn === tab.conn && tab.ranDb === tab.db ? qhResultRefs(sql, editorSchema) : [])}
                   onOpenSql={openSqlTab}
+                  colorRules={tab.colorRules} onColorRules={(list) => patch(tab.id, { colorRules: list.length ? list : undefined })}
                   problems={problems} lintOn={lint} onFixAi={canFixAi ? fixWithAi : null}
                   onProblem={(p) => { if (p && p.start != null) setReveal({ start: p.start, end: p.end, n: Date.now() }); }} />
               </div>
@@ -2772,6 +2945,9 @@ function App() {
       {closePrompt && (
         <CloseConfirmModal victims={closePrompt.victims} dest={saveDest} setDest={setSaveDest}
           onSave={saveSession} onDiscard={discardAndClose} onCancel={() => setClosePrompt(null)} />
+      )}
+      {importFor && (
+        <ImportDataDialog conn={importFor.c} db={importFor.db} onToast={pushToast} onClose={() => setImportFor(null)} />
       )}
       {sessionModal && (
         <SessionSaveModal defaultName={(tabs.find(x => x.id === activeId) || {}).name || ''}

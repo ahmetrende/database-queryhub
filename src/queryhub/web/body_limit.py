@@ -17,6 +17,12 @@ from typing import Any
 # 1 MB, even in a multi-byte encoding. 16 MB leaves a wide margin.
 MAX_BODY_BYTES = 16 * 1024 * 1024
 
+# The data import upload (routes_imports) is the one body that is a file. It
+# gets a higher ceiling here, and the route enforces bot_config.import_max_mb
+# (default 50) below it while the body streams.
+UPLOAD_PATHS = frozenset({"/api/imports/upload"})
+UPLOAD_MAX_BYTES = 256 * 1024 * 1024
+
 _BODY = json.dumps({"error": {
     "code": "payload_too_large",
     "message": "Refused: the request body is too large."}}).encode()
@@ -42,13 +48,15 @@ class BodyLimitMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        limit = (max(self.max_bytes, UPLOAD_MAX_BYTES)
+                 if scope.get("path") in UPLOAD_PATHS else self.max_bytes)
         for name, value in scope.get("headers", []):
             if name == b"content-length":
                 try:
                     declared = int(value)
                 except ValueError:
                     declared = 0
-                if declared > self.max_bytes:
+                if declared > limit:
                     await self._refuse(send)
                     return
                 break
@@ -63,7 +71,7 @@ class BodyLimitMiddleware:
             msg = await receive()
             if msg["type"] == "http.request":
                 seen += len(msg.get("body", b""))
-                if seen > self.max_bytes:
+                if seen > limit:
                     over = True
                     raise _TooLarge()
             return msg

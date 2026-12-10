@@ -9,6 +9,7 @@
 //     from its Insert button (insertSignal) or by a drag onto the editor.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -172,26 +173,23 @@ function mount(initial, eng = 'postgres') {
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   React.act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
-  const setValue = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set;
+  const drv = editorDriver(win);
   const ed = {
-    win, ta, ctl, act: React.act,
-    get sel() { return [ta.selectionStart, ta.selectionEnd]; },
-    caret(i, j = i) { ta.focus(); ta.setSelectionRange(i, j); },
+    win, drv, ctl, act: React.act,
+    get sel() { return drv.sel; },
+    caret(i, j = i) { drv.caret(i, j); },
     type(s) {
       for (const ch of s) {
-        const a = ta.selectionStart, b = ta.selectionEnd, v = ta.value;
+        const [a, b] = drv.sel, v = drv.text;
         React.act(() => {
-          ta.dispatchEvent(new win.InputEvent('beforeinput', { inputType: 'insertText', data: ch, bubbles: true, cancelable: true }));
-          setValue.call(ta, v.slice(0, a) + ch + v.slice(b));
-          ta.setSelectionRange(a + 1, a + 1);
-          ta.dispatchEvent(new win.InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true }));
+          drv.beforeInput('insertText', ch);
+          drv.input(v.slice(0, a) + ch + v.slice(b), a + 1, 'insertText', ch);
         });
       }
     },
     press(key, mods = {}) {
-      const ev = new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
-      React.act(() => ta.dispatchEvent(ev));
+      let ev;
+      React.act(() => { ev = drv.key(key, mods); });
       return ev;
     },
     // Wait for the animation frame that puts the caret in place.
@@ -215,12 +213,12 @@ test('ssf + Tab writes SELECT * FROM with the caret after FROM', dom, async () =
   assert.equal(row.getAttribute('title'), 'SELECT * FROM ', 'the row shows the full text on hover');
   const ev = ed.press('Tab');
   assert.ok(ev.defaultPrevented, 'Tab picks the snippet and does not indent');
-  assert.equal(ed.ta.value, 'SELECT * FROM ');
+  assert.equal(ed.drv.text, 'SELECT * FROM ');
   await ed.frame();
   assert.deepEqual(ed.sel, [14, 14]);
   const z = ed.press('z', { metaKey: true });
   assert.ok(z.defaultPrevented);
-  assert.equal(ed.ta.value, 'ssf', 'one undo step gives the key back');
+  assert.equal(ed.drv.text, 'ssf','one undo step gives the key back');
 });
 
 test('a snippet with a marker puts the caret at the marker', dom, async () => {
@@ -228,7 +226,7 @@ test('a snippet with a marker puts the caret at the marker', dom, async () => {
   ed.caret(10);
   ed.type('upw');
   ed.press('Tab');
-  assert.equal(ed.ta.value, 'SELECT 1;\nUPDATE \nSET \nWHERE ');
+  assert.equal(ed.drv.text, 'SELECT 1;\nUPDATE \nSET \nWHERE ');
   await ed.frame();
   assert.deepEqual(ed.sel, [17, 17], 'after UPDATE, on the first line');
 });
@@ -237,28 +235,28 @@ test('the Insert signal puts a saved query at the caret, as one undo step', dom,
   const ed = mount('SELECT 2');
   ed.caret(8);
   ed.act(() => ed.ctl.insert('SELECT 1 FROM orders\n'));
-  assert.equal(ed.ta.value, 'SELECT 2\nSELECT 1 FROM orders');
-  assert.equal(ed.ctl.text, ed.ta.value, 'the parent holds the new text');
+  assert.equal(ed.drv.text, 'SELECT 2\nSELECT 1 FROM orders');
+  assert.equal(ed.ctl.text, ed.drv.text, 'the parent holds the new text');
   await ed.frame();
   assert.deepEqual(ed.sel, [29, 29]);
   ed.press('z', { metaKey: true });
-  assert.equal(ed.ta.value, 'SELECT 2');
+  assert.equal(ed.drv.text, 'SELECT 2');
 });
 
 test('a drop puts a saved query on its own lines, a name in the line', dom, () => {
   const drop = (ed, text, types) => {
     const ev = new ed.win.Event('drop', { bubbles: true, cancelable: true });
     Object.defineProperty(ev, 'dataTransfer', { value: { types, getData: (t) => (t === 'text/plain' ? text : '1') } });
-    ed.act(() => ed.ta.dispatchEvent(ev));
+    ed.act(() => { ed.drv.fire(ev); });
   };
   const a = mount('SELECT * FROM ');
   a.caret(14);
   drop(a, 'SELECT 1', ['text/plain', W.QH_DRAG_BLOCK]);
-  assert.equal(a.ta.value, 'SELECT * FROM \nSELECT 1', 'a saved query');
+  assert.equal(a.drv.text, 'SELECT * FROM \nSELECT 1', 'a saved query');
   const b = mount('SELECT * FROM ');
   b.caret(14);
   drop(b, 'orders', ['text/plain']);
-  assert.equal(b.ta.value, 'SELECT * FROM orders', 'a tree name stays in the line');
+  assert.equal(b.drv.text,'SELECT * FROM orders', 'a tree name stays in the line');
 });
 
 // ---------- the wiring ----------
@@ -295,7 +293,7 @@ test('the shortcuts list names the snippets, and the styles exist', () => {
 
 test('an empty editor shows the hint, and the hint names a real key with its real text', dom, () => {
   const ed = mount('');
-  assert.equal(ed.ta.getAttribute('placeholder'), W.QH_EDITOR_HINT, 'the textarea carries the hint');
+  assert.equal(ed.drv.attr('placeholder'), W.QH_EDITOR_HINT, 'the editor carries the hint');
   const m = W.QH_EDITOR_HINT.match(/Tip: (\w+) \+ Tab gives (.+?)\.\n/);
   assert.ok(m, 'the hint names a key and its text');
   for (const eng of ['postgres', 'mssql', 'clickhouse']) {

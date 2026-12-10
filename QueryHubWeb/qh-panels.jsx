@@ -221,6 +221,16 @@ const TICN = {
     ? <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="15" r="4"/><path d="M11 12l7-7 3 3M16 7l2 2"/></svg>
     : <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>,
   run: () => <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round"><path d="M7 5v14l11-7z"/></svg>,
+  // A function (an "f") and a procedure (a run arrow in a box), for the
+  // Functions and Procedures folders under a database.
+  fn: () => <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M15 4h-2a3 3 0 00-3 3v13M6.5 10.5h7"/></svg>,
+  proc: () => <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M10 9v6l5-3z"/></svg>,
+  // Sequences (a counter), triggers (a bolt), types (a "T") and one partition
+  // (a slice of a table), for the folders of 2026-12-10.
+  sequences: () => <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7h3v10M4 17h6M14 7h4a2 2 0 010 4h-2a2 2 0 00-2 2v4h6"/></svg>,
+  triggers: () => <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>,
+  types: () => <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg>,
+  part: () => <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 14h18" strokeDasharray="2 2"/></svg>,
   roles: () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75"/></svg>,
   role: (r) => r && r.kind === 'user'
     ? <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0112 0v1"/></svg>
@@ -404,19 +414,51 @@ function TreeRow({ depth, expandable, open, onToggle, icon, label, sub, tier, ri
   );
 }
 
-function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, schemaCache, onLoadSchema, rolesCache, onLoadRoles, active, open, setOpen, onPickDb, onOpenTable, onNewQuery, isSuper, canRefresh, onRefreshSchema, onReloadCatalog, hiddenDbs, onToggleHiddenDb, reveal, narrow, tagFilters, onToast }) {
+function SchemaTree({ onImportData, onOpenRoles, onScriptCreate, onOpenReports, onInsertText, onOpenSql, bindOnClick, conns: allConns, schemaCache, onLoadSchema, rolesCache, onLoadRoles, active, open, setOpen, onPickDb, onOpenTable, onNewQuery, isSuper, canRefresh, onRefreshSchema, onReloadCatalog, hiddenDbs, onToggleHiddenDb, reveal, narrow, tagFilters, filterText, onToast }) {
+  // Two tree options (2026-12-10), kept like the other small UI preferences:
+  // a schema level under Tables, Views, Functions and Procedures, and the
+  // tables and views of system schemas. Both are off by default.
+  const [groupBy, setGroupBy] = React.useState(() => qhReadFlag(QH_TREE_GROUP_KEY));
+  const [showSys, setShowSys] = React.useState(() => qhReadFlag(QH_TREE_SYS_KEY));
+  // Written on a click only, so that a first page load does not send a stored
+  // "off" to the server copy over an "on" from another device.
+  const flipGroupBy = () => { const v = !groupBy; setGroupBy(v); qhWriteFlag(QH_TREE_GROUP_KEY, v); };
+  const flipShowSys = () => { const v = !showSys; setShowSys(v); qhWriteFlag(QH_TREE_SYS_KEY, v); };
   // A `provider:aws` token in the search box narrows the TREE, not just the
   // dropdown: the list you then browse is the answer to what you typed.
-  const conns = React.useMemo(() => (
+  const tagConns = React.useMemo(() => (
     tagFilters && tagFilters.length ? (allConns || []).filter(c => qhTagMatch(c, tagFilters)) : (allConns || [])
   ), [allConns, tagFilters]);
-  const tog = (id) => setOpen(o => ({ ...o, [id]: !o[id] }));
-  const isOpen = (id) => !!open[id];
+  // The name part of the search narrows the tree too (qhTreeFilter). It
+  // reads only what is already loaded, so typing never loads a schema.
+  const fx = React.useMemo(() => qhTreeFilter(tagConns, filterText, { schemaCache, showSys }),
+    [tagConns, filterText, schemaCache, showSys]);
+  const conns = React.useMemo(() => (fx ? tagConns.filter(c => fx.show.has(c.id)) : tagConns), [tagConns, fx]);
+  // While the filter is on, the open state is an overlay on top of `open`:
+  // the path to each match opens, and a click changes only the overlay. When
+  // the search is cleared the overlay goes away, so the tree is as it was.
+  const fKey = fx ? String(filterText || '').trim().toLowerCase() + '|' + (showSys ? 1 : 0) : null;
+  const [fOver, setFOver] = React.useState(null);
+  const overlay = fx ? (fOver && fOver.key === fKey ? fOver.map : fx.open) : null;
+  const isOpen = (id) => (overlay && id in overlay ? !!overlay[id] : !!open[id]);
+  const setOverlay = (id, fn) => setFOver(prev => {
+    const base = prev && prev.key === fKey ? prev.map : fx.open;
+    return { key: fKey, map: { ...base, [id]: fn(base) } };
+  });
+  const tog = (id) => {
+    if (fx) setOverlay(id, (base) => !(id in base ? !!base[id] : !!open[id]));
+    else setOpen(o => ({ ...o, [id]: !o[id] }));
+  };
   const [menu, setMenu] = React.useState(null);
   // `multiSel` is the multi-selection when the clicked row is part of it and it
   // has 2 or more items: the menu then shows the "N tables" group.
   // The menu opens at the pointer. qhUseFloatMenu moves it onto the screen.
   const openMenu = (e, c, db, table, multiSel) => { e.preventDefault(); hideTip(); const p = qhMenuPoint(e); setMenu({ x: p.x, y: p.y, c, db, table, multi: multiSel || null }); };
+  // The menu of a function or procedure row: `routine` is its functionRefs entry.
+  const openRoutineMenu = (e, c, db, routine) => { e.preventDefault(); hideTip(); const p = qhMenuPoint(e); setMenu({ x: p.x, y: p.y, c, db, routine }); };
+  // The menu of a sequence, trigger, type or partition row. `key` is the
+  // payload list it came from ('partitions' for a partition).
+  const openObjectMenu = (e, c, db, key, r) => { e.preventDefault(); hideTip(); const p = qhMenuPoint(e); setMenu({ x: p.x, y: p.y, c, db, object: { key, r } }); };
   const menuRef = qhUseFloatMenu(menu, setMenu, () => setMenu(null));
   const newQ = (c, db) => { if (onNewQuery) onNewQuery(c, db); };
 
@@ -542,8 +584,13 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
   const addFolder = (withConn) => { const id = 'fold_' + Date.now().toString(36); setOrg(o => ({ ...o, folders: [...o.folders, { id, name: 'New folder', conns: withConn ? [withConn] : [] }] })); setOpen(s => ({ ...s, ['grp:' + id]: true })); setRenaming(id); };
   const renameFolder = (id, name) => setOrg(o => ({ ...o, folders: o.folders.map(f => f.id === id ? { ...f, name: name || 'Folder' } : f) }));
   const deleteFolder = (id) => setOrg(o => ({ ...o, folders: o.folders.filter(f => f.id !== id) }));
-  const gOpen = (k) => open[k] !== false;
-  const gTog = (k) => setOpen(o => ({ ...o, [k]: !(o[k] !== false) }));
+  // A group header is open by default. While the filter is on, every group
+  // starts open, so that no match hides in a closed group.
+  const gOpen = (k) => (overlay && k in overlay ? overlay[k] !== false : (fx ? true : open[k] !== false));
+  const gTog = (k) => {
+    if (fx) setOverlay(k, (base) => !(k in base ? base[k] !== false : true));
+    else setOpen(o => ({ ...o, [k]: !(o[k] !== false) }));
+  };
   const openConnMenu = (e, c) => { e.preventDefault(); hideTip(); const p = qhMenuPoint(e); setMenu({ x: p.x, y: p.y, conn: c }); };
   const onDropZone = (zone, id) => { if (zone === 'fav') { if (!isFav(id)) toggleFav(id); } else if (zone === 'all') { moveToFolder(id, null); if (isFav(id)) toggleFav(id); } else { moveToFolder(id, zone); } };
   // The database view files DATABASES, not servers — same gestures, own keys
@@ -554,7 +601,10 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
   // every tree view until "Show" lists them again, dimmed.
   const hiddenSet = React.useMemo(() => new Set(hiddenDbs || []), [hiddenDbs]);
   const [showHidden, setShowHidden] = React.useState(false);
-  const shownDbs = (c) => (showHidden ? (c.databases || []) : (c.databases || []).filter(db => !hiddenSet.has(dbKey(c, db))));
+  const shownDbs = (c) => {
+    const all = showHidden ? (c.databases || []) : (c.databases || []).filter(db => !hiddenSet.has(dbKey(c, db)));
+    return fx && !fx.whole.has(c.id) ? all.filter(db => fx.show.has(dbKey(c, db))) : all;
+  };
   const hiddenN = React.useMemo(() => (allConns || []).reduce((n, c) =>
     n + (c.databases || []).filter(db => hiddenSet.has(c.id + '/' + db.id)).length, 0), [allConns, hiddenSet]);
   // "as of 10:05" (today) or "as of 9 Nov 10:05": when QueryHub last read
@@ -619,25 +669,77 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
     // same-named tables from different schemas into a single node (and a
     // duplicate React key) — real here: `crm` has 37 tables in `dba` and 35
     // in `public`.
-    const refs = db.tableRefs || (db.tables || []).map(n => ({ s: qhSchemaFor(c, db), n }));
     // The catalog list holds tables AND views. `Views` used to be drawn from
     // /schema on TOP of it, so every view appeared twice and the Tables count
     // was a lie — 77 of 84 live databases were mixed, one reading "Tables 41"
     // for 2 tables and 39 views. `k` on the ref decides the branch, through the
     // one rule in qh-data so the tree and fleet search cannot disagree.
-    const rel = qhSplitRelations(refs, sch ? sch.views : []);
+    // qhTreeRelations also leaves out system schemas until "Show system
+    // objects" is on.
+    const schOf = (r) => qhRelSchema(c, db, sch, r);
+    // With the filter on, a database that did not match by name shows only
+    // the items that matched.
+    const dbAll = !fx || fx.whole.has(sid) || fx.whole.has(did);
+    const relAll = qhTreeRelations(c, db, sch, showSys);
+    const keepRel = (branch) => (r) => fx.show.has(did + branch + '/' + schOf(r) + '.' + r.n);
+    const rel = dbAll ? relAll : { tables: relAll.tables.filter(keepRel('/t')), views: relAll.views.filter(keepRel('/v')) };
     const qq = (name, s) => qhQualify(c, db, name, s);
+    // The rows of one folder in the order the tree draws them: in schema
+    // groups when "Group by schema" is on, else as they come.
+    const ordered = (branch, list) => (groupBy
+      ? qhGroupBySchema(list, schOf).filter(g => isOpen(qhTreeSchemaId(did, branch, g.schema))).reduce((a, g) => a.concat(g.items), [])
+      : list);
     // Multi-select items of this database, and the visible ones top to bottom
     // for a Shift+click range (a closed folder adds none).
-    const mItem = (r) => ({ conn: c.id, db: db.id, schema: r.s || (sch && sch.tables[r.n] && sch.tables[r.n].schema) || qhSchemaFor(c, db), name: r.n });
-    const mOrder = () => (isOpen(did + '/t') ? rel.tables : []).concat(isOpen(did + '/v') ? rel.views : []).map(mItem);
+    const mItem = (r) => ({ conn: c.id, db: db.id, schema: schOf(r), name: r.n });
+    const mOrder = () => (isOpen(did + '/t') ? ordered('/t', rel.tables) : []).concat(isOpen(did + '/v') ? ordered('/v', rel.views) : []).map(mItem);
+    // One schema group row. `body` draws the items when the group is open.
+    const schemaRow = (branch, g, body) => {
+      const gid = qhTreeSchemaId(did, branch, g.schema);
+      return (
+        <React.Fragment key={gid}>
+          <TreeRow depth={base + 2} expandable open={isOpen(gid)} onToggle={() => tog(gid)} muted nodeId={gid}
+            icon={<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3 3 7.5l9 4.5 9-4.5L12 3zM3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg>}
+            label={g.schema} title={'Schema ' + g.schema}
+            right={<span className="qh-tr-count">{g.items.length}</span>} />
+          {isOpen(gid) && g.items.map(body)}
+        </React.Fragment>
+      );
+    };
+    // The rows of one folder, with or without the schema level.
+    const folderBody = (branch, list, render) => (groupBy
+      ? qhGroupBySchema(list, branch === '/t' || branch === '/v' ? schOf : (r) => r.s || '').map(g => schemaRow(branch, g, (r) => render(r, 1)))
+      : list.map(r => render(r, 0)));
     // Tables and views render identically — a view has columns, opens on
     // double-click and drags into the editor exactly like a table, which it
     // already did while it sat under Tables. Moving it must not cost it that,
     // so this is one renderer parameterised by branch, not a second one.
-    const relNode = (branch, ref) => {
+    // One partition row, and the rows under it when it is partitioned itself.
+    // A PostgreSQL partition is a table: it drags, double-click inserts its
+    // name and the menu offers SELECT and the CREATE script. A SQL Server
+    // partition has no name of its own, so it only shows its bound and rows.
+    const partRow = (p, depth, prefix) => {
+      const id = prefix + '/' + (p.s || '') + '.' + p.n;
+      const named = p.num == null;
+      const name = named ? qq(p.n, p.s) : undefined;
+      const kids = p.sub ? qhPartitionsOf(sch, p.s, p.n) : [];
+      return (
+        <React.Fragment key={id}>
+          <TreeRow depth={depth} expandable={kids.length > 0} open={isOpen(id)} onToggle={() => tog(id)} nodeId={id}
+            icon={TICN.part()} label={qhPartitionLabel(p)} title={qhPartitionTitle(p)} drag={name}
+            onDbl={named && onInsertText ? () => onInsertText(name) : undefined}
+            onCtx={named ? (e) => openObjectMenu(e, c, db, 'partitions', p) : undefined}
+            right={<>{p.bound && <span className="qh-col-type">{p.bound}</span>}{p.rows != null && <span className="qh-tr-rows">{qhFmtRows(p.rows)}</span>}</>} />
+          {kids.length > 0 && isOpen(id) && kids.map(k => partRow(k, depth + 1, id))}
+        </React.Fragment>
+      );
+    };
+    // `lift` is 1 under a schema group: the row moves one level down and its
+    // label is the bare name, because the group row already names the schema.
+    const relNode = (branch, ref, lift) => {
+      const up = lift || 0;
       const tb = ref.n;
-      const tsch = ref.s || (sch && sch.tables[tb] && sch.tables[tb].schema) || qhSchemaFor(c, db);
+      const tsch = schOf(ref);
       const tid = did + branch + '/' + tsch + '.' + tb;
       const td = sch && (sch.tables[tsch + '.' + tb] || sch.tables[tb]) ? (sch.tables[tsch + '.' + tb] || sch.tables[tb]) : null;
       const cols = td ? td.columns : [];
@@ -648,16 +750,17 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
       const inMulti = multiKeys.has(multiKey(mit));
       return (
         <div key={tid}>
-          <TreeRow depth={base + 2} expandable open={isOpen(tid)} onToggle={() => tog(tid)} icon={isView ? TICN.view() : TICN.table()} label={tsch + '.' + tb} title={qhCommentTitle(tsch + '.' + tb, td && td.comment)} drag={qq(tb, tsch)} nodeId={tid}
+          <TreeRow depth={base + 2 + up} expandable open={isOpen(tid)} onToggle={() => tog(tid)} icon={isView ? TICN.view() : TICN.table()} label={up ? tb : tsch + '.' + tb}
+            title={qhCommentTitle(tsch + '.' + tb, td && td.comment) || (up ? tsch + '.' + tb : undefined)} drag={qq(tb, tsch)} nodeId={tid}
             multi={inMulti} onClick={(e) => relClick(e, mit, mOrder, tid)}
             onDbl={() => onOpenTable(c, db, tb)} onCtx={(e) => openMenu(e, c, db, tb, inMulti && multi.sel.length >= 2 ? multi.sel : null)}
             right={<>{approx != null && <span className="qh-tr-rows" title={qhCount(approx, 'row') + ' (est.)'}>{qhFmtRows(approx)}</span>}<button className="qh-tr-run" title="Open SELECT" onClick={(e) => { e.stopPropagation(); onOpenTable(c, db, tb); }}>{TICN.run()}</button></>} />
           {isOpen(tid) && (
             <>
-              <TreeRow depth={base + 3} expandable open={isOpen(tid + '/c')} onToggle={() => tog(tid + '/c')} muted drag={qhQuoteList(cols.map(cc => cc.name))} icon={TICN.folder(isOpen(tid + '/c'))} label="Columns" right={<span className="qh-tr-count">{loaded ? cols.length : '…'}</span>} />
+              <TreeRow depth={base + 3 + up} expandable open={isOpen(tid + '/c')} onToggle={() => tog(tid + '/c')} muted drag={qhQuoteList(cols.map(cc => cc.name))} icon={TICN.folder(isOpen(tid + '/c'))} label="Columns" right={<span className="qh-tr-count">{loaded ? cols.length : '…'}</span>} />
               {isOpen(tid + '/c') && cols.map(col => {
                 const cpii = !!col.pii;
-                return <TreeRow key={col.name} depth={base + 4} pii={cpii} muted drag={qhQuoteIdent(col.name)} nodeId={tid + '/c/' + col.name} icon={TICN.col(col, cpii)} label={col.name} title={qhCommentTitle(col.name, col.comment)}
+                return <TreeRow key={col.name} depth={base + 4 + up} pii={cpii} muted drag={qhQuoteIdent(col.name)} nodeId={tid + '/c/' + col.name} icon={TICN.col(col, cpii)} label={col.name} title={qhCommentTitle(col.name, col.comment)}
                   right={<span className="qh-col-type">{col.type}{col.nullable ? '' : ' ·nn'}</span>} />;
               })}
               {/* Dropped when there is nothing in it, rather than when the
@@ -668,16 +771,71 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
                   by itself the day the payload carries them. */}
               {(!isView || idxs.length > 0) && (
                 <>
-                  <TreeRow depth={base + 3} expandable open={isOpen(tid + '/i')} onToggle={() => tog(tid + '/i')} muted icon={TICN.folder(isOpen(tid + '/i'))} label="Indexes" right={<span className="qh-tr-count">{loaded ? idxs.length : '…'}</span>} />
+                  <TreeRow depth={base + 3 + up} expandable open={isOpen(tid + '/i')} onToggle={() => tog(tid + '/i')} muted icon={TICN.folder(isOpen(tid + '/i'))} label="Indexes" right={<span className="qh-tr-count">{loaded ? idxs.length : '…'}</span>} />
                   {isOpen(tid + '/i') && idxs.map(ix => (
-                    <TreeRow key={ix.name} depth={base + 4} muted drag={qhQuoteIdent(ix.name)} icon={TICN.index(ix.unique)} label={ix.name}
+                    <TreeRow key={ix.name} depth={base + 4 + up} muted drag={qhQuoteIdent(ix.name)} icon={TICN.index(ix.unique)} label={ix.name}
                       right={<span className="qh-col-type">{(ix.cols || []).join(', ')}{ix.include && ix.include.length ? ' include (' + ix.include.join(', ') + ')' : ''}{ix.unique ? ' ·uniq' : ''}</span>} />
                   ))}
+                </>
+              )}
+              {/* Partitions (2026-12-10, row 2.10): only on a partitioned table.
+                  The count is from /schema. The rows are from GET .../objects. */}
+              {!isView && td && td.partitionCount > 0 && (
+                <>
+                  <TreeRow depth={base + 3 + up} expandable open={isOpen(tid + '/p')} onToggle={() => tog(tid + '/p')} muted nodeId={tid + '/p'}
+                    icon={TICN.folder(isOpen(tid + '/p'))} label="Partitions" title={'Partitions' + (td.partitionKey ? '\n' + td.partitionKey : '')}
+                    right={<span className="qh-tr-count">{td.partitionCount}</span>} />
+                  {isOpen(tid + '/p') && qhPartitionsOf(sch, tsch, tb).map(p => partRow(p, base + 4 + up, tid + '/p'))}
                 </>
               )}
             </>
           )}
         </div>
+      );
+    };
+    // Functions and Procedures (2026-12-10, gap A2), from `functionRefs` of
+    // GET /connections. A folder with nothing in it is not drawn, and an engine
+    // without a routine scan (ClickHouse, Athena) gets no folder at all
+    // (qhSplitRoutines). A row drags its qualified name into the editor, and a
+    // double-click inserts that name at the caret. Nothing runs.
+    const rtAll = qhSplitRoutines(c, db);
+    const keepRt = (branch) => (r) => fx.show.has(qhTreeRoutineId(did, branch, r));
+    const routines = dbAll ? rtAll : { functions: rtAll.functions.filter(keepRt('/fn')), procedures: rtAll.procedures.filter(keepRt('/pr')) };
+    const routineFolder = (branch, label, list, icon) => (
+      <React.Fragment key={did + branch}>
+        <TreeRow depth={base + 1} expandable open={isOpen(did + branch)} onToggle={() => tog(did + branch)} muted nodeId={did + branch}
+          icon={TICN.folder(isOpen(did + branch))} label={label} right={<span className="qh-tr-count">{list.length}</span>} />
+        {isOpen(did + branch) && folderBody(branch, list, (r, up) => {
+          const rid = qhTreeRoutineId(did, branch, r);
+          const name = qq(r.n, r.s);
+          return <TreeRow key={rid} depth={base + 2 + up} nodeId={rid} icon={icon} label={up ? qhRoutineLabel({ ...r, s: null }) : qhRoutineLabel(r)} title={qhRoutineTitle(r)} drag={name}
+            onDbl={onInsertText ? () => onInsertText(name) : undefined} onCtx={(e) => openRoutineMenu(e, c, db, r)} />;
+        })}
+      </React.Fragment>
+    );
+    // Sequences, Triggers and Types (2026-12-10, row 2.10), from GET .../objects
+    // (qhTreeObjects). They work like Functions: no folder when empty, the
+    // filter and "Group by schema" apply, a row drags and a double-click
+    // inserts its name. A cut list shows "+" after its count.
+    const obAll = qhTreeObjects(c, sch, showSys);
+    const objFolder = (key, branch, label) => {
+      const list = dbAll ? obAll[key] : obAll[key].filter(r => fx.show.has(qhTreeObjectId(did, branch, r)));
+      if (!list.length) return null;
+      const cut = !!(sch && sch.objects && sch.objects.truncated && sch.objects.truncated[key]);
+      return (
+        <React.Fragment key={did + branch}>
+          <TreeRow depth={base + 1} expandable open={isOpen(did + branch)} onToggle={() => tog(did + branch)} muted nodeId={did + branch}
+            icon={TICN.folder(isOpen(did + branch))} label={label}
+            title={cut ? label + '\nThe list is too long. The tree shows the first ' + list.length + '.' : undefined}
+            right={<span className="qh-tr-count">{list.length}{cut ? '+' : ''}</span>} />
+          {isOpen(did + branch) && folderBody(branch, list, (r, up) => {
+            const oid = qhTreeObjectId(did, branch, r);
+            const name = qhObjectName(c, db, key, r);
+            return <TreeRow key={oid} depth={base + 2 + up} nodeId={oid} icon={TICN[key]()} label={qhObjectLabel(key, r, !!up)} title={qhObjectTitle(key, r)} drag={name}
+              muted={key === 'triggers' && r.enabled === false}
+              onDbl={onInsertText ? () => onInsertText(name) : undefined} onCtx={(e) => openObjectMenu(e, c, db, key, r)} />;
+          })}
+        </React.Fragment>
       );
     };
     return (
@@ -690,16 +848,24 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
           onCtx={(e) => openMenu(e, c, db)} onDbl={() => newQ(c, db)} />
         {isOpen(did) && (
           <>
-            <TreeRow depth={base + 1} expandable open={isOpen(did + '/t')} onToggle={() => tog(did + '/t')} muted drag={rel.tables.map(r => qq(r.n, r.s)).join(', ')}
-              icon={TICN.folder(isOpen(did + '/t'))} label="Tables" right={<span className="qh-tr-count">{rel.tables.length}</span>} />
-            {isOpen(did + '/t') && rel.tables.map(r => relNode('/t', r))}
+            {/* With the filter on, a folder without a match is not drawn. */}
+            {(dbAll || rel.tables.length > 0) && (
+              <>
+                <TreeRow depth={base + 1} expandable open={isOpen(did + '/t')} onToggle={() => tog(did + '/t')} muted drag={rel.tables.map(r => qq(r.n, r.s)).join(', ')}
+                  icon={TICN.folder(isOpen(did + '/t'))} label="Tables" right={<span className="qh-tr-count">{rel.tables.length}</span>} />
+                {isOpen(did + '/t') && folderBody('/t', rel.tables, (r, up) => relNode('/t', r, up))}
+              </>
+            )}
             {rel.views.length > 0 && (
               <>
                 <TreeRow depth={base + 1} expandable open={isOpen(did + '/v')} onToggle={() => tog(did + '/v')} muted drag={rel.views.map(r => qq(r.n, r.s)).join(', ')} icon={TICN.folder(isOpen(did + '/v'))} label="Views" right={<span className="qh-tr-count">{rel.views.length}</span>} />
-                {isOpen(did + '/v') && rel.views.map(r => relNode('/v', r))}
+                {isOpen(did + '/v') && folderBody('/v', rel.views, (r, up) => relNode('/v', r, up))}
               </>
             )}
-            {isSuper && (
+            {routines.functions.length > 0 && routineFolder('/fn', 'Functions', routines.functions, TICN.fn())}
+            {routines.procedures.length > 0 && routineFolder('/pr', 'Procedures', routines.procedures, TICN.proc())}
+            {QH_TREE_OBJECT_FOLDERS.map(([key, branch, label]) => objFolder(key, branch, label))}
+            {isSuper && dbAll && (
               <>
                 {qhEngine(c).catalogLabel && <TreeRow depth={base + 1} expandable open={isOpen(did + '/sys')} onToggle={() => tog(did + '/sys')} muted icon={TICN.sys()} label={qhEngine(c).catalogLabel} />}
                 {qhEngine(c).catalogLabel && isOpen(did + '/sys') && Object.entries(qhEngine(c).system).map(([grp, objs]) => (
@@ -739,9 +905,10 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
               onCtx={(e) => openConnMenu(e, c)} onDbl={() => { newQ(c, c.databases[0]); }} />
             {isOpen(sid) && (<>
             {shownDbs(c).map(db => dbNode(c, db, 1))}
-            {isSuper && (
+            {isSuper && (!fx || fx.whole.has(sid)) && (
               <>
-                <TreeRow depth={1} expandable open={isOpen(sid + '/roles')} onToggle={() => { tog(sid + '/roles'); onLoadRoles && onLoadRoles(c.id); }} muted icon={TICN.roles()} label={qhEngine(c).rolesLabel} right={<span className="qh-tr-count">{rolesCache && rolesCache[c.id] ? rolesCache[c.id].length : '…'}</span>} />
+                <TreeRow depth={1} expandable open={isOpen(sid + '/roles')} onToggle={() => { tog(sid + '/roles'); onLoadRoles && onLoadRoles(c.id); }} muted icon={TICN.roles()} label={qhEngine(c).rolesLabel} right={<span className="qh-tr-count">{rolesCache && rolesCache[c.id] ? rolesCache[c.id].length : '…'}</span>}
+                  onCtx={onOpenRoles ? (e) => { e.preventDefault(); hideTip(); const p = qhMenuPoint(e); setMenu({ x: p.x, y: p.y, rolesOf: c }); } : undefined} />
                 {isOpen(sid + '/roles') && ((rolesCache && rolesCache[c.id]) || []).map(role => (
                   <TreeRow key={role.name} depth={2} muted drag={qi(role.name)} icon={TICN.role(role)} label={role.name}
                     right={<span className="qh-role-note">{role.sup ? 'superuser' : role.note}{role.login ? '' : ' · nologin'}</span>} />
@@ -770,7 +937,7 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
     // retired server back in among the live ones (CODE brief 2026-08-20 §5).
     rows.sort((a, b) => (a.c.disabled ? 1 : 0) - (b.c.disabled ? 1 : 0) || a.db.name.localeCompare(b.db.name) || a.c.name.localeCompare(b.c.name));
     return rows;
-  }, [conns, hiddenSet, showHidden]);
+  }, [conns, hiddenSet, showHidden, fx]);
   // Two servers can hold a database of the same name (users on prod-main and on
   // prod-replica). Pretending they are one row would be a lie, so those rows
   // carry the server name; the unambiguous ones stay clean.
@@ -822,6 +989,14 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
         </button>
         <button className={treeView === 'prov' ? 'is-on' : ''} onClick={() => setTreeView('prov')} aria-label="Provider view">
           {TICN.cloud()}<span>Provider view</span>
+        </button>
+        {/* Two on/off options, in the same style as the view buttons. */}
+        <button className={groupBy ? 'is-on' : ''} onClick={flipGroupBy} aria-pressed={groupBy} aria-label="Group by schema">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3 3 7.5l9 4.5 9-4.5L12 3zM3 12l9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg>
+          <span>Group by schema</span>
+        </button>
+        <button className={showSys ? 'is-on' : ''} onClick={flipShowSys} aria-pressed={showSys} aria-label="Show system objects">
+          {TICN.sys()}<span>Show system objects</span>
         </button>
         <span className="qh-treeview-n">{treeView === 'dbs'
           ? flatDbs.length + ' databases'
@@ -899,6 +1074,8 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
         body: ungrouped.map(serverNode) })}
       </>)}
 
+      {fx && fx.n === 0 && <div className="qh-grp-empty">Nothing in the tree matches “{String(filterText).trim()}”.</div>}
+
       {hiddenN > 0 && (
         <div className="qh-dbhide-line">
           {hiddenN} hidden {hiddenN === 1 ? 'database' : 'databases'}{' · '}
@@ -909,8 +1086,61 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
       {menu && (
         <>
           <div className="qh-ctx-backdrop" onClick={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
-          <div className={'qh-ctxmenu' + (menu.table ? ' qh-ctxmenu-wide' : '')} ref={menuRef} style={{ left: menu.x, top: menu.y }}>
-            {menu.table ? (
+          <div className={'qh-ctxmenu' + (menu.table || menu.routine || menu.object ? ' qh-ctxmenu-wide' : '')} ref={menuRef} style={{ left: menu.x, top: menu.y }}>
+            {menu.object ? (() => {
+              // A sequence, trigger, type or PostgreSQL partition. "Script as
+              // CREATE" shows only where GET .../ddl can script the kind: a
+              // partition (a table) and a SQL Server table trigger.
+              const { key, r } = menu.object;
+              const isPart = key === 'partitions';
+              const name = isPart ? qhQualify(menu.c, menu.db, r.n, r.s) : qhObjectName(menu.c, menu.db, key, r);
+              const canScript = isPart || qhObjectScriptable(menu.c, key, r);
+              return (
+                <>
+                  <div className="qh-ctx-title">{isPart ? qhPartitionLabel(r) : qhObjectLabel(key, r)}</div>
+                  {onInsertText && <button onClick={() => { onInsertText(name); setMenu(null); }}>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 4v10M8 10l4 4 4-4M5 19h14"/></svg>Insert name at caret
+                  </button>}
+                  {isPart && onOpenSql && <button onClick={() => { onOpenSql(menu.c, menu.db, r.n, 'SELECT *\nFROM ' + name + '\nLIMIT 100;\n'); setMenu(null); }}>
+                    {TICN.table()}Select top 100 rows
+                  </button>}
+                  {canScript && onScriptCreate && <button onClick={() => { onScriptCreate(menu.c, menu.db, name); setMenu(null); }}>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6M9 14l-2 2 2 2M15 14l2 2-2 2"/></svg>Script as CREATE
+                  </button>}
+                  <button onClick={() => { qhCopyText(name); setMenu(null); }}>
+                    {ICN_COPY}Copy name
+                  </button>
+                </>
+              );
+            })() : menu.rolesOf ? (
+              <>
+                {/* Roles and grants (2026-12-10): super-admin only. Opens on the
+                    connection's first database. The database menu picks one. */}
+                <div className="qh-ctx-title">{qhEngine(menu.rolesOf).rolesLabel}</div>
+                <button onClick={() => { onOpenRoles(menu.rolesOf, null); setMenu(null); }}>
+                  {TICN.roles()}Roles and grants
+                </button>
+              </>
+            ) : menu.routine ? (
+              <>
+                {/* A function or procedure. "Script as CREATE" uses the same
+                    GET .../ddl route as a table: pg_ddl.py and mssql_exec.py
+                    return the definition of a function or a procedure. */}
+                <div className="qh-ctx-title">{qhRoutineLabel(menu.routine)}</div>
+                {onInsertText && <button onClick={() => { onInsertText(qhQualify(menu.c, menu.db, menu.routine.n, menu.routine.s)); setMenu(null); }}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 4v10M8 10l4 4 4-4M5 19h14"/></svg>Insert name at caret
+                </button>}
+                <button onClick={() => { newQ(menu.c, menu.db); setMenu(null); }}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 5v14M5 12h14"/></svg>New query here
+                </button>
+                {onScriptCreate && <button onClick={() => { onScriptCreate(menu.c, menu.db, qhQualify(menu.c, menu.db, menu.routine.n, menu.routine.s)); setMenu(null); }}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 3H6a2 2 0 00-2 2v14a2 2 0 002 2h12a2 2 0 002-2V9z"/><path d="M14 3v6h6M9 14l-2 2 2 2M15 14l2 2-2 2"/></svg>Script as CREATE
+                </button>}
+                <button onClick={() => { qhCopyText(qhQualify(menu.c, menu.db, menu.routine.n, menu.routine.s)); setMenu(null); }}>
+                  {ICN_COPY}Copy name
+                </button>
+              </>
+            ) : menu.table ? (
               <>
                 <div className="qh-ctx-title">{menu.table}</div>
                 {/* P2.10: SQL for every selected table. Nothing runs. */}
@@ -997,6 +1227,10 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
                 <button onClick={() => { onPickDb(menu.c, menu.db); setMenu(null); }}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 11l3 3L22 4M21 12v7a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2h11"/></svg>Set as target
                 </button>
+                {/* Standard reports from the catalog snapshot (row 9.6). */}
+                {onOpenReports && menu.db && <button onClick={() => { onOpenReports(menu.c, menu.db); setMenu(null); }}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Reports
+                </button>}
                 {/* Same endpoint, reachable from the database view — where no
                     server row exists to right-click. */}
                 {menu.c.host && <button onClick={() => { copyEndpoint(menu.c, menu.db); setMenu(null); }}>
@@ -1008,8 +1242,17 @@ function SchemaTree({ onScriptCreate, onOpenSql, bindOnClick, conns: allConns, s
                 {onReloadCatalog && menu.db && <button onClick={() => { onReloadCatalog(menu.c.id, menu.db.name); setMenu(null); }}>
                   {ICN_RELOAD}Reload catalog{asOf(menu.c, menu.db)}
                 </button>}
+                {/* Data import into the dba schema (2026-12-10). The app passes
+                    onImportData only when GET /me says canImport, and it
+                    answers false for a connection that is not PostgreSQL. */}
+                {onImportData && menu.db && onImportData(menu.c, menu.db, true) && <button onClick={() => { onImportData(menu.c, menu.db); setMenu(null); }}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 15V3M7 10l5 5 5-5M5 21h14"/></svg>Import data…
+                </button>}
                 {onToggleHiddenDb && menu.db && <button onClick={() => { onToggleHiddenDb(dbKey(menu.c, menu.db)); setMenu(null); }}>
                   {ICN_EYE_OFF}{hiddenSet.has(dbKey(menu.c, menu.db)) ? 'Show this database again' : 'Hide this database'}
+                </button>}
+                {isSuper && onOpenRoles && menu.db && <button title="Principals, memberships and privileges of this database. Read only." onClick={() => { onOpenRoles(menu.c, menu.db); setMenu(null); }}>
+                  {TICN.roles()}Roles and grants
                 </button>}
                 {treeView === 'dbs' && menu.db && (() => {
                   const k = dbKey(menu.c, menu.db);
@@ -1248,7 +1491,7 @@ function qhTreeTableId(connId, dbId, branch, schema, table) {
   return connId + '/' + dbId + branch + '/' + schema + '.' + table;
 }
 
-function Sidebar({ revealTable, onScriptCreate, bindOnClick, modeEntry, focusSearch, onRequestAuto, onToast, mode, setMode, conns, connsLoading, schemaCache, onLoadSchema, canRefresh, onRefreshSchema, onReloadCatalog, hiddenDbs, onToggleHiddenDb, rolesCache, onLoadRoles, active, onPick, saved, onLoadSaved, onInsertSaved, onDeleteSaved, snippets, canDeleteShared, onSaveSnippet, onDeleteSnippet, sessions, onSaveSession, onRestoreSession, onDeleteSession, scheduled, onOpenScheduled, onCancelScheduled, history, onLoadHistory, onCopyHistory, pending, onOpenPending, onResubmit, histFocus, onOpenBundle, collapsed, onRequestEndpoint, onOpenTable, onNewQuery, onNewTab, onOpenSqlFile, onDownloadSql, canDownloadSql, isSuper, width, onResizerDown, onResizerFit, onResizerKey }) {
+function Sidebar({ onImportData, onOpenRoles, revealTable, onScriptCreate, onOpenReports,onInsertText, bindOnClick, modeEntry, focusSearch, onRequestAuto, onToast, mode, setMode, conns, connsLoading, schemaCache, onLoadSchema, canRefresh, onRefreshSchema, onReloadCatalog, hiddenDbs, onToggleHiddenDb, rolesCache, onLoadRoles, active, onPick, saved, onLoadSaved, onInsertSaved, onDeleteSaved, snippets, canDeleteShared, onSaveSnippet, onDeleteSnippet, sessions, onSaveSession, onRestoreSession, onDeleteSession, scheduled, onOpenScheduled, onCancelScheduled, history, onLoadHistory, onCopyHistory, pending, onOpenPending, onResubmit, histFocus, onOpenBundle, collapsed, onRequestEndpoint, onOpenTable, onNewQuery, onNewTab, onOpenSqlFile, onDownloadSql, canDownloadSql, isSuper, width, onResizerDown, onResizerFit, onResizerKey }) {
   const [open, setOpen] = React.useState(() => ({ 'prod-main': true, 'prod-replica': true }));
   // History (2026-10-24): which group the chips show, and the row that a bell
   // item points at. `histFocus` is { id, n }: the parent bumps `n` for each ask.
@@ -1381,7 +1624,7 @@ function Sidebar({ revealTable, onScriptCreate, bindOnClick, modeEntry, focusSea
           // bare name), so walking the keys offered each column twice.
           if (seen.has(tid)) continue;
           seen.add(tid);
-          for (const col of (entry.columns || [])) if (col.name.toLowerCase().includes(term)) out.push({ kind: 'column', c, db, table: tb, view: branch === '/v', branch, tid, col: col.name, pii: !!col.pii });
+          for (const col of (entry.columns || [])) if (col.name.toLowerCase().includes(term)) out.push({ kind: 'column', c, db, table: tb, view: branch === '/v', branch, tid, tsch: entry.schema || qhSchemaFor(c, db), col: col.name, pii: !!col.pii });
           if (out.length > 60) break;
         }
         if (out.length > 60) break;
@@ -1416,6 +1659,9 @@ function Sidebar({ revealTable, onScriptCreate, bindOnClick, modeEntry, focusSea
     } else {
       const branch = m.branch || '/t';
       exp[did] = true; exp[did + branch] = true;
+      // The schema group row too, for "Group by schema". Without groups the
+      // id belongs to no row and does nothing.
+      if (m.tsch) exp[qhTreeSchemaId(did, branch, m.tsch)] = true;
       const tid = m.tid || (did + branch + '/' + m.table);
       if (m.kind === 'column') { exp[tid] = true; exp[tid + '/c'] = true; id = tid + '/c/' + m.col; }
       else id = tid;
@@ -1430,7 +1676,7 @@ function Sidebar({ revealTable, onScriptCreate, bindOnClick, modeEntry, focusSea
     const r = revealTable;
     if (!r) return;
     const sid = r.connId, did = sid + '/' + r.dbId, branch = r.view ? '/v' : '/t';
-    setOpen(o => ({ ...o, [sid]: true, [did]: true, [did + branch]: true }));
+    setOpen(o => ({ ...o, [sid]: true, [did]: true, [did + branch]: true, [qhTreeSchemaId(did, branch, r.schema)]: true }));
     setReveal({ id: qhTreeTableId(sid, r.dbId, branch, r.schema, r.table), n: r.n });
   }, [revealTable && revealTable.n]);
   const onSearchKey = (e) => {
@@ -1530,7 +1776,7 @@ function Sidebar({ revealTable, onScriptCreate, bindOnClick, modeEntry, focusSea
       )}
 
       <div className="qh-side-body">
-        {mode === 'conns' && (connsLoading && conns.length === 0 ? <QhConnSkeleton /> : <SchemaTree onScriptCreate={onScriptCreate} bindOnClick={bindOnClick} conns={conns} schemaCache={schemaCache} onLoadSchema={onLoadSchema} canRefresh={canRefresh} onRefreshSchema={onRefreshSchema} onReloadCatalog={onReloadCatalog} hiddenDbs={hiddenDbs} onToggleHiddenDb={onToggleHiddenDb} rolesCache={rolesCache} onLoadRoles={onLoadRoles} active={active} open={open} setOpen={setOpen} onPickDb={onPick} onOpenTable={onOpenTable} onNewQuery={onNewQuery} isSuper={isSuper} reveal={reveal} narrow={!width || width < 330} tagFilters={tagF} onToast={onToast} />)}
+        {mode === 'conns' && (connsLoading && conns.length === 0 ? <QhConnSkeleton /> : <SchemaTree onImportData={onImportData} onOpenRoles={onOpenRoles} onScriptCreate={onScriptCreate} onOpenReports={onOpenReports} onInsertText={onInsertText} bindOnClick={bindOnClick} conns={conns} schemaCache={schemaCache} onLoadSchema={onLoadSchema} canRefresh={canRefresh} onRefreshSchema={onRefreshSchema} onReloadCatalog={onReloadCatalog} hiddenDbs={hiddenDbs} onToggleHiddenDb={onToggleHiddenDb} rolesCache={rolesCache} onLoadRoles={onLoadRoles} active={active} open={open} setOpen={setOpen} onPickDb={onPick} onOpenTable={onOpenTable} onNewQuery={onNewQuery} isSuper={isSuper} reveal={reveal} narrow={!width || width < 330} tagFilters={tagF} filterText={parsed.text} onToast={onToast} />)}
 
         {mode === 'saved' && saved.length === 0 && (
           <div className="qh-side-empty">
@@ -2150,7 +2396,22 @@ function RequestAutoApproveModal({ conns, onClose, onSubmit, load }) {
 }
 
 // ---------- Bottom results panel ----------
-function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDba, runMs, onExport, plan, onToast, colMeta, reqId, unmasked, conn, onStatement, ranOn, pending, onWithdraw, outcome, endNote, onResubmit, slackEnabled, timeline, classification, rowCount, sourceSql, ranSchema, pkOf, fkOf, refsOf, onOpenSql, problems, onProblem, lintOn, onFixAi }) {
+function ResultsPanel({ tab, setTab, result: liveResult, messages, audit, status: liveStatus, awaitingDba, runMs: liveRunMs, onExport, plan, onToast, colMeta, reqId: liveReqId, unmasked: liveUnmasked, conn: liveConn, onStatement, ranOn: liveRanOn, pending, onWithdraw, outcome, endNote, onResubmit, slackEnabled, timeline, classification, rowCount, sourceSql, ranSchema, pkOf, fkOf, refsOf, onOpenSql, problems, onProblem, lintOn, onFixAi, pins, pinView, onPin, onPinShow, onUnpin, colorRules, onColorRules }) {
+  // Pinned results (2026-12-10). `pinView` is the pin on screen (qh-app.jsx
+  // pinViewOf), or null for the live result. While a pin shows, every value
+  // below describes the pinned result: its rows, its request id, its
+  // connection and its masking. The live run's status and timing do not apply.
+  const pv = pinView || null;
+  const result = pv ? pv.result : liveResult;
+  const unmasked = pv ? pv.unmasked : liveUnmasked;
+  const conn = pv ? pv.conn : liveConn;
+  const ranOn = pv ? null : liveRanOn;
+  const reqId = pv ? pv.pin.reqId : liveReqId;
+  const status = pv ? null : liveStatus;
+  const runMs = pv ? null : liveRunMs;
+  const pinList = Array.isArray(pins) ? pins : [];
+  const liveKey = liveResult && liveReqId != null ? qhPinKey({ reqId: liveReqId, statement: liveResult.statement || 1 }) : '';
+  const livePinned = !!liveKey && pinList.some(p => qhPinKey(p) === liveKey);
   const [exp, setExp] = React.useState(false);
   // The sorted and filtered view of the grid (2026-12-06, IdP parity). Copy CSV
   // and Copy all as copy those rows, as the grid menu does. It counts only
@@ -2177,13 +2438,15 @@ function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDb
   // The statement that produced the table on screen, for "Generate script as".
   // `sourceSql` is the whole text that ran. A split that does not match the
   // server's statement count gives no statement, so the script says table_name.
-  const stParts = sourceSql && typeof qhSplitStatements === 'function' ? qhSplitStatements(sourceSql) : [];
+  // A pinned result came from another run, so `sourceSql` does not describe it.
+  const stParts = !pv && sourceSql && typeof qhSplitStatements === 'function' ? qhSplitStatements(sourceSql) : [];
   // A label with `set` or `stmt` means the tables and the statements are not
   // one to one (a trigger's result set, or a statement with no table), so the
   // table's place says nothing about which part of the split made it.
   const stLab = (result && Array.isArray(result.statements)) ? result.statements.find(s => s && s.n === stN) : null;
   const stSql = !(stLab && (stLab.set || stLab.stmt)) && stParts.length === stCount ? (stParts[stN - 1] || null) : null;
-  const multi = stCount > 1;
+  // A pin is one table. The statement picker steps the live run only.
+  const multi = !pv && stCount > 1;
   // The position lives ON the Results tab (CODE brief 2026-08-24). In the action
   // row it sat at the opposite end from the tabs, at 11.5px, beside Export: a
   // nine-statement run looked exactly like a one-statement run and the operator
@@ -2219,7 +2482,14 @@ function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDb
             const pos = id === 'results' && multi;
             const btn = (
               <button key={id} className={'qh-res-tab' + (on ? ' is-active' : '')}
-                onClick={() => { if (pos && on) setStOpen(o => !o); else { setStOpen(false); setTab(id); } }}
+                onClick={() => {
+                  if (pos && on) setStOpen(o => !o);
+                  else {
+                    setStOpen(false); setTab(id);
+                    // A click on Results while a pin shows goes back to the live result.
+                    if (id === 'results' && on && pv && onPinShow) onPinShow(null);
+                  }
+                }}
                 aria-haspopup={pos ? 'menu' : undefined} aria-expanded={pos ? (stOpen ? 'true' : 'false') : undefined}
                 title={pos ? (on ? 'Pick which statement’s result to show' : 'Showing result ' + stN + ' of ' + stCount) : undefined}>
                 {label}
@@ -2232,9 +2502,31 @@ function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDb
                 {id === 'plan' && plan && plan.hints && plan.hints.some(h => h.level === 'high') && <span className="qh-res-dot" />}
               </button>
             );
-            if (!pos) return btn;
+            // The pinned results sit right after the Results tab. A chip shows
+            // its pin, a second click on it goes back to the live result.
+            const chips = id === 'results' && pinList.length > 0 ? (
+              <div key="pins" className="qh-res-pins" role="group" aria-label="Pinned results">
+                {pinList.map(p => {
+                  const k = qhPinKey(p);
+                  const pon = !!pv && pv.key === k && tab === 'results';
+                  return (
+                    <span key={k} className={'qh-res-pin' + (pon ? ' is-on' : '')} title={qhPinTitle(p)}>
+                      <button type="button" className="qh-res-pin-b" aria-pressed={pon ? 'true' : 'false'}
+                        onClick={() => { if (onPinShow) onPinShow(pon ? null : k); }}>
+                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 17v5M9 3h6l-1 6 3 4H7l3-4z"/></svg>
+                        {qhPinLabel(p)}
+                      </button>
+                      <button type="button" className="qh-res-pin-x" aria-label={'Unpin ' + qhPinLabel(p)} title="Unpin"
+                        onClick={() => { if (onUnpin) onUnpin(k); }}>×</button>
+                    </span>
+                  );
+                })}
+              </div>
+            ) : null;
+            if (!pos) return chips ? <React.Fragment key={id}>{btn}{chips}</React.Fragment> : btn;
             return (
-              <div key={id} className={'qh-res-tabg' + (on ? ' is-active' : '')} ref={stRef}>
+              <React.Fragment key={id}>
+              <div className={'qh-res-tabg' + (on ? ' is-active' : '')} ref={stRef}>
                 <button className="qh-res-stmt-b" disabled={stN <= 1} onClick={() => go(stN - 1)} aria-label="Previous result" title={'Previous result  ·  ' + stKbd}>
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
                 </button>
@@ -2279,6 +2571,8 @@ function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDb
                   </div>
                 )}
               </div>
+              {chips}
+              </React.Fragment>
             );
           })}
         </div>
@@ -2317,6 +2611,15 @@ function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDb
           )}
           {runMs != null && <span className="qh-res-time">{runMs} ms</span>}
           {total != null && <span className="qh-res-rows">{total.toLocaleString()} rows</span>}
+          {/* Pin keeps this result as a chip beside Results. The next run
+              replaces only the live result. */}
+          {!pv && result && result.kind === 'table' && onPin && (
+            <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm qh-res-pinbtn" disabled={livePinned}
+              onClick={onPin} title={livePinned ? 'This result is pinned' : 'Keep this result. The next run does not replace it.'}>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 17v5M9 3h6l-1 6 3 4H7l3-4z"/></svg>
+              {livePinned ? 'Pinned' : 'Pin'}
+            </button>
+          )}
           {result && result.kind === 'table' && (
             <>
               <button className="qh-btn qh-btn-ghost qh-btn-sm" title="Copy the whole result as CSV to the clipboard" onClick={() => onExport('copy-csv', shownView())}>
@@ -2370,9 +2673,27 @@ function ResultsPanel({ tab, setTab, result, messages, audit, status, awaitingDb
             for rows past the end. */}
         {/* 2026-10-24: a request that waits, or ended without a result, says so
             here instead of "Run a query to see results here." */}
-        {tab === 'results' && !result && pending && <PendingCard since={pending.since} expiresAt={pending.expiresAt} onWithdraw={onWithdraw} slackEnabled={slackEnabled} />}
-        {tab === 'results' && !result && !pending && status === 'rejected' && qhOutcomeInfo(outcome) && <EndedCard outcome={outcome} note={endNote} onResubmit={onResubmit} />}
-        {tab === 'results' && !(!result && (pending || (status === 'rejected' && qhOutcomeInfo(outcome)))) && <ResultsView key={'st' + stN} result={result} status={status} onToast={onToast} colMeta={colMeta} unmasked={unmasked} engineId={qhEngineId(conn && conn.engine)} sourceSql={stSql} ranSchema={ranSchema} pkOf={pkOf} fkOf={fkOf} refsOf={refsOf} onOpenSql={onOpenSql} onView={(v) => { viewRef.current = v; }} />}
+        {/* A pinned result: a bar that names it, then its grid, a load line or
+            the reason it cannot show. */}
+        {tab === 'results' && pv && (
+          <div className="qh-res-pinbar" role="status">
+            <span className="qh-res-pinbar-t" title={qhPinTitle(pv.pin)}>Pinned result {qhPinLabel(pv.pin)} · request #{pv.pin.reqId}</span>
+            <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => onPinShow && onPinShow(null)}>Show the live result</button>
+            <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm qh-res-pinbar-x" onClick={() => onUnpin && onUnpin(pv.key)}>Unpin</button>
+          </div>
+        )}
+        {tab === 'results' && pv && !pv.result && !pv.error && <div className="qh-res-pinmsg">Loading the pinned result…</div>}
+        {tab === 'results' && pv && pv.error && (
+          <div className="qh-res-pinmsg is-err" role="alert">
+            <span>{pv.error === 'gone'
+              ? 'This result is no longer on the server. QueryHub deletes results after a set time. Run the query again to get new rows.'
+              : pv.error}</span>
+            <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => onUnpin && onUnpin(pv.key)}>Remove the pin</button>
+          </div>
+        )}
+        {tab === 'results' && !pv && !result && pending && <PendingCard since={pending.since} expiresAt={pending.expiresAt} onWithdraw={onWithdraw} slackEnabled={slackEnabled} />}
+        {tab === 'results' && !pv && !result && !pending && status === 'rejected' && qhOutcomeInfo(outcome) && <EndedCard outcome={outcome} note={endNote} onResubmit={onResubmit} />}
+        {tab === 'results' && (pv ? !!pv.result : !(!result && (pending || (status === 'rejected' && qhOutcomeInfo(outcome))))) && <ResultsView key={pv ? 'pin' + pv.key : 'st' + stN} result={result} status={pv ? 'done' : status} onToast={onToast} colMeta={colMeta} unmasked={unmasked} engineId={qhEngineId(conn && conn.engine)} sourceSql={stSql} ranSchema={ranSchema} pkOf={pkOf} fkOf={fkOf} refsOf={refsOf} onOpenSql={onOpenSql} onView={(v) => { viewRef.current = v; }} colorRules={colorRules} onColorRules={onColorRules} />}
         {tab === 'plan' && <PlanView plan={plan} />}
         {tab === 'messages' && <MessagesView messages={messages} timeline={timeline} reqId={reqId} classification={classification} rowCount={rowCount} />}
         {tab === 'problems' && <ProblemsView problems={probs} onPick={onProblem} lintOn={lintOn} />}
@@ -2429,7 +2750,55 @@ function EndedCard({ outcome, note, onResubmit }) {
   );
 }
 
+// Graphic plan (2026-12-10): one box per plan step, the top step first, a line
+// to each child. The bar shows the step's own share of the plan cost. Wide
+// plans scroll sideways. The boxes are plain DOM, and the CSS draws the lines.
+const QH_PLAN_VIEWS = [
+  ['tree', 'Tree', 'Show the plan as boxes, the top step first'],
+  ['list', 'List', 'Show the plan as an indented list'],
+];
+function PlanGraphNode({ item }) {
+  const n = item.node;
+  const pct = qhPlanCostPct(n);
+  const target = n.relation && n.index ? n.relation + ' · ' + n.index : (n.relation || n.index || '');
+  return (
+    <li>
+      <div className={'qh-pg-box' + (n.warn ? ' is-warn' : '')} title={qhPlanNodeTip(n)} data-plan-node={n.id != null ? String(n.id) : ''}>
+        <div className="qh-pg-op">{n.op}</div>
+        {target && <div className="qh-pg-rel">{target}</div>}
+        {n.planRows != null
+          ? <div className="qh-pg-rows">est. {Number(n.planRows).toLocaleString()} {Number(n.planRows) === 1 ? 'row' : 'rows'}</div>
+          : (n.detail ? <div className="qh-pg-rel">{n.detail}</div> : null)}
+        {pct != null && (
+          <div className="qh-pg-cost">
+            <span className="qh-pg-bar"><span className="qh-pg-fill" data-cost={qhPlanCostLevel(pct)} style={{ width: pct + '%' }} /></span>
+            <span className="qh-pg-pct">{pct}%</span>
+          </div>
+        )}
+        {n.warn && <span className="qh-pg-warn">seq scan</span>}
+      </div>
+      {item.kids.length > 0 && <ul>{item.kids.map((k, i) => <PlanGraphNode key={k.node.id != null ? k.node.id : 'i' + i} item={k} />)}</ul>}
+    </li>
+  );
+}
+
+function PlanGraph({ p }) {
+  const roots = qhPlanTree(p.nodes);
+  return (
+    <div className="qh-plan-graph">
+      <div className="qh-plan-meta">Planning: {p.planningMs} ms · est. {p.rows.toLocaleString()} rows · {p.scan}</div>
+      {p.truncated && <div className="qh-plan-cut">The plan is large. QueryHub shows only the first {p.nodes.length} steps.</div>}
+      <div className="qh-pg-scroll">
+        <ul className="qh-pg-tree">{roots.map((r, i) => <PlanGraphNode key={r.node.id != null ? r.node.id : 'i' + i} item={r} />)}</ul>
+      </div>
+    </div>
+  );
+}
+
 function PlanView({ plan }) {
+  // The hook stays before the early return.
+  const [view, setView] = React.useState(qhPlanViewLoad);
+  React.useEffect(() => { try { localStorage.setItem(QH_PLANVIEW_KEY, view); } catch (e) {} }, [view]);
   if (!plan) return <div className="qh-empty"><DBIcons.play /><div>Press Explain to preview the plan and risk hints.</div><div className="qh-empty-hint">No execution — static analysis only</div></div>;
   const { plan: p, hints } = plan;
   return (
@@ -2443,7 +2812,12 @@ function PlanView({ plan }) {
           </div>
         ))}
       </div>
-      <div className="qh-plan-tree">
+      <div className="qh-seg qh-plan-viewseg" role="group" aria-label="Plan view">
+        {QH_PLAN_VIEWS.map(([v, label, tip]) => (
+          <button key={v} type="button" className={'qh-seg-opt' + (view === v ? ' is-active' : '')} aria-pressed={view === v} data-plan-view={v} title={tip} onClick={() => setView(v)}>{label}</button>
+        ))}
+      </div>
+      {view === 'tree' ? <PlanGraph p={p} /> : <div className="qh-plan-tree">
         <div className="qh-plan-meta">Planning: {p.planningMs} ms · est. {p.rows.toLocaleString()} rows · {p.scan}</div>
         {p.nodes.map((n, i) => (
           <div key={i} className={'qh-plan-node' + (n.warn ? ' is-warn' : '')} style={{ paddingLeft: (10 + n.d * 22) + 'px' }}>
@@ -2453,7 +2827,7 @@ function PlanView({ plan }) {
             {n.warn && <span className="qh-plan-warn">seq scan</span>}
           </div>
         ))}
-      </div>
+      </div>}
     </div>
   );
 }
@@ -2466,7 +2840,7 @@ const QH_PAGE_SIZES = [100, 500, 1000];
 // `fkOf(sql)` and `refsOf(sql)` feed the related rows of the grid menu
 // (2026-11-20, P2.9): the foreign keys of the result's table, and the tables
 // whose foreign keys point at it. `onOpenSql(sql, name)` opens a new tab.
-function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, engineId, sourceSql, ranSchema, pkOf, fkOf, refsOf, onOpenSql, onView }) {
+function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, engineId, sourceSql, ranSchema, pkOf, fkOf, refsOf, onOpenSql, onView, colorRules, onColorRules }) {
   // Sort and filter (2026-10-25). `result` below is the derived view. It is the
   // same object as `baseResult` when there is no sort and no filter, so paging,
   // selection and copy work on the sorted and filtered rows with no other change.
@@ -2664,6 +3038,12 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
   // Group panel (2026-11-20, P2.11). The picked columns in pick order, and an
   // optional numeric column. A new result clears both.
   const [grpOpen, setGrpOpen] = React.useState(false);
+  // Colour rules (2026-12-10). The rules belong to the editor tab
+  // (`colorRules`, stored in the workspace). The panel uses the Group panel
+  // slot, so only one of the two is open.
+  const [crOpen, setCrOpen] = React.useState(false);
+  const crRules = React.useMemo(() => qhCrNormalize(colorRules), [colorRules]);
+  const crCompiled = React.useMemo(() => qhCrCompile(crRules), [crRules]);
   const [grpCols, setGrpCols] = React.useState([]);
   const [grpNum, setGrpNum] = React.useState('');
   // Distinct values (2026-12-06, IdP parity) groups up to 5,000 rows of the
@@ -2978,6 +3358,10 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
     const onKey = (e) => {
       // The filter box keeps its own copy, select all and arrow keys.
       if (document.activeElement && document.activeElement.className === 'qh-res-filter') return;
+      // A field inside the grid (the colour rules and group panels) keeps its
+      // own copy and select all.
+      const fe = document.activeElement;
+      if (fe && (fe.tagName === 'INPUT' || fe.tagName === 'TEXTAREA' || fe.tagName === 'SELECT')) return;
       if ((e.metaKey || e.ctrlKey) && (e.key === 'c' || e.key === 'C')
           && (sel.size || colSel.size) && gridFocused()) {
         // The gate is "is the grid focused", the same test Ctrl+A uses. It
@@ -3005,7 +3389,7 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
       }
       if (e.metaKey || e.ctrlKey || e.altKey || !gridFocused()) return;
       const ae = document.activeElement;
-      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
+      if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable)) return;
       const ext = e.shiftKey;
       switch (e.key) {
         case 'ArrowDown':  e.preventDefault(); moveCursor(1, 0, ext); break;
@@ -3125,8 +3509,16 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
       limit: o.limit, type: cellTypes[rel.c] });
     if (sql) onOpenSql(sql, o.table);
   };
+  // Colour rules: the colours of the rows on this page. Only the screen
+  // changes. Copy and export read the rows, never a colour.
+  const crOn = !!onColorRules && isTable;
+  const crPaint = crOn && crCompiled.length ? rows.map(r => qhCrPaint(crCompiled, cols, r,
+    (c) => ({ isNull: qhResIsNull(r[c], cellTypes[c]), masked: piiSet.has(c) && !unmasked }))) : null;
+  const crSet = (list) => { if (onColorRules) onColorRules(qhCrNormalize(list)); };
+  const crEdit = (i, p) => crSet(crRules.map((r, k) => (k === i ? { ...r, ...p } : r)));
+  const crMove = (i) => { if (i < 1) return; const l = crRules.slice(); const [x] = l.splice(i, 1); l.splice(i - 1, 0, x); crSet(l); };
   return (
-    <div className={'qh-resultsview' + (grpOpen ? ' is-grouping' : '')} tabIndex={0} ref={viewRef} role="grid"
+    <div className={'qh-resultsview' + (grpOpen || (crOpen && crOn) ? ' is-grouping' : '')} tabIndex={0} ref={viewRef} role="grid"
          aria-label="Query result" aria-rowcount={total}>
       <div className="qh-res-tools">
         <input type="text" className="qh-res-filter" aria-label="Filter rows"
@@ -3170,7 +3562,15 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
         <button type="button" className={'qh-res-opt qh-group-toggle' + (grpOpen ? ' is-on' : '')}
           aria-pressed={grpOpen ? 'true' : 'false'}
           title="Count the rows of this page by the values of 1 to 3 columns."
-          onClick={() => { setGrpAll(null); setGrpOpen(o => !o); }}>Group</button>
+          onClick={() => { setGrpAll(null); setCrOpen(false); setGrpOpen(o => !o); }}>Group</button>
+        {crOn && (
+          <button type="button" className={'qh-res-opt qh-group-toggle qh-cr-toggle' + (crOpen ? ' is-on' : '')}
+            aria-pressed={crOpen ? 'true' : 'false'}
+            title="Colour the cells or rows of this page that match a rule."
+            onClick={() => { setGrpAll(null); setGrpOpen(false); setCrOpen(o => !o); }}>
+            {'Colour rules' + (crRules.length ? ' (' + crRules.length + ')' : '')}
+          </button>
+        )}
       </div>
       <div className="qh-table-scroll" ref={scrollRef}>
         {/* Explicit total width: `table-layout: fixed` is only honoured when
@@ -3248,9 +3648,12 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
                   // SQL NULL shows as a styled `NULL`. Only the screen
                   // changes: copy and export still read dispVal ('').
                   const isNull = qhResIsNull(r[c], cellTypes[c]);
+                  const crP = crPaint && crPaint[ri];
+                  const crVar = crP ? qhCrColorVar((crP.cells && crP.cells[c]) || crP.row) : '';
                   return (
                     <td key={c} data-cell={ri + ':' + ci} aria-selected={seld || undefined}
-                      className={(seld ? 'qh-td-sel ' : '')
+                      style={crVar ? { '--qh-cr': crVar } : undefined}
+                      className={(seld ? 'qh-td-sel ' : '') + (crVar ? 'qh-td-cr ' : '')
                         + (cursor && cursor.r === ri && cursor.c === ci ? 'qh-td-cursor ' : '')
                         + (isNull ? 'qh-td-null' : pii && !unmasked ? 'qh-td-masked' : (qhIsNumCell(cellTypes[c], r[c]) ? 'qh-td-num' : ''))}
                       title={dispVal(r, c)}
@@ -3345,6 +3748,69 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
                 )}
               </div>
             )}
+        </aside>
+      )}
+      {crOpen && crOn && !grp && (
+        <aside className="qh-group-panel qh-cr-panel" aria-label="Colour rules">
+          <div className="qh-group-head">
+            <b>Colour rules</b>
+            <span className="qh-flex1" />
+            <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" disabled={!crRules.length}
+              title="Remove every colour rule of this tab." onClick={() => crSet([])}>Clear rules</button>
+            <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => setCrOpen(false)}>Close</button>
+          </div>
+          <div className="qh-cr-help">Colours the rows on this page. The first rule that matches wins. A masked value never matches.</div>
+          {crRules.map((r, i) => {
+            const cc = crCompiled[i] || {};
+            const noValue = r.op === 'null' || r.op === 'notnull';
+            const gone = r.col && cols.indexOf(r.col) < 0;
+            return (
+              <div key={i} className="qh-cr-rule" role="group" aria-label={'Rule ' + (i + 1)}>
+                <div className="qh-cr-line">
+                  <span className="qh-group-ord">{i + 1}</span>
+                  <select aria-label="Column" value={r.col} onChange={(e) => crEdit(i, { col: e.target.value })}>
+                    <option value="">Any column</option>
+                    {cols.map(c => <option key={c} value={c}>{c}</option>)}
+                    {gone && <option value={r.col}>{r.col + ' (not in this result)'}</option>}
+                  </select>
+                  <select aria-label="Scope" value={r.scope} onChange={(e) => crEdit(i, { scope: e.target.value })}
+                    title="Colour the cell that matches, or the whole row.">
+                    <option value="cell">Cell</option>
+                    <option value="row">Row</option>
+                  </select>
+                  <button type="button" className="qh-res-opt" aria-label="Move rule up" title="Move up. A rule higher in the list wins."
+                    disabled={i === 0} onClick={() => crMove(i)}>↑</button>
+                  <button type="button" className="qh-res-opt" aria-label="Remove rule" title="Remove this rule."
+                    onClick={() => crSet(crRules.filter((x, k) => k !== i))}>×</button>
+                </div>
+                <div className="qh-cr-line">
+                  <select aria-label="Operator" value={r.op} onChange={(e) => crEdit(i, { op: e.target.value })}>
+                    {QH_CR_OPS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+                  </select>
+                  {!noValue && (
+                    <input type="text" aria-label="Value" value={r.value} className={cc.error ? 'is-err' : ''}
+                      placeholder={r.op === 'regex' ? 'Regular expression' : 'Value'}
+                      aria-invalid={cc.error ? 'true' : undefined}
+                      onChange={(e) => crEdit(i, { value: e.target.value })} />
+                  )}
+                </div>
+                <div className="qh-cr-line" role="radiogroup" aria-label="Colour">
+                  {QH_CR_COLORS.map(([k, label, v]) => (
+                    <button key={k} type="button" role="radio" aria-checked={r.color === k ? 'true' : 'false'}
+                      className={'qh-cr-swatch' + (r.color === k ? ' is-on' : '')} aria-label={label} title={label}
+                      style={{ background: 'linear-gradient(' + v + ', ' + v + '), var(--bg-white)' }}
+                      onClick={() => crEdit(i, { color: k })} />
+                  ))}
+                </div>
+                {cc.error && <div className="qh-cr-err" role="alert">{cc.error}</div>}
+              </div>
+            );
+          })}
+          <div className="qh-cr-line">
+            <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" disabled={crRules.length >= QH_CR_MAX}
+              title={crRules.length >= QH_CR_MAX ? 'A tab has at most ' + QH_CR_MAX + ' rules.' : 'Add a rule at the end of the list.'}
+              onClick={() => crSet(crRules.concat([{ col: '', op: 'eq', value: '', color: QH_CR_COLORS[0][0], scope: 'cell' }]))}>Add rule</button>
+          </div>
         </aside>
       )}
       {gmenu && (
@@ -3633,4 +4099,4 @@ function qhGripKeyWidth(key, width, startWidth) {
   return null;
 }
 
-Object.assign(window, { QH_HOVER_TIP_MS, qhInstallHoverTips, qhCommentTitle, qhResultColTitle, qhTreeKeyTarget, qhMenuPoint, qhTreeRovingFix, qhReqSentState,qhReqFailState, qhColumnKind, qhIsNumCell, qhFitColWidth, qhGripKeyWidth, qhClampColW, Sidebar, qhTreeTableId, SnippetsPanel, qhSnippetGroups, QH_SNIP_ENGINES, MessagesView, ProblemsView, QH_PROBLEM_LEVEL, StepsList, ResultsPanel, ResultsView, PendingCard, EndedCard, TierBadge, StatusPill, DBIcons, RequestAccessModal, RequestAutoApproveModal, OriginBadge, RanOnBadge, qhRanOnLine, qhSchedRunOnLine, qhReplicaHealth, qhLagText, qhConnIdentity, QH_REQ_REASON_MIN });
+Object.assign(window, { PlanView, PlanGraph, QH_HOVER_TIP_MS, qhInstallHoverTips,qhCommentTitle, qhResultColTitle, qhTreeKeyTarget, qhMenuPoint, qhTreeRovingFix, qhReqSentState,qhReqFailState, qhColumnKind, qhIsNumCell, qhFitColWidth, qhGripKeyWidth, qhClampColW, Sidebar, qhTreeTableId, SnippetsPanel, qhSnippetGroups, QH_SNIP_ENGINES, MessagesView, ProblemsView, QH_PROBLEM_LEVEL, StepsList, ResultsPanel, ResultsView, PendingCard, EndedCard, TierBadge, StatusPill, DBIcons, RequestAccessModal, RequestAutoApproveModal, OriginBadge, RanOnBadge, qhRanOnLine, qhSchedRunOnLine, qhReplicaHealth, qhLagText, qhConnIdentity, QH_REQ_REASON_MIN });

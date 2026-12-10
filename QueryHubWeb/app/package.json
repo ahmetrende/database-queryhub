@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "QueryHub Web frontend \u2014 Vite production build of the QueryHub Web prototype components.",
+  "description": "QueryHub Web frontend — Vite production build of the QueryHub Web prototype components.",
   "scripts": {
     "gen-css": "node gen-css.mjs",
     "predev": "node gen-css.mjs",
@@ -11,9 +11,15 @@
     "prebuild": "node gen-css.mjs",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "test:textarea": "QH_EDITOR=textarea node --test test/*.test.mjs"
   },
   "dependencies": {
+    "@codemirror/commands": "6.11.0",
+    "@codemirror/language": "6.12.4",
+    "@codemirror/search": "6.7.3",
+    "@codemirror/state": "6.7.2",
+    "@codemirror/view": "6.43.10",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "sql-formatter": "15.10.0"

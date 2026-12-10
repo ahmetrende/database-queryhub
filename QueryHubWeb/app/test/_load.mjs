@@ -24,6 +24,12 @@ export function loadInto(win, ...files) {
   // So a test that loads qh-data.jsx gets it too, right after it.
   const at = files.indexOf('qh-data.jsx');
   if (at >= 0 && files.indexOf('qh-table.jsx') < 0) files.splice(at + 1, 0, 'qh-table.jsx');
+  // qh-cm.jsx (CodeMirror 6, 2026-12-10) always loads right before qh-editor.jsx,
+  // as on the page. It holds the editor engine switch.
+  const ed = files.indexOf('qh-editor.jsx');
+  if (ed >= 0 && files.indexOf('qh-cm.jsx') < 0) files.splice(ed, 0, 'qh-cm.jsx');
+  // The editor runs on CodeMirror 6 in this window, unless QH_EDITOR=textarea.
+  if (ed >= 0 && (process.env.QH_EDITOR || 'cm6') === 'cm6') cm6Prep(win);
   for (const f of files) {
     const src = readFileSync(resolve(HERE, '..', 'src', f), 'utf8');
     const code = transformSync(src, {
@@ -44,6 +50,38 @@ export function loadInto(win, ...files) {
     // These files are sloppy-mode scripts, which is what makes `with` available.
     new Function('window', 'with (window) {\n' + code + '\n}')(win);
   }
+  return win;
+}
+
+/** Put CodeMirror 6 in a jsdom window, as the page's bridge does, and pick the
+ *  CodeMirror engine for the editors that this window mounts.
+ *
+ *  - The packages come through `require`, so the view and the state are one
+ *    copy. Two copies of @codemirror/state break CodeMirror.
+ *  - CodeMirror reads some browser globals (MutationObserver, Window, Range).
+ *    The test files set the ones that React needs. This sets the rest.
+ *  - jsdom has no layout: Range has no getClientRects. Empty rectangles stand
+ *    in, so that CodeMirror measures zeros and does not throw.
+ *  A window with no real document (bareWindow) is left alone: it mounts nothing. */
+export function cm6Prep(win) {
+  if (!win.document || typeof win.document.createElement !== 'function') return win;
+  for (const k of ['window', 'document', 'MutationObserver', 'Window', 'Node', 'Element', 'HTMLElement', 'Text',
+                   'Range', 'Selection', 'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame']) {
+    if (win[k] !== undefined) Object.defineProperty(globalThis, k, { value: win[k], configurable: true, writable: true });
+  }
+  const zero = () => ({ top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0 });
+  const R = win.Range && win.Range.prototype;
+  if (R && !R.getClientRects) R.getClientRects = function getClientRects() { return []; };
+  if (R && !R.getBoundingClientRect) R.getBoundingClientRect = zero;
+  const req = createRequire(import.meta.url);
+  win.__qhCM = {
+    state: req('@codemirror/state'),
+    view: req('@codemirror/view'),
+    commands: req('@codemirror/commands'),
+    search: req('@codemirror/search'),
+    language: req('@codemirror/language'),
+  };
+  try { win.localStorage.setItem('qh.editor.v1', 'cm6'); } catch (e) { /* no storage: the default engine */ }
   return win;
 }
 

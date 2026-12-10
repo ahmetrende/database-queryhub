@@ -4,6 +4,7 @@
 // opens the list.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -47,30 +48,26 @@ function mount(initial) {
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   React.act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
-  const setValue = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set;
+  const drv = editorDriver(win);
   return {
-    ta,
+    drv,
     type(s) {
-      ta.focus();
+      drv.focus();
       for (const ch of s) {
-        const a = ta.selectionStart, v = ta.value;
+        const [a] = drv.sel, v = drv.text;
         React.act(() => {
-          setValue.call(ta, v.slice(0, a) + ch + v.slice(ta.selectionEnd));
-          ta.setSelectionRange(a + 1, a + 1);
-          ta.dispatchEvent(new win.InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true }));
+          drv.input(v.slice(0, a) + ch + v.slice(drv.sel[1]), a + 1, 'insertText', ch);
         });
       }
     },
-    press(key, mods = {}) { React.act(() => ta.dispatchEvent(new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods }))); },
+    press(key, mods = {}) { React.act(() => drv.key(key, mods)); },
     rows() { return Array.from(win.document.querySelectorAll('.qh-ac-ed-opt')).map(r => r.querySelector('.qh-ac-ed-name').firstChild.textContent); },
   };
 }
 
 test('typing the last letter of NULL closes the list', dom, () => {
   const ed = mount('SELECT * FROM t WHERE a = ');
-  ed.ta.focus();
-  ed.ta.setSelectionRange(ed.ta.value.length, ed.ta.value.length);
+  ed.drv.caret(ed.drv.text.length);
   ed.type('NUL');
   assert.ok(ed.rows().includes('NULL'), 'NUL still offers NULL');
   ed.type('L');
@@ -79,8 +76,7 @@ test('typing the last letter of NULL closes the list', dom, () => {
 
 test('Ctrl+Space still opens the list on a complete word', dom, () => {
   const ed = mount('SELECT * FROM t WHERE a = NULL');
-  ed.ta.focus();
-  ed.ta.setSelectionRange(ed.ta.value.length, ed.ta.value.length);
+  ed.drv.caret(ed.drv.text.length);
   ed.press(' ', { ctrlKey: true });
   assert.ok(ed.rows().length > 0, 'the list opens');
 });

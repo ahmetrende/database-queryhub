@@ -11,6 +11,7 @@
 //   * A button in the tab bar turns the analysis off and counts the findings.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 
 import { bareWindow, loadInto } from './_load.mjs';
 import { page, jsdomOpts, web } from './_mount.mjs';
@@ -210,18 +211,26 @@ test('the editor draws a finding in its own layer, under the blocker layer', jsd
   const lints = W.qhLint(sql, 'postgres');
   const issues = [{ start: 0, end: 6, message: 'blocked' }];
   const ui = mountEditor(sql, { lints, issues });
-  const marks = ui.all('.qh-lints mark.qh-lint');
+  const marks = editorDriver(ui.win).lintMarks();
   assert.equal(marks.length, 1);
   assert.equal(marks[0].textContent, '= NULL');
   assert.ok(marks[0].classList.contains('lv-warn'));
-  const layers = ui.all('.qh-code-wrap > pre').map(p => p.className);
-  assert.deepEqual(layers, ['qh-pre', 'qh-pre qh-lints', 'qh-pre qh-issues'], 'the blocker layer comes last, so it draws on top');
+  const drv = editorDriver(ui.win);
+  if (drv.engine === 'cm6') {
+    // CodeMirror: the marks are in the text. The blocker field is the last mark
+    // layer of qhCmKit, as the blocker overlay was the last <pre>.
+    assert.deepEqual(drv.issueMarks().map(m => m.textContent), ['SELECT']);
+    assert.deepEqual(ui.win.QH_CM_LAYERS.slice(-2), ['lint', 'issue'], 'the blocker layer comes last, so it draws on top');
+  } else {
+    const layers = ui.all('.qh-code-wrap > pre').map(p => p.className);
+    assert.deepEqual(layers, ['qh-pre', 'qh-pre qh-lints', 'qh-pre qh-issues'], 'the blocker layer comes last, so it draws on top');
+  }
 });
 
 test('an info finding gets the info class, and no finding means no layer', jsdomOpts, () => {
   const sql = "SELECT a FROM t UNION SELECT a FROM u";
   const ui = mountEditor(sql, { lints: W.qhLint(sql, 'postgres') });
-  assert.ok(ui.all('.qh-lints mark.qh-lint.lv-info').length === 1);
+  assert.ok(editorDriver(ui.win).lintMarks().filter(m => m.classList.contains('lv-info')).length === 1);
   const ui2 = mountEditor(sql, { lints: [] });
   assert.equal(ui2.all('.qh-lints').length, 0);
 });

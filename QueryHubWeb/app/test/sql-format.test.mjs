@@ -3,6 +3,7 @@
 // attached the way the built app attaches it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 import { format } from 'sql-formatter';
 
@@ -126,17 +127,17 @@ function mount(text, formatter) {
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
+  const drv = editorDriver(win);
   const press = (key, mods = {}) => {
-    const ev = new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
-    act(() => ta.dispatchEvent(ev));
+    let ev;
+    act(() => { ev = drv.key(key, mods); });
     return ev;
   };
   return {
-    ta, ctl,
-    get text() { return ta.value; },
-    get sel() { return [ta.selectionStart, ta.selectionEnd]; },
-    caret(i, j = i) { ta.focus(); ta.setSelectionRange(i, j); },
+    drv, ctl,
+    get text() { return drv.text; },
+    get sel() { return drv.sel; },
+    caret(i, j = i) { drv.caret(i, j); },
     format() { return press('Ø', { code: 'KeyF', shiftKey: true, altKey: true }); },
     clickFormat() { act(() => ctl.setSig(n => n + 1)); },
     undo() { return press('z', { metaKey: true }); },

@@ -109,7 +109,7 @@ def test_a_replica_loses_its_rows_and_the_primary_keeps_its_own(fleet):
     assert _held(replica) == {"tables": 4, "columns": 8, "functions": 2}
     mark = _audit_mark()
     assert schema_catalog._clear_replica(_named(replica, REPLICA, PRIMARY)) == {
-        "tables": 4, "columns": 8, "functions": 2}
+        "tables": 4, "columns": 8, "functions": 2, "partitions": 0, "objects": 0}
     assert _held(replica) == {"tables": 0, "columns": 0, "functions": 0}
     assert _held(primary) == {"tables": 2, "columns": 4, "functions": 1}
     rows = _audit_rows(replica, mark)
@@ -118,7 +118,7 @@ def test_a_replica_loses_its_rows_and_the_primary_keeps_its_own(fleet):
     assert details.pop("why").startswith("read replica")
     assert details == {"target": REPLICA, "targetId": replica, "replicaOf": PRIMARY,
                        "databases": ["app", "ledger"], "tables": 4, "columns": 8,
-                       "functions": 2}
+                       "functions": 2, "partitions": 0, "objects": 0}
 
 
 def test_the_listing_names_the_replica_and_never_the_primary(fleet):

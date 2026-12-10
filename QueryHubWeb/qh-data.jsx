@@ -19,8 +19,30 @@ const QH_CONNECTIONS = [
     tags: { provider: 'aws', service: 'RDS', account: '4417-0219-0871' },
     databases: [
       { id: 'users',     name: 'users',     tier: 'RO',  tables: ['users', 'user_kyc', 'sessions', 'login_history', 'CustomerNotes'] },
-      { id: 'payments',  name: 'payments',  tier: 'RW',  tables: ['transactions', 'payouts', 'cards', 'invoices'] },
-      { id: 'analytics', name: 'analytics', tier: 'DDL', tables: ['events', 'daily_metrics', 'p_metrics_funnel', 'cohorts'] },
+      // `functionRefs` is the routine list of GET /connections. The tree draws
+      // Functions and Procedures from it: payments has both, analytics has
+      // functions only and users has none, so every folder state renders.
+      // `tableRefs` puts payments in two schemas, so "Group by schema" has
+      // two groups to show. The pg_catalog view shows only with "Show system
+      // objects" on.
+      { id: 'payments',  name: 'payments',  tier: 'RW',  tables: ['transactions', 'payouts', 'cards', 'invoices'],
+        tableRefs: [
+          { s: 'public', n: 'transactions', k: 'table' },
+          { s: 'public', n: 'payouts', k: 'table' },
+          { s: 'public', n: 'cards', k: 'table' },
+          { s: 'billing', n: 'invoices', k: 'table' },
+          { s: 'pg_catalog', n: 'pg_stat_activity', k: 'view' },
+        ],
+        functionRefs: [
+          { s: 'public', n: 'invoice_total', k: 'function', args: 'p_invoice_id bigint', ret: 'numeric' },
+          { s: 'public', n: 'fx_convert', k: 'function', args: 'amount numeric, from_ccy text, to_ccy text', ret: 'numeric' },
+          { s: 'public', n: 'sum_settled', k: 'aggregate', args: 'numeric', ret: 'numeric' },
+          { s: 'ops', n: 'close_payout_batch', k: 'procedure', args: 'IN p_batch_id bigint', ret: null },
+        ] },
+      { id: 'analytics', name: 'analytics', tier: 'DDL', tables: ['events', 'daily_metrics', 'p_metrics_funnel', 'cohorts'],
+        functionRefs: [
+          { s: 'public', n: 'week_start', k: 'function', args: 'ts timestamp with time zone', ret: 'date' },
+        ] },
     ],
   },
   {
@@ -42,7 +64,11 @@ const QH_CONNECTIONS = [
     id: 'reporting-mssql', name: 'reporting-mssql', engine: 'SQL Server 2022', env: 'production',
     tags: { provider: 'huawei', service: 'ECS', account: 'hw-proj-tr-01' },
     databases: [
-      { id: 'ReportingDW', name: 'ReportingDW', tier: 'RO', tables: ['FactTrades', 'DimUser', 'DimAsset', 'AuditLog'] },
+      { id: 'ReportingDW', name: 'ReportingDW', tier: 'RO', tables: ['FactTrades', 'DimUser', 'DimAsset', 'AuditLog'],
+        functionRefs: [
+          { s: 'dbo', n: 'fnTradeValue', k: 'function', args: '@Qty decimal, @Price decimal', ret: 'decimal' },
+          { s: 'dbo', n: 'usp_RefreshDaily', k: 'procedure', args: '@AsOf date', ret: null },
+        ] },
     ],
   },
 ];
@@ -507,10 +533,13 @@ function qhQuoteList(arr) { return (arr || []).map(qhQuoteIdent).join(', '); }
 // ---------- Engine abstraction (Postgres today; MSSQL / Oracle / MySQL ready) ----------
 // UI reads everything engine-specific from here so adding an engine is data-only:
 // identifier quoting, the version badge, and the system-catalog / roles trees.
+// `routines: true` marks an engine whose catalog scan lists functions and
+// procedures (engines.py `routines_sql`). Only PostgreSQL and SQL Server have
+// one. The tree draws no routine folders for any other engine.
 const QH_ENGINES = {
-  postgres: { label: 'PostgreSQL', badge: 'PG', q: ['"', '"'], foldsLower: true, rolesLabel: 'Roles & users', catalogLabel: 'System catalog',
+  postgres: { label: 'PostgreSQL', badge: 'PG', q: ['"', '"'], foldsLower: true, routines: true, rolesLabel: 'Roles & users', catalogLabel: 'System catalog',
     system: { 'System views': ['pg_stat_activity', 'pg_stat_user_tables', 'pg_locks', 'pg_settings'], 'Catalogs': ['pg_class', 'pg_namespace', 'pg_roles', 'pg_database'], 'information_schema': ['tables', 'columns', 'table_privileges', 'role_table_grants'] } },
-  mssql: { label: 'SQL Server', badge: 'MSSQL', q: ['[', ']'], foldsLower: false, rolesLabel: 'Logins & users', catalogLabel: 'System catalog',
+  mssql: { label: 'SQL Server', badge: 'MSSQL', q: ['[', ']'], foldsLower: false, routines: true, rolesLabel:'Logins & users', catalogLabel: 'System catalog',
     system: { 'Dynamic mgmt views': ['sys.dm_exec_sessions', 'sys.dm_exec_requests', 'sys.dm_tran_locks'], 'Catalog views': ['sys.objects', 'sys.columns', 'sys.schemas', 'sys.server_principals'], 'INFORMATION_SCHEMA': ['TABLES', 'COLUMNS', 'TABLE_PRIVILEGES'] } },
   oracle: { label: 'Oracle', badge: 'ORA', q: ['"', '"'], foldsLower: false, rolesLabel: 'Users & roles', catalogLabel: 'Data dictionary',
     system: { 'Dynamic views': ['V$SESSION', 'V$SQL', 'V$LOCK'], 'Dictionary': ['ALL_TABLES', 'ALL_TAB_COLUMNS', 'DBA_USERS', 'DBA_ROLES'] } },
@@ -854,18 +883,109 @@ function qhExplainPlan(sql, cl) {
   const rows = indexed ? (1 + Math.floor(Math.random() * 400)) : (5000 + Math.floor(Math.random() * 90000));
   const cost = (rows * 0.011).toFixed(2);
   const nodes = [];
-  if (/\blimit\b/.test(t)) nodes.push({ d: 0, op: 'Limit', detail: '(cost=0.00..' + (cost / 4).toFixed(2) + ')' });
+  // `n` adds the numbers of the graphic plan, in the server's names. The
+  // costs of a parent include its children, as in a real plan.
+  const scanCost = Number(cost);
+  const n = (d, op, detail, extra) => nodes.push(Object.assign({ d, op, detail, startupCost: 0, planWidth: 64 }, extra));
+  const scanNode = (d) => n(d, scan, 'on ' + table + ' (cost=0.00..' + cost + ' rows=' + rows + ')',
+    { warn: scan === 'Seq Scan', relation: table, index: indexed ? table.replace(/.*\./, '') + '_pkey' : null, planRows: rows, totalCost: scanCost });
+  const join = /\bjoin\b/.test(t);
+  const sort = !join && /order\s+by/.test(t);
+  const top = join ? scanCost + 12.5 + rows * 0.006 : sort ? scanCost * 1.4 + 3 : scanCost;
+  if (/\blimit\b/.test(t)) n(0, 'Limit', '(cost=0.00..' + (top / 4).toFixed(2) + ')', { planRows: 100, totalCost: +(top / 4).toFixed(2) });
   const base = nodes.length;
-  if (/\bjoin\b/.test(t)) {
-    nodes.push({ d: base, op: 'Hash Join', detail: '(cost=0.00..' + (rows * 0.02).toFixed(2) + ' rows=' + rows + ')' });
-    nodes.push({ d: base + 1, op: scan, detail: 'on ' + table + ' (rows=' + rows + ')', warn: scan === 'Seq Scan' });
-    nodes.push({ d: base + 1, op: 'Hash', detail: 'buckets=1024 batches=1' });
-    nodes.push({ d: base + 2, op: 'Seq Scan', detail: 'on joined relation' });
+  if (join) {
+    n(base, 'Hash Join', '(cost=0.00..' + top.toFixed(2) + ' rows=' + rows + ')', { joinType: 'Inner', planRows: rows, totalCost: +top.toFixed(2) });
+    scanNode(base + 1);
+    n(base + 1, 'Hash', 'buckets=1024 batches=1', { planRows: 400, totalCost: 12.5, planWidth: 32 });
+    n(base + 2, 'Seq Scan', 'on joined relation', { relation: 'joined_relation', planRows: 400, totalCost: 12.5, planWidth: 32 });
   } else {
-    if (/order\s+by/.test(t)) { nodes.push({ d: base, op: 'Sort', detail: 'sort method: quicksort' }); }
-    nodes.push({ d: base + (/order\s+by/.test(t) ? 1 : 0), op: scan, detail: 'on ' + table + ' (cost=0.00..' + cost + ' rows=' + rows + ')', warn: scan === 'Seq Scan' });
+    if (sort) n(base, 'Sort', 'sort method: quicksort', { planRows: rows, totalCost: +top.toFixed(2), startupCost: +top.toFixed(2) });
+    scanNode(base + (sort ? 1 : 0));
   }
-  return { nodes, planningMs: (Math.random() * 2 + 0.1).toFixed(2), rows, scan, table };
+  qhPlanMockNumbers(nodes);
+  return { nodes, planningMs: (Math.random() * 2 + 0.1).toFixed(2), rows, scan, table, totalCost: nodes.length ? nodes[0].totalCost : 0, truncated: false };
+}
+
+// The mock fills id, parent and costPct the way the server does: the own cost
+// is the total cost minus the children's total cost, never below 0, as a
+// percent of the root total cost.
+function qhPlanMockNumbers(nodes) {
+  const lastAt = [];
+  nodes.forEach((node, i) => {
+    node.id = i;
+    node.parent = node.d > 0 && lastAt[node.d - 1] ? lastAt[node.d - 1].id : null;
+    lastAt.length = node.d;
+    lastAt[node.d] = node;
+  });
+  const rootTotal = nodes.length ? Number(nodes[0].totalCost) || 0 : 0;
+  nodes.forEach(node => {
+    const kids = nodes.filter(k => k.parent === node.id).reduce((s, k) => s + (Number(k.totalCost) || 0), 0);
+    const own = Math.max(0, (Number(node.totalCost) || 0) - kids);
+    node.costPct = rootTotal > 0 ? Math.round(Math.min(100, own * 100 / rootTotal) * 10) / 10 : 0;
+  });
+  return nodes;
+}
+
+// ---------- Graphic plan (2026-12-10) ----------
+// The Plan tab shows the plan as a tree of boxes or as the old indented list.
+// The choice stays in this browser, and syncs with the other UI preferences.
+const QH_PLANVIEW_KEY = 'qh.planview.v1';
+function qhPlanViewLoad() {
+  try { return localStorage.getItem(QH_PLANVIEW_KEY) === 'list' ? 'list' : 'tree'; } catch (e) { return 'tree'; }
+}
+
+// The server sends the plan as a flat list in pre-order. Each node has `id` and
+// `parent`. An older server sends only the depth `d`, so the parent is then the
+// last earlier node one level up. A parent must come earlier in the list, so a
+// bad id can never make a loop. Returns the roots as { node, kids }.
+function qhPlanTree(nodes) {
+  const roots = [];
+  const byId = new Map();
+  const lastAt = [];
+  (Array.isArray(nodes) ? nodes : []).forEach(node => {
+    if (!node || typeof node !== 'object') return;
+    const item = { node, kids: [] };
+    const d = Math.max(0, Math.floor(Number(node.d)) || 0);
+    let parent = null;
+    if (node.id != null) parent = node.parent != null ? (byId.get(node.parent) || null) : null;
+    else if (d > 0) parent = lastAt[d - 1] || null;
+    if (node.id != null && !byId.has(node.id)) byId.set(node.id, item);
+    lastAt.length = d;
+    lastAt[d] = item;
+    (parent ? parent.kids : roots).push(item);
+  });
+  return roots;
+}
+
+// The own-cost share of a node, 0 to 100, or null when the server sent none.
+function qhPlanCostPct(node) {
+  if (!node || node.costPct == null || node.costPct === '') return null;
+  const v = Number(node.costPct);
+  return Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : null;
+}
+
+// The colour step of the cost bar: high from 50 %, med from 20 %.
+function qhPlanCostLevel(pct) {
+  if (pct == null) return 'none';
+  return pct >= 50 ? 'high' : pct >= 20 ? 'med' : 'low';
+}
+
+// The hover text of a plan box: every number the box has, one per line.
+function qhPlanNodeTip(node) {
+  if (!node) return '';
+  const lines = [node.op || 'Plan step'];
+  if (node.relation) lines.push('Table: ' + node.relation);
+  if (node.index) lines.push('Index: ' + node.index);
+  if (node.joinType) lines.push('Join type: ' + node.joinType);
+  if (node.planRows != null) lines.push('Estimated rows: ' + Number(node.planRows).toLocaleString());
+  if (node.planWidth != null) lines.push('Row width: ' + node.planWidth + ' bytes');
+  if (node.startupCost != null && node.totalCost != null) lines.push('Cost: ' + node.startupCost + ' to ' + node.totalCost);
+  const pct = qhPlanCostPct(node);
+  if (pct != null) lines.push('Own cost: ' + pct + '% of the plan');
+  if (node.warn) lines.push('A sequential scan over many rows.');
+  if (node.planRows == null && node.detail) lines.push(node.detail);
+  return lines.join('\n');
 }
 
 // ---------- Mock result builder ----------
@@ -1207,6 +1327,245 @@ function qhSplitRelations(refs, viewNames) {
   // from `/schema`. `s: null` means "ask the loaded schema", not "no schema".
   if (vn) vn.forEach(n => { if (!seen.has(n)) views.push({ s: null, n, k: 'view' }); });
   return { tables, views };
+}
+// The routines of one database for the tree (2026-12-10, gap A2). The source
+// is `functionRefs` of GET /connections: { s, n, k, args, ret }. A procedure
+// goes under Procedures. Every other kind (function, aggregate, window, a kind
+// added later) goes under Functions, because it is called inside an
+// expression. An engine without a routine scan gets two empty lists, and the
+// tree then draws no folder.
+function qhSplitRoutines(conn, db) {
+  const functions = [], procedures = [];
+  if (!qhEngine(conn).routines) return { functions, procedures };
+  ((db && db.functionRefs) || []).forEach(r => {
+    if (!r || !r.n) return;
+    (r.k === 'procedure' ? procedures : functions).push(r);
+  });
+  return { functions, procedures };
+}
+// The tree label of a routine: `schema.name(args)`, like `schema.table`.
+function qhRoutineLabel(r) {
+  return (r.s ? r.s + '.' : '') + r.n + '(' + (r.args == null ? '' : String(r.args)) + ')';
+}
+const QH_ROUTINE_KIND_WORD = { function: 'Function', procedure: 'Procedure', aggregate: 'Aggregate function', window: 'Window function' };
+// The hover text of a routine row: the label, the kind and the return type.
+// The catalog has no return type for a procedure or for a SQL Server
+// table-valued function, so that line is left out there.
+function qhRoutineTitle(r) {
+  const lines = [qhRoutineLabel(r), QH_ROUTINE_KIND_WORD[r.k] || 'Function'];
+  if (r.ret) lines.push('Returns ' + String(r.ret));
+  return lines.join('\n');
+}
+
+// ----- Sequences, triggers, types and partitions (2026-12-10, row 2.10) -----
+// The source is GET .../objects of one database. App loads it beside /schema
+// and keeps it as `objects` on the schema cache entry. A database that is not
+// loaded yet, an older server and an engine without the scans all give empty
+// lists, and the tree then draws no folder.
+// The three folders after Procedures: [payload key, branch, label].
+const QH_TREE_OBJECT_FOLDERS = [['sequences', '/sq', 'Sequences'], ['triggers', '/tg', 'Triggers'], ['types', '/ty', 'Types']];
+// { sequences, triggers, types } for the tree. Without `showSys`, rows in a
+// system schema are left out, as for tables.
+function qhTreeObjects(conn, sch, showSys) {
+  const o = sch && sch.objects;
+  const list = (k) => (o && Array.isArray(o[k]) ? o[k] : [])
+    .filter(r => r && r.n && (showSys || !qhIsSystemSchema(conn, r.s)));
+  return { sequences: list('sequences'), triggers: list('triggers'), types: list('types') };
+}
+// The node id of a sequence, trigger or type row. A trigger name is unique
+// per table, so its id carries the table.
+function qhTreeObjectId(did, branch, r) {
+  return did + branch + '/' + (r.s || '') + '.' + (r.table ? r.table + '.' : '') + r.n;
+}
+// The tree label. `bare` drops the schema (under a schema group row). A
+// trigger says its table. A SQL Server database trigger has none.
+function qhObjectLabel(key, r, bare) {
+  const s = !bare && r.s ? r.s + '.' : '';
+  if (key === 'triggers') return r.n + (r.table ? ' on ' + s + r.table : ' (database)');
+  return s + r.n;
+}
+const QH_TYPE_KIND_WORD = { enum: 'Enum type', domain: 'Domain', composite: 'Composite type', range: 'Range type', alias: 'Alias type', table: 'Table type', clr: 'CLR type' };
+// The hover text: the name, the kind and a short definition.
+function qhObjectTitle(key, r) {
+  const lines = [qhObjectLabel(key, r)];
+  if (key === 'sequences') {
+    lines.push('Sequence' + (r.type ? ' · ' + r.type : ''));
+    if (r.start != null || r.inc != null) lines.push('Start ' + (r.start == null ? '?' : r.start) + ', increment ' + (r.inc == null ? '?' : r.inc));
+    if (r.min != null || r.max != null) lines.push('Min ' + (r.min == null ? '?' : r.min) + ', max ' + (r.max == null ? '?' : r.max) + (r.cycle ? ', cycles' : ''));
+  } else if (key === 'triggers') {
+    const when = [r.timing, r.events].filter(Boolean).join(' ');
+    lines.push('Trigger' + (when ? ' · ' + when : '') + (r.level === 'row' ? ', for each row' : r.level === 'database' ? ', on the database' : ''));
+    if (r.fn) lines.push('Runs ' + r.fn + '()');
+    if (r.enabled === false) lines.push('Disabled');
+  } else {
+    lines.push(QH_TYPE_KIND_WORD[r.kind] || 'Type');
+    if (r.summary) lines.push(String(r.summary));
+  }
+  return lines.join('\n');
+}
+// The name that Insert, Copy and drag use. A PostgreSQL trigger name is not
+// schema-qualified in SQL (DROP TRIGGER name ON table), so it stays bare.
+function qhObjectName(conn, db, key, r) {
+  if (key === 'triggers' && (qhEngineId(conn && conn.engine) !== 'mssql' || !r.s)) return qhQuoteIdentFor(r.n, qhEngineId(conn && conn.engine));
+  return qhQualify(conn, db, r.n, r.s);
+}
+// True when GET .../ddl can script the row: only a SQL Server trigger on a
+// table (pg_ddl.py scripts relations and routines, mssql_exec.py scripts TR
+// objects). Sequences and types have no script there.
+function qhObjectScriptable(conn, key, r) {
+  return key === 'triggers' && qhEngineId(conn && conn.engine) === 'mssql' && !!r.table;
+}
+// The direct partitions of one table, in the order the server sent them.
+function qhPartitionsOf(sch, schema, name) {
+  const o = sch && sch.objects;
+  if (!o || !Array.isArray(o.partitions)) return [];
+  return o.partitions.filter(p => p && p.pt === name && (p.ps || '') === (schema || ''));
+}
+// "Partition 3" on SQL Server (no name of its own), else the child table, with
+// its schema when it differs from the parent's.
+function qhPartitionLabel(p) {
+  if (p.num != null) return 'Partition ' + p.num;
+  return (p.s && p.s !== p.ps ? p.s + '.' : '') + p.n;
+}
+// 1.5 GB, 820 MB, 12 kB. Null for an unknown size.
+function qhFmtBytesShort(n) {
+  if (n == null || !isFinite(Number(n))) return null;
+  const v = Number(n);
+  const u = ['B', 'kB', 'MB', 'GB', 'TB'];
+  let i = 0, x = v;
+  while (x >= 1024 && i < u.length - 1) { x /= 1024; i++; }
+  return (i === 0 ? String(Math.round(x)) : x.toFixed(x >= 10 ? 0 : 1).replace(/\.0$/, '')) + ' ' + u[i];
+}
+function qhPartitionTitle(p) {
+  const lines = [qhPartitionLabel(p), 'Partition of ' + (p.ps ? p.ps + '.' : '') + p.pt + (p.sub ? ', partitioned itself' : '')];
+  if (p.bound) lines.push(String(p.bound));
+  const size = qhFmtBytesShort(p.bytes);
+  const facts = [p.rows != null ? '~' + qhFmtRows(p.rows) + ' rows' : null, size].filter(Boolean);
+  if (facts.length) lines.push(facts.join(' · '));
+  return lines.join('\n');
+}
+
+// ----- Tree filter, schema groups and system objects (2026-12-10) -----
+// The schemas that hold the engine's own catalog. The tree hides their tables
+// and views until "Show system objects" is on. The super-admin "System
+// catalog" folder is a different thing and does not change.
+const QH_SYSTEM_SCHEMAS = {
+  postgres: ['pg_catalog', 'information_schema', 'pg_toast'],
+  mssql: ['sys', 'information_schema'],
+  clickhouse: ['system', 'INFORMATION_SCHEMA', 'information_schema'],
+};
+// True when `schema` is a system schema of the engine of `conn`. SQL Server
+// compares without case, because its collation usually ignores case.
+// PostgreSQL also has pg_temp_N and pg_toast_temp_N per session.
+function qhIsSystemSchema(conn, schema) {
+  if (schema == null || schema === '') return false;
+  const eng = qhEngineId(conn && conn.engine);
+  const list = QH_SYSTEM_SCHEMAS[eng];
+  if (!list) return false;
+  const s = String(schema);
+  if (eng === 'mssql') return list.includes(s.toLowerCase());
+  if (list.includes(s)) return true;
+  return eng === 'postgres' && /^pg_(toast_)?temp_\d+$/.test(s);
+}
+// The schema of one table or view ref, as the tree draws it.
+function qhRelSchema(c, db, sch, r) {
+  return r.s || (sch && sch.tables && sch.tables[r.n] && sch.tables[r.n].schema) || qhSchemaFor(c, db);
+}
+// The tables and views that the tree draws for one database. Without
+// `showSys`, the refs in a system schema are left out.
+function qhTreeRelations(c, db, sch, showSys) {
+  const refs = db.tableRefs || (db.tables || []).map(n => ({ s: qhSchemaFor(c, db), n }));
+  const rel = qhSplitRelations(refs, sch ? sch.views : []);
+  if (showSys) return rel;
+  const keep = (r) => !qhIsSystemSchema(c, qhRelSchema(c, db, sch, r));
+  return { tables: rel.tables.filter(keep), views: rel.views.filter(keep) };
+}
+// The node id of a function or procedure row, and of a schema group row.
+// `did` is `connId/dbId` and `branch` is `/t`, `/v`, `/fn` or `/pr`.
+function qhTreeRoutineId(did, branch, r) {
+  return did + branch + '/' + (r.s || '') + '.' + r.n + '(' + (r.args || '') + ')';
+}
+function qhTreeSchemaId(did, branch, schema) {
+  return did + branch + '/schema:' + (schema || '');
+}
+// The items of one folder in schema groups, sorted by schema name. The items
+// keep their order inside a group. `schemaOf` gives the schema of one item.
+function qhGroupBySchema(list, schemaOf) {
+  const groups = new Map();
+  (list || []).forEach(x => {
+    const s = String(schemaOf(x) || '');
+    if (!groups.has(s)) groups.set(s, []);
+    groups.get(s).push(x);
+  });
+  return Array.from(groups.keys()).sort((a, b) => a.localeCompare(b)).map(s => ({ schema: s, items: groups.get(s) }));
+}
+// The tree filter. The name part of the sidebar search narrows the tree with
+// the rules of the search dropdown:
+//   * A server matches on its name or its engine. Its whole subtree shows.
+//   * A database matches on its name, or on a tier word (ro, rw, ddl). Its
+//     whole subtree shows.
+//   * A table, view, function or procedure matches on its name, from two
+//     characters, and never on a tier word.
+// It reads the GET /connections payload and the schemas that are already in
+// the cache. It never loads a schema. Returns null for an empty term, else:
+//   show: the server, database and item node ids to draw
+//   whole: the server and database ids whose whole subtree shows
+//   open: { nodeId: true } for each node on the path to an item match
+//   n: the number of matches
+function qhTreeFilter(conns, term, opts) {
+  const t = String(term || '').trim().toLowerCase();
+  if (!t) return null;
+  const o = opts || {};
+  const isTier = t === 'ro' || t === 'rw' || t === 'ddl';
+  const items = t.length >= 2 && !isTier;
+  const show = new Set(), whole = new Set(), open = {};
+  let n = 0;
+  const low = (x) => String(x == null ? '' : x).toLowerCase();
+  (conns || []).forEach(c => {
+    const sid = c.id;
+    if (low(c.name).includes(t) || low(c.engine).includes(t)) { show.add(sid); whole.add(sid); n++; return; }
+    (c.databases || []).forEach(db => {
+      const did = sid + '/' + db.id;
+      if (low(db.name).includes(t) || (isTier && low(db.tier) === t)) {
+        show.add(sid); show.add(did); whole.add(did); open[sid] = true; n++;
+        return;
+      }
+      if (!items) return;
+      const sch = o.schemaCache ? o.schemaCache[did] : null;
+      const hit = (branch, schema, id) => {
+        show.add(sid); show.add(did); show.add(id);
+        open[sid] = true; open[did] = true; open[did + branch] = true;
+        open[qhTreeSchemaId(did, branch, schema)] = true;
+        n++;
+      };
+      const rel = qhTreeRelations(c, db, sch, !!o.showSys);
+      [['/t', rel.tables], ['/v', rel.views]].forEach(([branch, list]) => list.forEach(r => {
+        if (!low(r.n).includes(t)) return;
+        const s = qhRelSchema(c, db, sch, r);
+        hit(branch, s, did + branch + '/' + s + '.' + r.n);
+      }));
+      const rt = qhSplitRoutines(c, db);
+      [['/fn', rt.functions], ['/pr', rt.procedures]].forEach(([branch, list]) => list.forEach(r => {
+        if (low(r.n).includes(t)) hit(branch, r.s || '', qhTreeRoutineId(did, branch, r));
+      }));
+      // Sequences, triggers and types match on their name too, once the
+      // database's objects are loaded.
+      const ob = qhTreeObjects(c, sch, !!o.showSys);
+      QH_TREE_OBJECT_FOLDERS.forEach(([key, branch]) => ob[key].forEach(r => {
+        if (low(r.n).includes(t)) hit(branch, r.s || '', qhTreeObjectId(did, branch, r));
+      }));
+    });
+  });
+  return { show, whole, open, n };
+}
+// The two tree options, kept like the other small UI preferences.
+const QH_TREE_GROUP_KEY = 'qh.treegroup.v1';
+const QH_TREE_SYS_KEY = 'qh.treesys.v1';
+function qhReadFlag(key) {
+  try { return localStorage.getItem(key) === '1'; } catch (e) { return false; }
+}
+function qhWriteFlag(key, on) {
+  try { localStorage.setItem(key, on ? '1' : '0'); } catch (e) { /* storage off */ }
 }
 // "3m ago", from either an epoch number or an ISO string. ONE definition, here,
 // because this file loads first and every later file's top-level name is a
@@ -2315,8 +2674,141 @@ function qhWorkspaceSlim(tabs, activeId, now) {
     autoName: t.autoName, unpicked: t.unpicked === true ? true : undefined,
     // The default schema. Written only when set, so a tab without one keeps
     // the record shape that an older page reads.
-    ...(t.schema ? { schema: t.schema } : null) })) };
+    ...(t.schema ? { schema: t.schema } : null),
+    // Pinned results: the request id, statement and label only, never rows.
+    // Written only when the tab has a pin, for the same reason as schema.
+    ...(Array.isArray(t.pins) && t.pins.length ? { pins: qhPinsClean(t.pins) } : null),
+    // Colour rules of the result grid (2026-12-10). Only the rule definitions
+    // are stored, never a result value. Written only when the tab has rules.
+    ...(Array.isArray(t.colorRules) && t.colorRules.length ? { colorRules: qhCrNormalize(t.colorRules) } : null) })) };
 }
+
+// ----- Pinned results (2026-12-10) -----
+// A pin keeps a finished result of an editor tab reachable after the next run.
+// The rows stay on the server. A pin holds only the request id, the statement
+// number and a label. The grid reads the rows through qhApi.result, the same
+// path and the same PII masking as the live result. The workspace stores the
+// pins, so they survive a reload. The server deletes old results
+// (results_ttl_hours), so a pin can point at a result that is gone.
+const QH_PIN_MAX = 5;
+const QH_PIN_HEAD_MAX = 80;
+const QH_PIN_LABEL_HEAD = 22;
+function qhPinKey(p) { return p && p.reqId != null ? String(p.reqId) + ':' + (p.statement || 1) : ''; }
+// The SQL on one line, password literals masked, cut to `max` characters.
+function qhPinSqlHead(sql, max) {
+  const flat = String(qhMaskPasswordLiterals(String(sql || ''))).replace(/\s+/g, ' ').trim();
+  const lim = max || QH_PIN_HEAD_MAX;
+  return flat.length > lim ? flat.slice(0, lim - 1) + '…' : flat;
+}
+// One stored pin with only the known fields, or null when it has no request id.
+function qhPinClean(p) {
+  if (!p || typeof p !== 'object') return null;
+  const okId = (typeof p.reqId === 'number' && Number.isFinite(p.reqId)) || (typeof p.reqId === 'string' && p.reqId !== '');
+  if (!okId) return null;
+  const out = { reqId: p.reqId, statement: Number.isInteger(p.statement) && p.statement >= 1 ? p.statement : 1,
+    head: typeof p.head === 'string' ? qhPinSqlHead(p.head) : '', at: typeof p.at === 'string' ? p.at : null };
+  if (typeof p.conn === 'string' && p.conn) out.conn = p.conn;
+  if (typeof p.db === 'string' && p.db) out.db = p.db;
+  if (p.unmasked === true) out.unmasked = true;
+  return out;
+}
+// A clean list: no duplicates, at most QH_PIN_MAX, the newest kept.
+function qhPinsClean(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of list) {
+    const p = qhPinClean(raw);
+    if (!p || seen.has(qhPinKey(p))) continue;
+    seen.add(qhPinKey(p));
+    out.push(p);
+  }
+  return out.slice(-QH_PIN_MAX);
+}
+// A pin for the result on screen. `o`: { reqId, result, sql, conn, db, unmasked, at }.
+// The label uses the server's snippet of the statement when it has one. That
+// text describes what ran. The editor text can change after the run.
+function qhPinFrom(o) {
+  const res = (o && o.result) || {};
+  const n = res.statement || 1;
+  const lab = Array.isArray(res.statements) ? res.statements.find(s => s && s.n === n) : null;
+  return qhPinClean({ reqId: o && o.reqId, statement: n, head: (lab && lab.snippet) || (o && o.sql) || '',
+    at: o && o.at ? new Date(o.at).toISOString() : new Date().toISOString(),
+    conn: o && o.conn, db: o && o.db, unmasked: !!(o && o.unmasked) });
+}
+// Add a pin. The sixth pin removes the oldest one. Returns { pins, added, dropped }.
+// `added` is false when the same request and statement is already pinned.
+function qhPinsAdd(list, pin) {
+  const cur = qhPinsClean(list);
+  const p = qhPinClean(pin);
+  if (!p || cur.some(x => qhPinKey(x) === qhPinKey(p))) return { pins: cur, added: false, dropped: null };
+  const next = [...cur, p];
+  const dropped = next.length > QH_PIN_MAX ? next.shift() : null;
+  return { pins: next, added: true, dropped };
+}
+function qhPinsRemove(list, key) { return qhPinsClean(list).filter(p => qhPinKey(p) !== key); }
+// The local time of a pin as HH:MM, or '' when it has none.
+function qhPinTime(p) {
+  const d = p && p.at ? new Date(p.at) : null;
+  if (!d || isNaN(d.getTime())) return '';
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+// The chip text: statement number, a short SQL head and the time.
+function qhPinLabel(p) {
+  if (!p) return '';
+  const head = (p.head || '').length > QH_PIN_LABEL_HEAD ? p.head.slice(0, QH_PIN_LABEL_HEAD - 1) + '…' : (p.head || 'Result');
+  const tm = qhPinTime(p);
+  return '#' + (p.statement || 1) + ' ' + head + (tm ? ' · ' + tm : '');
+}
+// The hover text: the whole stored SQL head and the request id.
+function qhPinTitle(p) {
+  if (!p) return '';
+  const tm = qhPinTime(p);
+  return (p.head || 'Result') + '\nRequest #' + p.reqId + ' · result ' + (p.statement || 1) + (tm ? ' · ' + tm : '');
+}
+
+// Colour rules of the result grid (2026-12-10). The colours are theme tokens,
+// so each one reads well in both brands, light and dark. The key is what a
+// tab stores. The label names the token, not a hue: the accent colour
+// differs per brand.
+const QH_CR_COLORS = [
+  ['accent', 'Accent', 'var(--brand-adaptive-medium)'],
+  ['accent2', 'Accent, strong', 'var(--brand-adaptive-strong)'],
+  ['amber', 'Amber', 'var(--warning-adaptive-medium)'],
+  ['red', 'Red', 'var(--danger-adaptive-medium)'],
+  ['red2', 'Red, strong', 'var(--danger-adaptive-strong)'],
+  ['grey', 'Grey', 'var(--adaptive-bold)'],
+];
+const QH_CR_OPS = [
+  ['eq', '='], ['ne', '≠'], ['gt', '>'], ['ge', '≥'], ['lt', '<'], ['le', '≤'],
+  ['contains', 'contains'], ['starts', 'starts with'],
+  ['null', 'is null'], ['notnull', 'is not null'], ['regex', 'matches regex'],
+];
+const QH_CR_MAX = 20;
+const QH_CR_VALUE_MAX = 500;
+// The stored shape of a rule list: at most QH_CR_MAX rules, each exactly
+// { col, op, value, color, scope }. `col` '' means any column. A rule with an
+// unknown operator is dropped. An unknown colour or scope takes the first one.
+function qhCrNormalize(list) {
+  if (!Array.isArray(list)) return [];
+  const ops = new Set(QH_CR_OPS.map(o => o[0]));
+  const colors = new Set(QH_CR_COLORS.map(c => c[0]));
+  const out = [];
+  for (const r of list) {
+    if (out.length >= QH_CR_MAX) break;
+    if (!r || typeof r !== 'object' || !ops.has(r.op)) continue;
+    out.push({
+      col: typeof r.col === 'string' ? r.col : '',
+      op: r.op,
+      value: r.value == null ? '' : String(r.value).slice(0, QH_CR_VALUE_MAX),
+      color: colors.has(r.color) ? r.color : QH_CR_COLORS[0][0],
+      scope: r.scope === 'row' ? 'row' : 'cell',
+    });
+  }
+  return out;
+}
+// True when the server says the result is gone (deleted after its time to live).
+function qhPinGone(e) { return !!e && (e.status === 404 || e.status === 410); }
 
 // A parsed record, or null when the text is not a workspace.
 function qhParseWorkspace(raw) {
@@ -2329,12 +2821,15 @@ function qhParseWorkspace(raw) {
 
 // The stored fields that the merge compares. touchedAt is left out: it is a
 // clock, not content, and a tab without one gets a new value on every write.
-const QH_WS_FIELDS = ['kind', 'bundleId', 'name', 'sql', 'conn', 'db', 'reqId', 'qid', 'autoName', 'unpicked', 'schema'];
+const QH_WS_FIELDS = ['kind', 'bundleId', 'name', 'sql', 'conn', 'db', 'reqId', 'qid', 'autoName', 'unpicked', 'pins', 'colorRules', 'schema'];
 function qhWsTabRow(t) {
   const row = {};
   QH_WS_FIELDS.forEach(k => {
     let v = t[k];
-    if (k === 'unpicked') v = v === true ? true : undefined;
+    // No pins and an empty list are the same record.
+    if (k === 'pins') { const c = qhPinsClean(v); v = c.length ? c : undefined; }
+    else if (k === 'unpicked') v = v === true ? true : undefined;
+    else if (k === 'colorRules') v = Array.isArray(v) && v.length ? qhCrNormalize(v) : undefined;
     else if (k === 'autoName') v = (v === true || v === false) ? v : undefined;
     else if (v == null || v === '') v = (k === 'sql' || k === 'name') ? (v || '') : undefined;
     row[k] = v;
@@ -2362,7 +2857,10 @@ function qhWsHydrate(t, now) {
     touchedAt: t.touchedAt || now || Date.now(), dirty: false, result: null, status: null, runMs: null, messages: [], audit: [],
     autoName: (t.autoName === true || t.autoName === false) ? t.autoName : undefined,
     unpicked: t.unpicked === true ? true : undefined,
-    schema: typeof t.schema === 'string' && t.schema ? t.schema : null };
+    schema: typeof t.schema === 'string' && t.schema ? t.schema : null,
+    ...(Array.isArray(t.pins) && t.pins.length ? { pins: qhPinsClean(t.pins) } : null),
+    // Only a tab with rules gets the key, so other tabs keep their shape.
+    ...(Array.isArray(t.colorRules) && t.colorRules.length ? { colorRules: qhCrNormalize(t.colorRules) } : null) };
 }
 
 const QH_WS_COPY_SUFFIX = ' (other browser tab)';
@@ -2406,7 +2904,7 @@ function qhMergeWorkspace(base, mine, theirs, newId) {
       // Changed only there: take their stored fields, keep the live ones (result, dirty) here.
       const h = qhWsHydrate(tt);
       out.push({ ...mt, kind: h.kind, bundleId: h.bundleId, name: h.name, sql: h.sql, conn: h.conn, db: h.db,
-        reqId: h.reqId, qid: h.qid, autoName: h.autoName, unpicked: h.unpicked, schema: h.schema, touchedAt: h.touchedAt });
+        reqId: h.reqId, qid: h.qid, autoName: h.autoName, unpicked: h.unpicked, schema: h.schema, pins: h.pins, touchedAt: h.touchedAt });
       touched = true;
     } else if (theirRow === baseRow || mt.sql === tt.sql) out.push(mt);
     else {
@@ -2478,7 +2976,8 @@ const QH_WS_SERVER_KEY = 'qh.workspace.server.v1';
 // (qh.sidewidth.v1, qh.resheight.v1) and per-browser switches (browser
 // notifications, results to Slack) stay out too.
 const QH_PREFS_SYNC_KEYS = ['qh.prefs.v1', 'qh.wrap.v1', 'qh.f8blank.v1', 'qh.params.v1', 'qh.lint.v1',
-  'qh.alias.v1', 'qh.fmt.v1', 'qh.ac.size.v1', 'qh.treeview.v1', 'qh.snipsort.v1', 'qh.longrun.v1'];
+  'qh.alias.v1', 'qh.fmt.v1', 'qh.ac.size.v1', 'qh.treeview.v1', 'qh.snipsort.v1', 'qh.longrun.v1', 'qh.planview.v1',
+  'qh.treegroup.v1', 'qh.treesys.v1'];
 const QH_PREFS_MAX_CHARS = 4000;
 
 // The whitelisted preference keys that this browser has, as { key: text }.
@@ -2823,6 +3322,9 @@ Object.assign(window, { qhFoldText, qhHistoryRunTab, qhPollDelay, QH_POLL_FAST_M
   QH_FLEET_STATES, QH_FLEET_STATE_INFO, qhFleetStateOf, qhFleetStateInfo, qhFleetSummary, qhBundleTitle,
   qhMaskPasswordLiterals, qhMaskPasswordsIn, QH_PASSWORD_MASK,
   qhWorkspaceSlim, qhParseWorkspace, qhWsTabRow, qhWsHydrate, qhTabSeqOf, qhMergeWorkspace, QH_WS_COPY_SUFFIX,
+  QH_PIN_MAX, qhPinKey, qhPinSqlHead, qhPinClean, qhPinsClean, qhPinFrom, qhPinsAdd, qhPinsRemove,
+  qhPinTime, qhPinLabel, qhPinTitle, qhPinGone,
+  QH_CR_COLORS, QH_CR_OPS, QH_CR_MAX, qhCrNormalize,
   QH_WS_SYNC_DEBOUNCE_MS, QH_PREFS_POLL_MS, QH_WS_SERVER_KEY, QH_PREFS_SYNC_KEYS, QH_PREFS_MAX_CHARS,
   qhPrefsSnapshot, qhPrefsApply, qhPrefsTweaks, qhWsSyncKey, qhWsIsBlank, qhWsServerBase, qhWsSyncStart, qhWsConflictOf, qhWsSyncStops,
   qhWsContentKey, qhWsAgreedBase, qhWs409Plan, qhWsKeepLive, QH_WS_OWNER_KEY, qhWsOwnerOf, qhWsOwnerPlan, qhWsClaimStorage,
@@ -2832,8 +3334,12 @@ Object.assign(window, { qhFoldText, qhHistoryRunTab, qhPollDelay, QH_POLL_FAST_M
   qhFindParams, qhParamNames, qhParamGuessMode, qhParamLiteral, qhApplyParams, qhParamPreviewText, QH_PARAM_MAX,
   qhClassify, qhDetectPII, qhMockResult, qhAffectedInfo, qhTabAfterResult, qhAutoTierState, qhMaskValue, qhStripComments, qhSplitStatements,
   qhConnState, QH_CONN_STATE,
-  qhColumnsFor, qhIndexesFor, qhViewsFor, qhSplitRelations, qhAgo, qhEndState, qhPersonName, qhIsHandleName, QH_ROLE_PREFIXES,
-  qhRiskHints, qhWriteWithoutWhere, qhExplainPlan, qhQuoteIdent, qhQuoteList, qhApproxRows, qhFmtRows,
+  qhColumnsFor, qhIndexesFor, qhViewsFor, qhSplitRelations, qhSplitRoutines, qhRoutineLabel, qhRoutineTitle,
+  QH_TREE_OBJECT_FOLDERS, qhTreeObjects, qhTreeObjectId, qhObjectLabel, qhObjectTitle, qhObjectName, qhObjectScriptable,
+  qhPartitionsOf, qhPartitionLabel, qhPartitionTitle, qhFmtBytesShort,
+  QH_SYSTEM_SCHEMAS, qhIsSystemSchema, qhRelSchema, qhTreeRelations, qhTreeRoutineId, qhTreeSchemaId, qhGroupBySchema, qhTreeFilter,
+  QH_TREE_GROUP_KEY, QH_TREE_SYS_KEY, qhReadFlag, qhWriteFlag, qhAgo, qhEndState, qhPersonName, qhIsHandleName, QH_ROLE_PREFIXES,
+  qhRiskHints, qhWriteWithoutWhere, qhExplainPlan, qhPlanMockNumbers, QH_PLANVIEW_KEY, qhPlanViewLoad, qhPlanTree, qhPlanCostPct, qhPlanCostLevel, qhPlanNodeTip, qhQuoteIdent, qhQuoteList, qhApproxRows, qhFmtRows,
   QH_SHOW_ENV_TAGS, qhEnvChipWord,
   qhThemeFor, qhApplyTheme, QH_TIER_PROSE, qhTierProse, QH_TIER_RUN_WORD, qhTierVerdict, QH_TIER_BLURB, qhTierLockWhy,
   qhAskWaiting, qhAskAt, qhAskWindowLabel, qhAskFor, qhAskWindowEnds,

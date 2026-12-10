@@ -761,6 +761,29 @@ def catalog_rows(host, port, database, user, password, sql: str, *,
         conn.close()
 
 
+def catalog_rows_many(host, port, database, user, password,
+                      queries: dict[str, str], *,
+                      timeout_sec: int = 60) -> dict[str, list[dict] | None]:
+    """Run several CATALOG queries on one connection. Returns {name: rows}, and
+    None for a query that failed, so one failure does not cost the others.
+    The SQL comes from the EngineSpec, never from a user request."""
+    out: dict[str, list[dict] | None] = {}
+    conn = connect(host, port, database, user, password,
+                   timeout_sec=timeout_sec, read_only=False)
+    try:
+        for name, sql in queries.items():
+            try:
+                cur = conn.cursor()
+                cur.execute(sql)
+                out[name] = _rows(cur)
+            except Exception as e:                  # noqa: BLE001
+                log.warning("catalog scan %s failed: %s", name, type(e).__name__)
+                out[name] = None
+    finally:
+        conn.close()
+    return out
+
+
 # One relation's columns, for the editor's `SELECT *` expansion when the
 # hourly snapshot does not list the relation yet. OBJECT_ID resolves the name
 # in the connected database (a one-part name through the login's default

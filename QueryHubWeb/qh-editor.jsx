@@ -192,7 +192,11 @@ function qhUndoDoc(key, text) {
 }
 
 // Sign-out drops every history: what is in it is the previous user's SQL.
-function qhUndoForget() { qhUndoDocs.clear(); }
+// The editor bookmarks (qh-cm.jsx) go too: they are lines of that SQL.
+function qhUndoForget() {
+  qhUndoDocs.clear();
+  if (typeof window !== 'undefined' && typeof window.qhCmBookmarksForget === 'function') window.qhCmBookmarksForget();
+}
 
 // Whether change `c` continues the open step `top` rather than starting one.
 function qhUndoJoins(top, c, kind, before) {
@@ -264,36 +268,50 @@ function qhUndoStep(h, dir) {
 // Query parameters (`:name`, `${name}`, `{{name}}`, W8) come from
 // qhFindParams and get the tk-param class. qhFindParams skips strings and
 // comments, so those keep their own colour. `engineId` is optional.
-function qhHighlight(code, engineId) {
+// The coloured parts of the text: [{ from, to, cls }] in text order. Text
+// between two parts has no class. qhHighlight writes the parts as HTML (the
+// textarea engine, the admin screens). The CodeMirror engine draws them as
+// marks (qhCmKit in qh-cm.jsx). One rule for both, so the colours are the same.
+function qhTokens(code, engineId) {
   // master regex: comments | strings | numbers | words | other
   const re = /(--[^\n]*|\/\*[\s\S]*?\*\/)|('(?:[^']|'')*')|(\b\d+(?:\.\d+)?\b)|([A-Za-z_][A-Za-z0-9_]*)|([\s\S])/g;
+  const callAfter = /\s*\(/y;           // a function call if ( follows the word
   const paramEnd = new Map();
   qhFindParams(code, engineId || 'postgres').forEach(p => paramEnd.set(p.start, p.end));
-  let out = '';
+  const out = [];
   let m;
   while ((m = re.exec(code)) !== null) {
+    const at = m.index;
     // A parameter starts with ':', '$' or '{': always a one-character token.
-    if (m[5] != null && paramEnd.has(m.index)) {
-      const end = paramEnd.get(m.index);
-      out += `<span class="tk-param">${qhEscape(code.slice(m.index, end))}</span>`;
+    if (m[5] != null && paramEnd.has(at)) {
+      const end = paramEnd.get(at);
+      out.push({ from: at, to: end, cls: 'tk-param' });
       re.lastIndex = end;
       continue;
     }
-    if (m[1] != null) out += `<span class="tk-com">${qhEscape(m[1])}</span>`;
-    else if (m[2] != null) out += m[2] === QH_REDACTED_LIT ? `<span class="tk-str tk-redact">${qhEscape(m[2])}</span>` : `<span class="tk-str">${qhEscape(m[2])}</span>`;
-    else if (m[3] != null) out += `<span class="tk-num">${qhEscape(m[3])}</span>`;
+    const to = at + m[0].length;
+    if (m[1] != null) out.push({ from: at, to, cls: 'tk-com' });
+    else if (m[2] != null) out.push({ from: at, to, cls: m[2] === QH_REDACTED_LIT ? 'tk-str tk-redact' : 'tk-str' });
+    else if (m[3] != null) out.push({ from: at, to, cls: 'tk-num' });
     else if (m[4] != null) {
-      const w = m[4];
-      if (QH_KW_SET.has(w.toUpperCase())) out += `<span class="tk-kw">${qhEscape(w)}</span>`;
+      if (QH_KW_SET.has(m[4].toUpperCase())) out.push({ from: at, to, cls: 'tk-kw' });
       else {
-        // function call if followed by (
-        const after = code.slice(re.lastIndex).match(/^\s*\(/);
-        if (after) out += `<span class="tk-fn">${qhEscape(w)}</span>`;
-        else out += qhEscape(w);
+        callAfter.lastIndex = to;
+        if (callAfter.test(code)) out.push({ from: at, to, cls: 'tk-fn' });
       }
-    } else out += qhEscape(m[5]);
+    }
   }
   return out;
+}
+
+// Tokenize + return highlighted HTML (see qhTokens).
+function qhHighlight(code, engineId) {
+  let out = '', pos = 0;
+  for (const t of qhTokens(code, engineId)) {
+    out += qhEscape(code.slice(pos, t.from)) + `<span class="${t.cls}">` + qhEscape(code.slice(t.from, t.to)) + '</span>';
+    pos = t.to;
+  }
+  return out + qhEscape(code.slice(pos));
 }
 
 // ---------------------------------------------------------------------------
@@ -5335,7 +5353,1788 @@ function QhCaretMarks({ taRef, value, show, engineId }) {
 const QH_AC_TYPE_LABEL ={ keyword: 'kw', table: 'table', cte: 'cte', column: 'col', database: 'db', system: 'system', function: 'fn', expand: 'all cols', join: 'join',
   procedure: 'proc', schema: 'schema', index: 'index', snippet: 'snip', groupby: 'group', template: 'tpl', variable: 'var', parameter: 'param' };
 
-function SqlEditor({ value, onChange, fontSize, wrap, blankStop, onRun, onRunSelection, selectionGetter, onSelectionChange, schema, engineId, focusSignal, formatSignal, insertSignal, revealRange, docId, issues, revealSignal, lints, onNotice, onScriptCreate, onRevealObject }) {
+// The CodeMirror 6 engine (2026-12-10, CodeMirror 6 plan PR-1). A copy of the
+// textarea engine (SqlEditorTextarea, below) with a new text surface. The keys,
+// the lists, the popups and the undo history are the same code. What changed:
+// the textarea and its five <pre> layers became an EditorView (qhCmKit in
+// qh-cm.jsx), `taRef` holds a textarea-like facade (qhCmFacade), and the mirror
+// that measured the wrapped lines is gone. Same props as the textarea engine.
+function SqlEditorCm({ value, onChange, fontSize, wrap, blankStop, onRun, onRunSelection, selectionGetter, onSelectionChange, schema, engineId, focusSignal, formatSignal, insertSignal, revealRange, docId, issues, revealSignal, lints, onNotice, onScriptCreate, onRevealObject, split }) {
+  // The split editor (CodeMirror plan PR-4). `split` is 'v' (side by side),
+  // 'h' (top and bottom) or empty (one pane). The second pane is a second
+  // EditorView on the same document (qhCmKit `relay`). `viewRef` and `taRef`
+  // are the FOCUSED pane: every classic helper reads them, so the reader, F8,
+  // the lists, the parameter info, the hover card and go to definition follow
+  // the pane that has the focus. `mainRef` is the primary pane, always there.
+  const taRef = React.useRef(null);           // the facade over the focused view (qhCmFacade)
+  const viewRef = React.useRef(null);         // the focused EditorView
+  const cmRef = React.useRef(null);           // the node that holds the primary view
+  const mainRef = React.useRef(null);         // the primary EditorView
+  const mainTaRef = React.useRef(null);       // its facade
+  const secRef = React.useRef(null);          // the second EditorView, while the split is open
+  const secTaRef = React.useRef(null);        // its facade
+  const cm2Ref = React.useRef(null);          // the node that holds the second view
+  const activateRef = React.useRef(() => {}); // this render's activate, for native listeners
+  const hoverPane = React.useRef(null);       // the view under the pointer, for the hover card
+  const [panes, setPanes] = React.useState(0); // bumped when the second pane comes or goes
+  const splitOn = split === 'v' || split === 'h';
+  const splitDir = split === 'h' ? 'h' : 'v';
+  const [splitRatio, setSplitRatio] = React.useState(() => qhSplitSizeLoad());
+  /** The facades of the open panes, the primary first. */
+  const paneTas = () => [mainTaRef.current, secTaRef.current].filter(Boolean);
+  /** The open views, the primary first. */
+  const paneViews = () => [mainRef.current, secRef.current].filter(Boolean);
+  const hooks = React.useRef({});             // this render's handlers, for the view's extensions
+  const sentRef = React.useRef([]);           // texts sent to onChange that the parent has not echoed yet
+  const lastKeyRef = React.useRef(null);      // the last key down, to tell Delete from Backspace
+  const kit = qhCmKit();
+  const issueRef = React.useRef(null);
+  const lintRef = React.useRef(null);         // the code-analysis layer (qhLint)
+  const tipRef = React.useRef(null);
+  // Pre-flight blockers (see qhBlockerRanges). The underline hides while you
+  // type and returns 1 s after the last typing edit.
+  const [issuesShown, setIssuesShown] = React.useState(true);
+  const [tip, setTip] = React.useState(null); // { i, msg, rect } — viewport coords
+  // Quick info on hover (qhHoverInfo): { info, lines, rect }, viewport coords.
+  // The card shows when the pointer rests on a name for 400 ms.
+  const [hover, setHover] = React.useState(null);
+  const hoverRef = React.useRef(null);
+  const hoverTimer = React.useRef(null);
+  const hoverLive = React.useRef({});          // this render's tip, ac, value and schema, for the timer
+  const hideHover = () => {
+    clearTimeout(hoverTimer.current);
+    hoverTimer.current = null;
+    setHover(null);
+  };
+  React.useEffect(() => () => clearTimeout(hoverTimer.current), []);
+  const issueTimer = React.useRef(null);
+  const ownVal = React.useRef(value);         // the last text this editor committed
+  const issueEdit = (kind) => {
+    clearTimeout(issueTimer.current);
+    setTip(null);
+    hideHover();
+    if (kind === 'type' || kind === 'back' || kind === 'fwd' || kind === 'compose') {
+      setIssuesShown(false);
+      issueTimer.current = setTimeout(() => setIssuesShown(true), 1000);
+    } else setIssuesShown(true);
+  };
+  React.useEffect(() => () => clearTimeout(issueTimer.current), []);
+  // Text that did not come from a commit (a tab switch, a loaded query, undo or
+  // redo) shows the marks at once.
+  React.useEffect(() => {
+    if (value === ownVal.current) return;
+    ownVal.current = value;
+    if (sesRef.current) setSes(null);
+    clearTimeout(issueTimer.current);
+    setTip(null);
+    hideHover();
+    setSig(null);
+    sigArm.current = null;
+    setIssuesShown(true);
+  }, [value]);
+  React.useEffect(() => {
+    if (revealSignal == null) return;
+    clearTimeout(issueTimer.current);
+    setIssuesShown(true);
+  }, [revealSignal]);
+  const preRef = React.useRef(null);
+  const gutRef = React.useRef(null);
+  const measRef = React.useRef(null);
+  const hostRef = React.useRef(null);
+  // Wrapping breaks the assumption the gutter and the caret maths rest on: one
+  // logical line is no longer one visual row. Heights are MEASURED rather than
+  // derived from character counts — `overflow-wrap: break-word` breaks at spaces,
+  // so arithmetic would be wrong on exactly the lines that wrap.
+  const wrapRef = React.useRef(null);
+  const [rowH, setRowH] = React.useState(null);
+  const [, bumpWidth] = React.useReducer(x => x + 1, 0);
+  const [charW, setCharW] = React.useState(fontSize * 0.6);
+  const [ac, setAc] = React.useState(null); // {items, idx, top, lineTop, left, start, end} — viewport coords
+  const acRef = React.useRef(null);
+  // This render's list, for handlers that run before the next render.
+  const acNow = React.useRef(null);
+  acNow.current = ac;
+  const openRef = React.useRef(null);     // the newest openAC, for a late lookup answer
+  // Parameter info (qhCallAt, Devart B2): { open, exec, list, idx, chosen, arg,
+  // top, below, left }, viewport coords. A `(` or `,` typed in a call, or
+  // Ctrl+Shift+Space, opens the box. It follows the caret while the caret
+  // stays in that call (`sigArm` keeps the call's `open`). Escape closes it.
+  const [sig, setSig] = React.useState(null);
+  const sigRef = React.useRef(null);
+  // The alias rename box (Shift+F6): { name, count, caret, value, error,
+  // top, left }, or { error, top, left } with no name when the caret is on no
+  // alias. See qhRenameAlias.
+  const [ren, setRen] = React.useState(null);
+  // A box with only a message closes by itself after 3 s.
+  React.useEffect(() => {
+    if (!ren || ren.name) return undefined;
+    const t = setTimeout(() => setRen(null), 3000);
+    return () => clearTimeout(t);
+  }, [ren]);
+  const sigArm = React.useRef(null);
+  // The size that the corner grip of the list sets (qhAcSizeLoad). A drag
+  // writes the box directly. The size is stored when the drag ends.
+  const [acSize, setAcSize] = React.useState(() => qhAcSizeLoad());
+  const startAcResize = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const el = acRef.current;
+    if (!el) return;
+    const s0 = { x: e.clientX, y: e.clientY, w: el.offsetWidth, h: el.offsetHeight };
+    let last = null;
+    const move = (ev) => {
+      const w = Math.round(Math.max(190, Math.min(900, window.innerWidth - 16, s0.w + ev.clientX - s0.x)));
+      const h = Math.round(Math.max(120, Math.min(window.innerHeight - 40, s0.h + ev.clientY - s0.y)));
+      el.style.width = w + 'px'; el.style.maxWidth = 'none'; el.style.maxHeight = h + 'px'; el.style.height = h + 'px';
+      last = { w, h };
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      el.style.height = '';
+      if (last) { setAcSize(last); qhAcSizeSave(last); }
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
+  const [dragOver, setDragOver] = React.useState(false);
+  // The fields of the last snippet or template (Devart C3 and D2):
+  // { list: [[s, e]], idx, final } (see qhStopsAfterEdit). Tab and Shift+Tab
+  // go from field to field. `sesRef` is the newest value for the handlers.
+  const [ses, setSesState] = React.useState(null);
+  const sesRef = React.useRef(null);
+  const stopRef = React.useRef(null);
+  const setSes = (v) => { sesRef.current = v; setSesState(v); };
+  // True when the selection is exactly a field. A field is a place to type,
+  // not a selection: Run, F8 and the verdicts take the whole text, and a quote
+  // or a bracket typed over it replaces it.
+  const fieldSel = (ta) => {
+    const f = sesRef.current;
+    if (!f || !ta) return false;
+    const a = Math.min(ta.selectionStart, ta.selectionEnd), b = Math.max(ta.selectionStart, ta.selectionEnd);
+    return a !== b && f.list.some(([s, e]) => s === a && e === b);
+  };
+  const lines = value.split('\n');
+  const lh = Math.round(fontSize * 1.55);
+  const sch = schema || { tables: [], columns: [], dbs: [] };
+
+  // Undo history (see qhUndoRecord). Keyed by the tab when the app passes
+  // `docId`, so it follows the tab; otherwise this mount keeps its own.
+  const ownKey = React.useRef({});
+  const histKey = docId != null ? docId : ownKey.current;
+  const pendSel = React.useRef(null);     // selection when the edit in flight began
+  const histInput = React.useRef(false);  // a browser undo already answered in beforeinput
+  const restoreSel = React.useRef(null);  // { text, sel } to put back after a step
+  const live = React.useRef(null);        // this render's step + key, for native listeners
+
+  // Mount the view once. A layout effect, so `taRef` is ready before every
+  // other effect of the first render. CodeMirror keeps no history: the classic
+  // one below holds every step.
+  // `tabRef` is the docId whose bookmarks the view holds now (see tabLeave).
+  const tabRef = React.useRef(undefined);
+  // The primary view sends its changes to the second view (relay), when there
+  // is one. The focus listener is the first listener on the content node, so
+  // the pane is the focused one before any other focus listener runs.
+  React.useLayoutEffect(() => {
+    const view = new kit.EditorView({
+      state: kit.EditorState.create({ doc: value, extensions: kit.extensions(hooks, { wrap, engineId }) }),
+      parent: cmRef.current,
+      dispatchTransactions: (trs, v) => kit.relay(v, trs, secRef.current, lastKeyRef.current),
+    });
+    mainRef.current = view;
+    mainTaRef.current = qhCmFacade(view);
+    viewRef.current = view;
+    taRef.current = mainTaRef.current;
+    view.contentDOM.addEventListener('focus', () => activateRef.current(view));
+    return () => {
+      if (tabRef.current !== undefined) kit.tabSave(view, tabRef.current);
+      // The split effect's cleanup destroys the second view.
+      view.destroy(); viewRef.current = null; taRef.current = null; mainRef.current = null; mainTaRef.current = null;
+    };
+  }, []);
+
+  // A tab switch, part 1: before the new text comes in, store the bookmarks
+  // of the tab that leaves, clear them, and open every fold. Part 2 runs
+  // after the echo guard, on the new text. Bookmarks are shared by the panes
+  // (relay), so the primary holds them all. Folds are per pane.
+  React.useLayoutEffect(() => {
+    const view = mainRef.current;
+    if (!view || tabRef.current === undefined || tabRef.current === docId) return;
+    kit.tabLeave(view, tabRef.current);
+    if (secRef.current) kit.unfoldAll(secRef.current);
+  }, [docId]);
+
+  // The echo guard. The view is not a controlled input. A `value` that this
+  // editor sent and the parent has not echoed yet is an OLDER own text: it
+  // must never replace the document, or it deletes the newest keystroke. Any
+  // other new `value` (a tab switch, a loaded query, undo, redo) replaces it,
+  // and the caret goes to the end, as a textarea does.
+  React.useLayoutEffect(() => {
+    const view = viewRef.current, ta = taRef.current;
+    if (!view) return;
+    const q = sentRef.current;
+    if (ta.value === value) { q.length = 0; return; }
+    const i = q.lastIndexOf(value);
+    if (i >= 0) { q.splice(0, i + 1); return; }
+    q.length = 0;
+    const d = qhTextDiff(ta.value, value);
+    view.dispatch({ changes: { from: d.at, to: d.at + d.del.length, insert: d.ins },
+      selection: { anchor: value.length }, annotations: kit.own.of('external') });
+  }, [value]);
+
+  // A tab switch, part 2: the bookmarks of the tab that came in.
+  React.useLayoutEffect(() => {
+    const view = mainRef.current;
+    if (!view || tabRef.current === docId) return;
+    tabRef.current = docId;
+    kit.tabEnter(view, docId);
+  }, [docId]);
+
+  // The focused pane. A focus, a mouse press, a key, a paste or a drop in a
+  // pane makes it the focused one. The popups belong to the pane that had the
+  // focus, so they close.
+  const activate = (view) => {
+    if (!view || viewRef.current === view) return;
+    const isSec = view === secRef.current;
+    if (!isSec && view !== mainRef.current) return;
+    viewRef.current = view;
+    taRef.current = isSec ? secTaRef.current : mainTaRef.current;
+    setAc(null); setSig(null); sigArm.current = null; setTip(null); hideHover();
+  };
+  activateRef.current = activate;
+
+  // The second pane. It starts with the primary's text, selection and
+  // bookmarks. It sends its changes to the primary (relay), and the primary
+  // records them in the classic undo history. Closing it keeps the primary
+  // as it is. If the second pane had the focus, the primary gets it.
+  React.useLayoutEffect(() => {
+    const main = mainRef.current, host = cm2Ref.current;
+    if (!splitOn || !main || !host) return undefined;
+    const view = new kit.EditorView({
+      state: kit.EditorState.create({ doc: main.state.doc, selection: main.state.selection,
+        extensions: kit.extensions(hooks, { wrap, engineId }) }),
+      parent: host,
+      dispatchTransactions: (trs, v) => kit.relay(v, trs, mainRef.current, lastKeyRef.current),
+    });
+    secRef.current = view;
+    secTaRef.current = qhCmFacade(view);
+    view.contentDOM.addEventListener('focus', () => activateRef.current(view));
+    kit.copyMarks(main, view);
+    setPanes(n => n + 1);
+    return () => {
+      const wasFocused = viewRef.current === view;
+      secRef.current = null; secTaRef.current = null;
+      if (wasFocused && mainRef.current) {
+        viewRef.current = mainRef.current;
+        taRef.current = mainTaRef.current;
+        mainRef.current.focus();
+      }
+      view.destroy();
+      setAc(null); setSig(null); sigArm.current = null;
+      setPanes(n => n + 1);
+    };
+  }, [splitOn]);
+
+  // The engine decides where a statement ends, so the statement folds follow it.
+  React.useEffect(() => {
+    const ef = kit.engineComp.reconfigure(kit.engineFacet.of(engineId || 'postgres'));
+    paneViews().forEach(v => v.dispatch({ effects: ef }));
+  }, [engineId]);
+
+  // Every edit the editor makes itself goes through here, so it is in the
+  // history before the parent hears of it. The view's update listener sends
+  // the new text to onChange.
+  const commit = (next, kind, before, after) => {
+    if (sesRef.current) setSes(qhStopsAfterEdit(sesRef.current, value, next, before));
+    qhUndoRecord(qhUndoDoc(histKey, value), next, { kind, before, after });
+    ownVal.current = next;
+    issueEdit(kind);
+    const view = viewRef.current;
+    const cur = view ? taRef.current.value : next;
+    if (cur === next) { onChange(next); return; }
+    const d = qhTextDiff(cur, next), n = next.length;
+    view.dispatch({
+      changes: { from: d.at, to: d.at + d.del.length, insert: d.ins },
+      selection: after ? { anchor: Math.min(after[0], n), head: Math.min(after[1], n) } : undefined,
+      scrollIntoView: true, annotations: kit.own.of('own'),
+    });
+  };
+  const step = (dir) => {
+    const r = qhUndoStep(qhUndoDoc(histKey, value), dir);
+    if (!r) return;
+    setAc(null);
+    restoreSel.current = r;
+    onChange(r.text);
+  };
+  live.current = { step, histKey };
+
+  // Text the history has not seen came from outside the editor — the app
+  // replacing it. It is recorded as a step of its own, so it undoes too.
+  React.useLayoutEffect(() => {
+    const h = qhUndoDoc(histKey, value);
+    if (h.text !== value) qhUndoRecord(h, value, { kind: 'external' });
+  }, [value, histKey]);
+
+  // After a step, put the selection back once React has written the text —
+  // before paint, so the caret never flashes at the end of the script.
+  React.useLayoutEffect(() => {
+    const r = restoreSel.current, ta = taRef.current;
+    if (!r || !ta || ta.value !== r.text) return;
+    restoreSel.current = null;
+    const n = r.text.length;
+    ta.setSelectionRange(Math.min(r.sel[0], n), Math.min(r.sel[1], n));
+  });
+
+  // `beforeinput` is the last moment the selection BEFORE an edit can be read;
+  // React's onChange runs after the text has changed. It is also how the
+  // browser's own Undo arrives from its menus, which is answered with ours.
+  // A composition (IME, dead keys) starts a step of its own.
+  React.useEffect(() => {
+    const ta = taRef.current;
+    if (!ta) return undefined;
+    const onBefore = (e) => {
+      if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
+        e.preventDefault();
+        histInput.current = true;
+        live.current.step(e.inputType === 'historyUndo' ? -1 : 1);
+        return;
+      }
+      histInput.current = false;
+      pendSel.current = [ta.selectionStart, ta.selectionEnd];
+    };
+    const onCompose = () => qhUndoSeal(qhUndoDoc(live.current.histKey, ta.value));
+    ta.addEventListener('beforeinput', onBefore);
+    ta.addEventListener('compositionstart', onCompose);
+    return () => {
+      ta.removeEventListener('beforeinput', onBefore);
+      ta.removeEventListener('compositionstart', onCompose);
+    };
+  }, []);
+
+  // A dropped name goes where the caret is, like a paste, not where the pointer
+  // let go. The old code turned the pointer into a character index and inserted
+  // there. A person who drags a database in from the sidebar lets go near the left
+  // edge of the editor, and the name landed at the start of the line, away from the
+  // statement being typed ("example_dbDROP database "). The caret is the
+  // place the person is writing, so it is the one place that is never a surprise.
+  // A selection is replaced, as a paste replaces it.
+  // A saved query is a whole statement. Its row sets the drag type
+  // QH_DRAG_BLOCK, and the text goes on lines of its own, as its Insert button puts it.
+  const onDrop = (e) => {
+    const text = e.dataTransfer.getData('text/plain');
+    if (!text) return;
+    e.preventDefault(); setDragOver(false);
+    const ta = taRef.current;
+    const a = ta.selectionStart, b = ta.selectionEnd;
+    const block = Array.from(e.dataTransfer.types || []).includes(QH_DRAG_BLOCK);
+    const r = block ? qhInsertBlock(value, a, b, text) : { value: value.slice(0, a) + text + value.slice(b), caret: a + text.length };
+    const at = r.caret;
+    commit(r.value, 'drop', [a, b], [at, at]);
+    requestAnimationFrame(() => { if (ta) { ta.focus(); ta.selectionStart = ta.selectionEnd = at; } });
+  };
+  const onDragOver = (e) => {
+    if (Array.from(e.dataTransfer.types || []).includes('text/plain')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; if (!dragOver) setDragOver(true); }
+  };
+
+  // The same `beforeinput` and composition listeners on the second pane of a
+  // split. Both panes share the one classic history.
+  React.useEffect(() => {
+    const ta = secTaRef.current;
+    if (!ta) return undefined;
+    const onBefore = (e) => {
+      if (e.inputType === 'historyUndo' || e.inputType === 'historyRedo') {
+        e.preventDefault();
+        histInput.current = true;
+        live.current.step(e.inputType === 'historyUndo' ? -1 : 1);
+        return;
+      }
+      histInput.current = false;
+      pendSel.current = [ta.selectionStart, ta.selectionEnd];
+    };
+    const onCompose = () => qhUndoSeal(qhUndoDoc(live.current.histKey, ta.value));
+    ta.addEventListener('beforeinput', onBefore);
+    ta.addEventListener('compositionstart', onCompose);
+    return () => {
+      ta.removeEventListener('beforeinput', onBefore);
+      ta.removeEventListener('compositionstart', onCompose);
+    };
+  }, [panes]);
+
+  // Wrap and the font size: CodeMirror wraps and measures the lines itself.
+  React.useEffect(() => {
+    const ef = kit.wrapComp.reconfigure(wrap ? kit.EditorView.lineWrapping : []);
+    paneViews().forEach(v => v.dispatch({ effects: ef }));
+  }, [wrap]);
+  React.useEffect(() => { paneViews().forEach(v => v.requestMeasure()); }, [fontSize, splitDir, splitRatio]);
+
+  // Run must honour a selection wherever it is pressed from — F5, ⌘↵, or the
+  // toolbar button, which lives outside this component and cannot reach the
+  // textarea. Publish a READER rather than pushing changes up: reading at the
+  // moment Run is pressed cannot go stale, needs no event plumbing, and cannot
+  // hand over a selection made in a tab the user has since left.
+  //
+  // Pushing was tried first, via React's onSelect. It does not fire from a
+  // dispatched `select` event (React derives onSelect from its own
+  // selectionchange plugin), so the parent silently never learned there was a
+  // selection and Run kept running the whole tab — the exact bug this fixes.
+  // A DOM selection also survives blur, so the toolbar button still sees it.
+  React.useEffect(() => {
+    if (!selectionGetter) return;
+    selectionGetter.current = () => {
+      const ta = taRef.current;
+      if (!ta || ta.selectionStart === ta.selectionEnd || fieldSel(ta)) return '';
+      return ta.value.slice(ta.selectionStart, ta.selectionEnd);
+    };
+    return () => { selectionGetter.current = null; };
+  }, [selectionGetter]);
+
+  // The Run button names a selection, and the verdicts judge it (2026-11-10),
+  // so the parent must learn when the selection changes. React's onSelect
+  // misses a dispatched select event (see above), so this listens on the
+  // textarea and the document. It reports { lines, start, text }, or null
+  // when Run would send the whole tab (qhSelectionLines gives 0).
+  // With a split, the report is the focused pane's selection: an event in the
+  // other pane reports nothing. A focus in a pane reports, so the parent hears
+  // the new pane's selection at once.
+  React.useEffect(() => {
+    if (!taRef.current || !onSelectionChange) return;
+    let last = null, timer = null;
+    const report = () => {
+      const ta = taRef.current;
+      if (!ta) return;
+      const a = Math.min(ta.selectionStart, ta.selectionEnd), b = Math.max(ta.selectionStart, ta.selectionEnd);
+      const n = fieldSel(ta) ? 0 : qhSelectionLines(ta.value, a, b);
+      const key = n ? a + ':' + b + ':' + ta.value.length : '';
+      if (key === last) return;
+      last = key;
+      onSelectionChange(n ? { lines: n, start: a, text: ta.value.slice(a, b) } : null);
+    };
+    const onDoc = () => { if (qhCmHasFocus(taRef.current)) report(); };
+    // An `input` reports in the next task. This listener runs before React's
+    // own one, and in a real browser the parent's update ran in the gap: the
+    // parent drew the textarea with the old text, so a key typed over a
+    // selection was lost and the caret jumped to the end.
+    const onInput = () => { clearTimeout(timer); timer = setTimeout(report, 0); };
+    const evs = ['select', 'keyup', 'mouseup', 'focus'];
+    const offs = paneTas().map((ta) => {
+      const mine = () => { if (taRef.current === ta) report(); };
+      evs.forEach(ev => ta.addEventListener(ev, mine));
+      ta.addEventListener('input', onInput);
+      return () => {
+        evs.forEach(ev => ta.removeEventListener(ev, mine));
+        ta.removeEventListener('input', onInput);
+      };
+    });
+    document.addEventListener('selectionchange', onDoc);
+    report();
+    return () => {
+      clearTimeout(timer);
+      offs.forEach(off => off());
+      document.removeEventListener('selectionchange', onDoc);
+    };
+  }, [onSelectionChange, docId, panes]);
+
+  // Focus the textarea when the parent bumps focusSignal (e.g. a new query
+  // tab or an opened table) so you can start typing without a click.
+  React.useEffect(() => {
+    if (!focusSignal) return;
+    requestAnimationFrame(() => { const ta = taRef.current; if (ta) { ta.focus(); ta.selectionStart = ta.selectionEnd = ta.value.length; } });
+  }, [focusSignal]);
+
+  // Format when the parent bumps formatSignal (the Format button in the tab bar).
+  // The first value is not a request, so a remount does not format by itself.
+  const fmtSeen = React.useRef(formatSignal || 0);
+  React.useEffect(() => {
+    if (!formatSignal || formatSignal === fmtSeen.current) return;
+    fmtSeen.current = formatSignal;
+    setAc(null);
+    formatNow();
+    requestAnimationFrame(() => { const ta = taRef.current; if (ta) ta.focus(); });
+  }, [formatSignal]);
+
+  // Insert a block of SQL when the parent bumps insertSignal ({ text, n }): the
+  // "Insert at caret" button of a saved query. The block goes at the caret, or
+  // over the selection, on lines of its own (qhInsertBlock). One undo step.
+  // The textarea keeps its caret when it loses focus, so the click on the
+  // button does not move it. The first value is not a request.
+  const insSeen = React.useRef(insertSignal ? insertSignal.n : 0);
+  React.useEffect(() => {
+    if (!insertSignal || !insertSignal.n || insertSignal.n === insSeen.current) return;
+    insSeen.current = insertSignal.n;
+    const ta = taRef.current;
+    if (!ta || !insertSignal.text) return;
+    const a = ta.selectionStart, b = ta.selectionEnd;
+    const r = qhInsertBlock(value, a, b, insertSignal.text);
+    setAc(null);
+    commit(r.value, 'insert', [a, b], [r.caret, r.caret]);
+    requestAnimationFrame(() => { const t = taRef.current; if (t) { t.focus(); t.selectionStart = t.selectionEnd = r.caret; } });
+  }, [insertSignal]);
+
+  // Select a span the parent points at — the hidden password, when Run stopped
+  // on it — so the next keystroke replaces the placeholder.
+  React.useEffect(() => {
+    if (!revealRange) return;
+    requestAnimationFrame(() => { const ta = taRef.current; if (ta) { ta.focus(); ta.setSelectionRange(revealRange.start, revealRange.end); } });
+  }, [revealRange]);
+
+  const sync = () => {
+    const ta = taRef.current;
+    if (preRef.current) { preRef.current.scrollTop = ta.scrollTop; preRef.current.scrollLeft = ta.scrollLeft; }
+    if (issueRef.current) { issueRef.current.scrollTop = ta.scrollTop; issueRef.current.scrollLeft = ta.scrollLeft; }
+    if (lintRef.current) { lintRef.current.scrollTop = ta.scrollTop; lintRef.current.scrollLeft = ta.scrollLeft; }
+    if (stopRef.current) { stopRef.current.scrollTop = ta.scrollTop; stopRef.current.scrollLeft = ta.scrollLeft; }
+    if (gutRef.current) gutRef.current.scrollTop = ta.scrollTop;
+    if (ac) setAc(null);
+    if (sig) setSig(null);
+  };
+
+  // VIEWPORT coordinates, because the menu is portalled to document.body and
+  // positioned `fixed`: `.qh-editor` has `overflow: hidden`, and clipping by an
+  // ancestor ignores z-index, so the list was cut off exactly where the results
+  // panel starts. `lineTop` is the caret line's top edge — what the flip-up
+  // branch measures against.
+  // CodeMirror measures the place (qhCmPosAt), wrapped lines too.
+  const posAt = (ta, idx) => qhCmPosAt(viewRef.current, idx);
+  // More than one cursor (CodeMirror plan PR-3). With more than one range,
+  // typing, delete and paste go to CodeMirror, which edits every range. The
+  // classic commands work on the main range, and the list and the parameter
+  // info stay shut.
+  const multiSel = () => { const v = viewRef.current; return !!v && v.state.selection.ranges.length > 1; };
+  // Show, move or close the parameter info box for the caret. `arm` opens it
+  // for the call at the caret. Without `arm` it shows only for the call that
+  // an earlier `arm` opened.
+  const updateSig = (ta, arm) => {
+    if (!ta) return;
+    const c = ta.selectionStart;
+    const call = c === ta.selectionEnd && !multiSel() ? qhCallAt(ta.value, c, engineId) : null;
+    if (!call) { setSig(null); sigArm.current = null; return; }
+    if (!arm && sigArm.current !== call.open) { setSig(null); return; }
+    const list = qhSignaturesFor(call, sch, engineId);
+    if (!list.length) { setSig(null); sigArm.current = null; return; }
+    sigArm.current = call.open;
+    const p = posAt(ta, c), q = posAt(ta, call.nameStart);
+    const left = Math.abs(p.lineTop - q.lineTop) < 1 ? q.left : p.left;
+    setSig((prev) => {
+      const same = prev && prev.open === call.open && prev.list.length === list.length;
+      const idx = same && prev.chosen ? Math.min(prev.idx, list.length - 1) : qhSigPick(list, call.arg);
+      return { open: call.open, exec: call.exec, list, idx, chosen: !!(same && prev.chosen), arg: call.arg,
+               top: p.lineTop, below: p.top, left };
+    });
+  };
+  const stepSig = (dir) => setSig(s => (s && s.list.length > 1
+    ? { ...s, idx: (s.idx + dir + s.list.length) % s.list.length, chosen: true } : s));
+  const refreshAC = (ta, afterLookup, force) => {
+    if (multiSel()) { setAc(null); return; }
+    const caret = ta.selectionStart;
+    if (caret !== ta.selectionEnd) { setAc(null); return; }
+    // Inside a PostgreSQL routine body the helpers read the body alone
+    // (qhCodeView). `sh` moves their offsets back to the full text.
+    const cv = qhCodeView(ta.value, caret, engineId);
+    const vt = cv.text, vc = cv.caret;
+    const sh = (r) => qhShiftList(r, cv.off);
+    // In a string or a comment the list stays shut while typing: the words
+    // there are data. Ctrl+Space still opens it (qhInStringOrComment).
+    if (!force && qhInStringOrComment(vt.slice(0, vc), engineId)) { setAc(null); return; }
+    // A typed `@` on SQL Server opens the variable list of qhBuildSuggest
+    // only: no column, star or JOIN list hides it.
+    const atVar = engineId === 'mssql' && /(?:^|[^A-Za-z0-9_$#@])@@?[A-Za-z0-9_$#]*$/.test(vt.slice(0, vc));
+    // A list that Ctrl+Space opened in a column position stays one while the
+    // caret stays in the same slot. Typing filters it.
+    const cur = acNow.current;
+    if (!force && !atVar && cur && cur.cols && showColumns(ta, cur.slot, false)) return;
+    // SELECT * expansion (see qhStarExpansion). A relation the catalog does not
+    // list is asked about once; if the answer arrives while the caret is still
+    // on the same star, the expansion is offered then.
+    const look = sch.columnLookup || null;
+    const se = atVar ? null : sh(qhStarExpansion(vt, vc, sch, engineId, look ? look.peek : null));
+    if (se && se.kind === 'ready') {
+      const p = posAt(ta, se.start);
+      setAc({ items: [{ text: se.text, label: 'Expand * → ' + qhCount(se.count, 'column'), type: 'expand' }], idx: 0, top: p.top, lineTop: p.lineTop, left: p.left, start: se.start, end: se.end });
+      return;
+    }
+    if (se && se.kind === 'lookup' && look && !afterLookup) {
+      const v = ta.value;
+      Promise.all(se.names.map(n => look.fetch(n))).then(() => {
+        const t = taRef.current;
+        if (t && t.value === v && t.selectionStart === caret && t.selectionEnd === caret
+            && qhCmHasFocus(t)) refreshAC(t, true, force);
+      });
+    }
+    // After `alias.`, the columns of the table that the alias names (see
+    // qhAliasColumns). A relation the catalog does not list is asked about
+    // once. Anything else falls back to the normal list below.
+    const peek = look ? look.peek : null;
+    const known = (afterLookup && peek) ? (n) => { const c = peek(n); return c === undefined ? null : c; } : peek;
+    const al = atVar ? null : sh(qhAliasColumns(vt, vc, sch, engineId, known));
+    if (al && al.kind === 'ready') {
+      const p = posAt(ta, al.start);
+      setAc({ items: al.items, idx: Math.max(0, al.items.findIndex(it => !it.header)), top: p.top, lineTop: p.lineTop,
+              left: p.left, start: al.start, end: al.end, cols: true, slot: al.slot, qual: al.qual, checked: [] });
+      return;
+    }
+    if (al && al.kind === 'lookup' && look && !afterLookup) {
+      const v = ta.value;
+      Promise.all(al.names.map(n => look.fetch(n))).then(() => {
+        const t = taRef.current;
+        if (t && t.value === v && t.selectionStart === caret && t.selectionEnd === caret
+            && qhCmHasFocus(t)) refreshAC(t, true, force);
+      }, () => {});
+    }
+    const s = qhBuildSuggest(ta.value, caret, sch, engineId, force ? { force: true } : undefined);
+    // JOIN suggestions (qhJoinSuggestions, qhJoinOnSuggestions) come first,
+    // then the normal list. They open on a typed letter or Ctrl+Space only, so
+    // Enter right after `JOIN ` or `ON ` still starts a new line.
+    const typedWord = /[A-Za-z_][A-Za-z0-9_]*$/.test(vt.slice(0, vc));
+    const js = ((typedWord || force) && !atVar)
+      ? sh(qhJoinSuggestions(vt, vc, sch, engineId, qhAliasRules(qhAliasOptsLoad().rules)) || qhJoinOnSuggestions(vt, vc, sch, engineId))
+      : null;
+    if (js) {
+      const p = posAt(ta, js.start);
+      setAc({ items: js.items.concat(s ? s.items : []), idx: 0, top: p.top, lineTop: p.lineTop, left: p.left,
+              start: js.start, end: js.end });
+      return;
+    }
+    // A list that only repeats the typed word adds nothing, and while it is
+    // open it hides the wavy lines. Ctrl+Space still opens it.
+    if (!s || (!force && qhListAddsNothing(s.items, ta.value.slice(s.start, s.end)))) { setAc(null); return; }
+    const p = posAt(ta, s.start);
+    setAc({ items: s.items, idx: 0, top: p.top, lineTop: p.lineTop, left: p.left, start: s.start, end: s.end });
+  };
+
+  const accept = (item) => {
+    const ta = taRef.current;
+    // Checked columns (Devart A13) go in together, in check order. After a
+    // typed `t.`, each one gets the qualifier.
+    if (ac && ac.cols && ac.checked && ac.checked.length) {
+      const q = ac.qual || '';
+      const from = q ? ac.slot : ac.start;
+      const text = ac.checked.map(c => (q ? q + '.' : '') + c.text).join(', ');
+      const nv = value.slice(0, from) + text + value.slice(ac.end);
+      const caret = from + text.length;
+      setAc(null);
+      commit(nv, 'complete', ta ? [ta.selectionStart, ta.selectionEnd] : null, [caret, caret]);
+      requestAnimationFrame(() => { if (ta) { ta.focus(); ta.selectionStart = ta.selectionEnd = caret; } });
+      return;
+    }
+    // The item may carry its own start: a qualified insert replaces the
+    // qualifier the user already typed rather than appending behind it.
+    const from = (item && typeof item.start === 'number') ? item.start : ac.start;
+    // A table after FROM or JOIN gets an alias (qhAutoAlias), unless the
+    // switch in Format options is off.
+    let text = item.text;
+    if (item.type === 'table') {
+      const ao = qhAliasOptsLoad();
+      const q = sch.qualify ? sch.qualify[item.label] : null;
+      const al = ao.auto ? qhAutoAlias(value, from, ac.end, item.label, engineId, qhAliasRules(ao.rules), q) : '';
+      if (al) text += ' ' + al;
+    }
+    // A template replaces past the caret too (`replaceEnd`).
+    const to = typeof item.replaceEnd === 'number' ? Math.max(item.replaceEnd, ac.end) : ac.end;
+    const caret = from + (typeof item.caretAt === 'number' ? item.caretAt : text.length);
+    setAc(null);
+    // A snippet says where its caret goes (caretAt). Everything else ends
+    // with the caret after the text. Fields go first (insertWithStops).
+    if (item.stops && item.stops.length) { insertWithStops(from, to, text, item.stops, caret - from); return; }
+    const nv = value.slice(0, from) + text + value.slice(to);
+    commit(nv, 'complete', ta ? [ta.selectionStart, ta.selectionEnd] : null, [caret, caret]);
+    requestAnimationFrame(() => { if (ta) { ta.focus(); ta.selectionStart = ta.selectionEnd = caret; } });
+  };
+  // Put `text` over [from, to] and select its first field. `stops` and
+  // `caretAt` are offsets in `text`.
+  const insertWithStops = (from, to, text, stops, caretAt) => {
+    const ta = taRef.current;
+    const nv = value.slice(0, from) + text + value.slice(to);
+    const list = stops.map(([s0, e0]) => [from + s0, from + e0]);
+    commit(nv, 'complete', ta ? [ta.selectionStart, ta.selectionEnd] : null, list[0]);
+    setSes({ list, idx: 0, final: from + caretAt });
+    requestAnimationFrame(() => { if (ta) { ta.focus(); ta.setSelectionRange(list[0][0], list[0][1]); } });
+  };
+  // Tab and Shift+Tab: the next or the previous field. Tab on the last field
+  // puts the caret at the end and ends the fields.
+  const stepStop = (ta, dir) => {
+    const cur = sesRef.current;
+    const j = cur.idx + dir;
+    if (j >= cur.list.length) { setSes(null); ta.setSelectionRange(cur.final, cur.final); return; }
+    const k = Math.max(0, j);
+    setSes({ ...cur, idx: k });
+    ta.setSelectionRange(cur.list[k][0], cur.list[k][1]);
+  };
+
+  // The column list at the caret (see qhColumnList). With `slot`, only while the
+  // caret is still in that slot. With `ask`, it asks the server about the
+  // relations the catalog does not list, then opens the list again. It returns
+  // true when it handled the key.
+  const showColumns = (ta, slot, ask) => {
+    const caret = ta.selectionStart;
+    const look = sch.columnLookup || null;
+    const peek = look ? look.peek : null;
+    // Inside a PostgreSQL routine body the list reads the body alone.
+    const cv = qhCodeView(ta.value, caret, engineId);
+    let cl = qhShiftList(qhColumnList(cv.text, cv.caret, sch, engineId, peek), cv.off);
+    if (cl && cl.kind === 'lookup') {
+      if (ask) {
+        const v = ta.value;
+        Promise.all(cl.names.map(n => look.fetch(n))).then(() => {
+          const t = taRef.current;
+          if (t && t.value === v && t.selectionStart === caret && t.selectionEnd === caret
+              && qhCmHasFocus(t) && !multiSel() && openRef.current) openRef.current(t, true);
+        }, () => {});
+        setAc(null);
+        return true;
+      }
+      // Not asked again: a relation nobody knows lists nothing.
+      cl = qhShiftList(qhColumnList(cv.text, cv.caret, sch, engineId, (n) => { const c = peek(n); return c === undefined ? null : c; }), cv.off);
+    }
+    if (!cl || cl.kind !== 'ready' || !cl.count) return false;
+    if (slot != null && cl.slot !== slot) return false;
+    const p = posAt(ta, cl.start);
+    // The checked columns (Devart A13) stay while the caret stays in the slot,
+    // also when typing filters them out of view.
+    setAc(prev => ({ items: cl.items, idx: Math.max(0, cl.items.findIndex(it => !it.header)), top: p.top, lineTop: p.lineTop,
+            left: p.left, start: cl.start, end: cl.end, cols: true, slot: cl.slot, qual: cl.qual,
+            checked: (prev && prev.cols && prev.slot === cl.slot && prev.checked) ? prev.checked : [] }));
+    return true;
+  };
+  // Check or uncheck a row of the column list. The order of the checks is the
+  // order of the insert.
+  const toggleCheck = (it) => {
+    if (!it || it.header) return;
+    setAc(a => {
+      if (!a || !a.cols) return a;
+      const on = (a.checked || []).some(c => c.key === it.key);
+      return { ...a, checked: on ? a.checked.filter(c => c.key !== it.key) : (a.checked || []).concat({ key: it.key, text: it.text }) };
+    });
+  };
+  // Ctrl+Space: the column list in a column position, else the normal list for
+  // the caret, also with nothing typed.
+  const openAC = (ta, afterLookup) => {
+    if (ta.selectionStart !== ta.selectionEnd) { setAc(null); return; }
+    // After `INSERT INTO t`, `UPDATE t`, `EXEC p` or `CALL p`: the template
+    // (qhStatementTemplate), then the normal list.
+    const tp = qhStatementTemplate(ta.value, ta.selectionStart, sch, engineId, sch.columnLookup ? sch.columnLookup.peek : null);
+    if (tp) {
+      const s = qhBuildSuggest(ta.value, ta.selectionStart, sch, engineId, { force: true });
+      const p = posAt(ta, ta.selectionStart);
+      setAc({ items: [qhTemplateItem(tp)].concat(s ? s.items : []), idx: 0, top: p.top, lineTop: p.lineTop,
+              left: p.left, start: s ? s.start : ta.selectionStart, end: ta.selectionStart });
+      return;
+    }
+    // After GROUP BY: the select list's columns with no aggregate, in one row
+    // (qhGroupByFill), then the normal list. Ctrl+Space only, so Enter after
+    // `GROUP BY ` still starts a new line.
+    const gb = qhGroupByFill(ta.value, ta.selectionStart);
+    if (gb) {
+      const s = qhBuildSuggest(ta.value, ta.selectionStart, sch, engineId, { force: true });
+      const p = posAt(ta, gb.start);
+      setAc({ items: [qhGroupByItem(gb)].concat(s ? s.items : []), idx: 0, top: p.top, lineTop: p.lineTop,
+              left: p.left, start: gb.start, end: gb.end });
+      return;
+    }
+    if (showColumns(ta, null, !afterLookup)) return;
+    refreshAC(ta, false, true);
+  };
+  openRef.current = openAC;
+
+  // Ctrl+C / Ctrl+X with nothing selected act on the caret's whole line,
+  // newline included — VS Code's behaviour, and the thing people miss most
+  // when a textarea stands in for an editor (the browser's own answer is to
+  // copy nothing at all).
+  const lineClip = (e, cut) => {
+    const ta = e.target, v = ta.value, caret = ta.selectionStart;
+    const st = v.lastIndexOf('\n', caret - 1) + 1;
+    let en = v.indexOf('\n', caret);
+    const trailing = en >= 0;               // false only on the very last line
+    if (!trailing) en = v.length;
+    // Always hand over a newline-terminated string: that is what makes the
+    // paste land as its own line, and it is what marks this as a line copy.
+    const text = v.slice(st, en) + '\n';
+    e.preventDefault();
+    qhCopyText(text);
+    qhLineClip = text;
+    if (!cut) return;
+    // Removing a line means removing its newline too, otherwise a blank line
+    // is left behind. On the last line there is no trailing newline to take,
+    // so take the PRECEDING one instead — same as VS Code.
+    const rest = trailing ? v.slice(0, st) + v.slice(en + 1)
+                          : v.slice(0, Math.max(0, st - 1));
+    const col = caret - st;
+    // Keep the column, clamped to whatever line now sits under the caret.
+    const base = trailing ? Math.min(st, rest.length)
+                          : rest.lastIndexOf('\n') + 1;
+    let lineEnd = rest.indexOf('\n', base);
+    if (lineEnd < 0) lineEnd = rest.length;
+    const next = Math.min(base + col, lineEnd);
+    setAc(null);
+    commit(rest, 'cut-line', [caret, caret], [next, next]);
+    requestAnimationFrame(() => { ta.selectionStart = ta.selectionEnd = next; });
+  };
+
+  // A line-shaped clipboard pastes ABOVE the caret's line and leaves the caret
+  // on its own text, which has simply moved down a row.
+  const onPaste = (e) => {
+    const txt = e.clipboardData && e.clipboardData.getData('text/plain');
+    const ta = e.target;
+    if (!txt || txt !== qhLineClip) return;                  // not our line copy
+    if (ta.selectionStart !== ta.selectionEnd) return;       // replacing a selection
+    e.preventDefault();
+    const v = ta.value, caret = ta.selectionStart;
+    const st = v.lastIndexOf('\n', caret - 1) + 1;
+    const next = caret + txt.length;
+    setAc(null);
+    commit(v.slice(0, st) + txt + v.slice(st), 'paste-line', [caret, caret], [next, next]);
+    requestAnimationFrame(() => { ta.selectionStart = ta.selectionEnd = next; });
+  };
+
+  // Format SQL. The key (Shift+Alt+F) and the tab-bar button both come here. The
+  // selection if there is one, else the whole text. One undo step. A missing
+  // formatter, a failure or an unchanged text changes nothing. The textarea keeps
+  // its selection when it loses focus, so a click on the button still formats
+  // the part that you selected. A selection keeps its white space before and
+  // after (qhFormatSelection), so a selected line keeps its line break.
+  const formatNow = () => {
+    const ta = taRef.current;
+    if (!ta) return;
+    const s = ta.selectionStart, en = ta.selectionEnd, part = s !== en;
+    const src = part ? value.slice(s, en) : value;
+    const r = !part ? null : typeof qhFormatSelection === 'function' ? qhFormatSelection(src, engineId) : null;
+    const out = part ? (r ? r.text : null) : typeof qhFormatSql === 'function' ? qhFormatSql(src, engineId) : null;
+    if (out == null || out === src) return;
+    const next = part ? value.slice(0, s) + out + value.slice(en) : out;
+    const end = part ? s + r.bodyEnd : out.length;
+    restoreSel.current = { text: next, sel: [end, end] };
+    commit(next, 'format', [s, en], [end, end]);
+  };
+
+  // Add the missing semicolons (qhAddSemicolons, `Shift+Alt+;`): the selection
+  // if there is one, else the whole text. One undo step. The caret keeps its
+  // place in the text. A selection stays on the changed text.
+  const addSemicolonsNow = () => {
+    const ta = taRef.current;
+    if (!ta) return;
+    const s = ta.selectionStart, en = ta.selectionEnd, part = s !== en;
+    const r = qhAddSemicolons(part ? value.slice(s, en) : value, engineId);
+    if (!r) return;
+    const next = part ? value.slice(0, s) + r.text + value.slice(en) : r.text;
+    const c = s + r.at.filter(x => x <= s).length;
+    const sel = part ? [s, s + r.text.length] : [c, c];
+    restoreSel.current = { text: next, sel };
+    commit(next, 'semicolons', [s, en], sel);
+  };
+
+  // Expand every select-list * (qhExpandAllStars, Shift+Alt+E): the selection
+  // if there is one, else the whole text. A relation the catalog does not list
+  // is asked about first. Nothing changes when the text changed while the
+  // answer was on its way. One undo step.
+  // Cmd/Ctrl+B or Cmd/Ctrl+click: go to the definition of the name at the
+  // caret (qhDefinitionAt). F12 belongs to the browser.
+  const goToDefinition = (ta) => {
+    const d = qhDefinitionAt(ta.value, ta.selectionStart, engineId);
+    if (!d) { if (onNotice) onNotice('Put the caret on an alias, a CTE or an object name.'); return; }
+    if (d.kind === 'none') { if (onNotice) onNotice(d.message); return; }
+    if (d.kind === 'text') { setAc(null); ta.focus(); ta.setSelectionRange(d.start, d.end); reveal(ta, d.start); return; }
+    if (onRevealObject) onRevealObject(d.name);
+  };
+  // Shift+F6: open the rename box for the alias at the caret.
+  const renameOpen = () => {
+    const ta = taRef.current;
+    if (!ta) return;
+    const c = ta.selectionStart;
+    const p = posAt(ta, c);
+    const at = qhAliasAt(ta.value, c);
+    if (!at || at.error) { setRen({ error: at ? at.error : 'Put the caret on a table alias.', top: p.top, left: p.left }); return; }
+    setRen({ name: at.name, count: at.places.length, caret: c, value: at.name, error: null, top: p.top, left: p.left });
+  };
+  const renameClose = () => {
+    setRen(null);
+    const ta = taRef.current;
+    if (ta) ta.focus();
+  };
+  // Enter in the rename box: one edit for every place, one undo step.
+  const renameApply = () => {
+    const ta = taRef.current;
+    if (!ta || !ren || !ren.name) return;
+    const r = qhRenameAlias(ta.value, ren.caret, ren.value, engineId);
+    if (r.error) { setRen(x => ({ ...x, error: r.error })); return; }
+    const a = ta.selectionStart, b = ta.selectionEnd;
+    const out = qhApplyEdits(ta.value, r.edits, ren.caret);
+    const sel = [out.caret, out.caret];
+    restoreSel.current = { text: out.text, sel };
+    setRen(null);
+    commit(out.text, 'rename', [a, b], sel);
+    ta.focus();
+  };
+  // Shift+Alt+Q: qualify the names of the selection, or of the whole text.
+  const qualifyNow = () => {
+    const ta = taRef.current;
+    if (!ta) return;
+    const v0 = ta.value, a = ta.selectionStart, b = ta.selectionEnd;
+    const range = a !== b ? [a, b] : null;
+    const r = qhQualifyNames(v0, sch, engineId, range);
+    const left = r.twice.length ? ' ' + (r.twice.length === 1 ? r.twice[0] + ' is' : r.twice.join(', ') + ' are') + ' in two tables: left as typed.' : '';
+    if (!r.edits.length) { if (onNotice) onNotice('No name to qualify.' + left); return; }
+    const out = qhApplyEdits(v0, r.edits, b);
+    const sel = range ? [a, out.caret] : [out.caret, out.caret];
+    restoreSel.current = { text: out.text, sel };
+    commit(out.text, 'qualify', [a, b], sel);
+    const what = [r.tables ? r.tables + (r.tables === 1 ? ' table' : ' tables') : '', r.columns ? r.columns + (r.columns === 1 ? ' column' : ' columns') : ''].filter(Boolean).join(' and ');
+    if (onNotice) onNotice('Qualified ' + what + '.' + left);
+  };
+
+  const expandAllNow = async () => {
+    const ta = taRef.current;
+    if (!ta) return;
+    const look = sch.columnLookup || null;
+    const v0 = ta.value, a = ta.selectionStart, b = ta.selectionEnd;
+    const range = a !== b ? [a, b] : null;
+    let r = qhExpandAllStars(v0, sch, engineId, look ? look.peek : null, range);
+    if (r.names.length && look) {
+      await Promise.all(r.names.map(n => Promise.resolve(look.fetch(n)).catch(() => null)));
+      const t = taRef.current;
+      if (!t || t.value !== v0) return;
+      r = qhExpandAllStars(v0, sch, engineId, (n) => { const c = look.peek(n); return c === undefined ? null : c; }, range);
+    }
+    if (!r.edits.length) return;
+    const out = qhApplyEdits(v0, r.edits, b);
+    const sel = range ? [a, out.caret] : [out.caret, out.caret];
+    restoreSel.current = { text: out.text, sel };
+    commit(out.text, 'expand-all', [a, b], sel);
+  };
+
+  // Scroll the textarea so that offset `pos` is in view. A textarea follows a
+  // caret that a key moved, not one that code moved. 14 and 16 are the
+  // textarea's padding.
+  // CodeMirror scrolls: the same margins as the textarea engine.
+  const reveal = (ta, pos) => {
+    const view = viewRef.current;
+    if (view) {
+      const n = Math.max(0, Math.min(pos, view.state.doc.length));
+      view.dispatch({ effects: kit.EditorView.scrollIntoView(n, { y: 'nearest', yMargin: 28, xMargin: 32 }) });
+    }
+    sync();
+  };
+  const jumpTo = (ta, pos) => {
+    setAc(null);
+    ta.setSelectionRange(pos, pos);
+    reveal(ta, pos);
+  };
+
+  const onKey = (e) => {
+    // Any key hides the hover card, Escape too. The key still does its own work.
+    if (hover || hoverTimer.current) hideHover();
+    // Undo / redo. The letter is read from e.key, the one printed on the
+    // user's layout; e.code only when e.key is not a Latin letter, so a
+    // Cyrillic or Greek layout still undoes. Ctrl+Y is left alone on a Mac,
+    // where ⌘Y is the browser's History and Ctrl+Y a text-field yank.
+    if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+      const k = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase()
+        : e.code === 'KeyZ' ? 'z' : e.code === 'KeyY' ? 'y' : '';
+      if (k === 'z') { e.preventDefault(); step(e.shiftKey ? 1 : -1); return; }
+      if (k === 'y' && e.ctrlKey && !e.metaKey && !e.shiftKey && !QH_EDITOR_MAC) { e.preventDefault(); step(1); return; }
+    }
+    // More than one range (PR-3): typing, delete, paste, cut and copy go to
+    // CodeMirror, which works on every range. So the line copy, wrap,
+    // auto-pair and the pair Backspace stand down (`multi` below). Tab types
+    // two spaces at every range. Ctrl+Space opens no list. The other
+    // commands use the main range, and their edit leaves one range.
+    const multi = multiSel();
+    if (multi && e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault(); setAc(null);
+      const view = viewRef.current;
+      view.dispatch(view.state.replaceSelection('  '), { scrollIntoView: true, userEvent: 'input', annotations: kit.kindAnn.of('indent') });
+      return;
+    }
+    if (multi && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === ' ' || e.code === 'Space')) {
+      e.preventDefault(); setAc(null);
+      return;
+    }
+    if (!multi && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey
+        && (e.key === 'c' || e.key === 'C' || e.key === 'x' || e.key === 'X')
+        && e.target.selectionStart === e.target.selectionEnd) {
+      lineClip(e, e.key === 'x' || e.key === 'X');
+      return;
+    }
+    // Format SQL: Shift+Alt+F. e.code, not e.key: Alt changes e.key on a Mac.
+    // The selection if there is one, else the whole text. One undo step. A
+    // missing formatter, a failure or an unchanged text changes nothing.
+    if (e.shiftKey && e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyF') {
+      e.preventDefault(); setAc(null);
+      formatNow();
+      return;
+    }
+    // Rename the alias at the caret: Shift+F6. F2 renames the tab.
+    if (e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'F6') {
+      e.preventDefault(); setAc(null);
+      renameOpen();
+      return;
+    }
+    // Go to definition: Cmd/Ctrl+B.
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.code === 'KeyB') {
+      e.preventDefault();
+      goToDefinition(e.target);
+      return;
+    }
+    // The CREATE script of the object at the caret, in a new tab: Shift+Alt+D.
+    if (e.shiftKey && e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyD') {
+      e.preventDefault(); setAc(null);
+      const nm = qhObjectNameAt(e.target.value, e.target.selectionStart, engineId);
+      if (!nm) { if (onNotice) onNotice('Put the caret on a table, view, function or procedure name.'); }
+      else if (onScriptCreate) onScriptCreate(nm);
+      return;
+    }
+    // Qualify the table and column names: Shift+Alt+Q (e.code, for the Mac).
+    if (e.shiftKey && e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyQ') {
+      e.preventDefault(); setAc(null);
+      qualifyNow();
+      return;
+    }
+    // Expand every select-list * of the text, or of the selection: Shift+Alt+E.
+    if (e.shiftKey && e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyE') {
+      e.preventDefault(); setAc(null);
+      expandAllNow();
+      return;
+    }
+    // Add the missing semicolons: `Shift+Alt+;` (e.code, for the Mac reason above).
+    if (e.shiftKey && e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'Semicolon') {
+      e.preventDefault(); setAc(null);
+      addSemicolonsNow();
+      return;
+    }
+    // ( ' " [ or ` over a selection wraps it (qhWrapSelection). AltGr, which
+    // types [ on many layouts, reports Ctrl and Alt together, so only Ctrl
+    // without Alt and Cmd are left out.
+    if (!multi && !e.metaKey && !(e.ctrlKey && !e.altKey) && !e.isComposing) {
+      const ta = e.target, a = ta.selectionStart, b = ta.selectionEnd;
+      const r = a !== b && !fieldSel(ta) ? qhWrapSelection(value, a, b, e.key) : null;
+      if (r) {
+        e.preventDefault(); setAc(null);
+        restoreSel.current = { text: r.value, sel: r.sel };
+        commit(r.value, 'wrap', [a, b], r.sel);
+        return;
+      }
+      // With no selection: ( [ ' " or ` closes itself, the caret steps over the
+      // closing mark at the caret (qhAutoPair), and Backspace in an empty pair
+      // removes both (qhPairBackspace). Each is one typing step for undo.
+      if (a === b && !fieldSel(ta) && e.key.length === 1) {
+        const p = qhAutoPair(value, a, e.key, engineId);
+        if (p) {
+          e.preventDefault(); setAc(null);
+          if (p.value === value) ta.setSelectionRange(p.sel[0], p.sel[1]);
+          else { restoreSel.current = { text: p.value, sel: p.sel }; commit(p.value, 'type', [a, a], p.sel); }
+          const opened = e.key === '(';
+          requestAnimationFrame(() => {
+            const t = taRef.current;
+            if (t && qhCmHasFocus(t)) { refreshAC(t); updateSig(t, opened); }
+          });
+          return;
+        }
+      }
+      if (a === b && !fieldSel(ta) && e.key === 'Backspace' && !e.altKey && !e.shiftKey && !e.ctrlKey) {
+        const p = qhPairBackspace(value, a, engineId);
+        if (p) {
+          e.preventDefault(); setAc(null);
+          restoreSel.current = { text: p.value, sel: p.sel };
+          commit(p.value, 'back', [a, a], p.sel);
+          return;
+        }
+      }
+    }
+    // Alt+Up / Alt+Down move the caret's line, or the lines of the selection
+    // (qhMoveLines). The selection moves with the text. One undo step each.
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault(); setAc(null);
+      const ta = e.target, a = ta.selectionStart, b = ta.selectionEnd;
+      const r = qhMoveLines(value, a, b, e.key === 'ArrowUp' ? -1 : 1);
+      if (!r) return;
+      restoreSel.current = { text: r.value, sel: r.sel };
+      commit(r.value, 'move-line', [a, b], r.sel);
+      requestAnimationFrame(() => { const t = taRef.current; if (t) reveal(t, r.sel[1]); });
+      return;
+    }
+    // Ctrl+/ (Cmd+/ on macOS) comments or uncomments the touched lines with
+    // `-- ` (qhToggleLineComment). The selection stays on the same lines.
+    // One undo step. A layout that types `/` with Shift (Turkish Q: Shift+7)
+    // still matches on the key. The physical US slash key matches without Shift.
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === '/' || (e.code === 'Slash' && !e.shiftKey))) {
+      e.preventDefault(); setAc(null);
+      const ta = e.target, a = ta.selectionStart, b = ta.selectionEnd;
+      const r = qhToggleLineComment(value, a, b);
+      if (r.text === value) return;
+      restoreSel.current = { text: r.text, sel: [r.selStart, r.selEnd] };
+      commit(r.text, 'comment', [a, b], [r.selStart, r.selEnd]);
+      return;
+    }
+    // Alt+PageUp / Alt+PageDown: the start of the previous or the next
+    // statement (qhStatementJump). Statements without `;` count too.
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key === 'PageUp' || e.key === 'PageDown')) {
+      e.preventDefault();
+      const ta = e.target, up = e.key === 'PageUp';
+      const pos = qhStatementJump(ta.value, up ? ta.selectionStart : ta.selectionEnd, up ? -1 : 1, engineId);
+      if (pos != null) jumpTo(ta, pos);
+      return;
+    }
+    // Shift+F12, or Ctrl/Cmd+Shift+\: the mate of the bracket, CASE, BEGIN or
+    // END at the caret, else the end of the pair around it (qhPairJump).
+    // e.code for the backslash: its character differs between layouts.
+    if ((e.key === 'F12' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey)
+        || ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.code === 'Backslash')) {
+      e.preventDefault();
+      const ta = e.target, pos = qhPairJump(ta.value, ta.selectionStart);
+      if (pos != null) jumpTo(ta, pos);
+      return;
+    }
+    if (e.key === 'F5') { e.preventDefault(); setAc(null); onRun && onRun(); return; }
+    // Select the statement at the caret: Shift+Alt+S. It runs nothing. e.code,
+    // not e.key, for the same Mac reason as Format SQL.
+    if (e.shiftKey && e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyS') {
+      e.preventDefault(); setAc(null);
+      const ta = e.target, r = (blankStop ? qhStatementAtBlank : qhStatementAt)(ta.value, ta.selectionStart);
+      if (r) ta.setSelectionRange(r.start, r.end);
+      return;
+    }
+    // Shift+F8 runs from the top of the text to the end of the statement at
+    // the caret (qhToCaretRange). It selects that part first, as F8 does, so
+    // the person sees what runs. With a selection, the end of the selection
+    // is the caret.
+    if (e.key === 'F8' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault(); setAc(null);
+      const ta = e.target, r = qhToCaretRange(ta.value, ta.selectionEnd, engineId);
+      if (!r) return;
+      ta.setSelectionRange(r.start, r.end);
+      onRunSelection && onRunSelection(ta.value.slice(r.start, r.end));
+      return;
+    }
+    // F8 runs the selection. With no selection it runs the statement at the
+    // caret (see qhStatementAt) and selects it first, so the person sees what
+    // runs. A caret in a part with no SQL does nothing. With the blank-line
+    // setting on, a blank line also ends the statement (qhStatementAtBlank).
+    if (e.key === 'F8') {
+      e.preventDefault(); setAc(null);
+      const ta = e.target, s = fieldSel(ta) ? '' : ta.value.slice(ta.selectionStart, ta.selectionEnd);
+      if (s.trim()) { onRunSelection && onRunSelection(s); return; }
+      const r = (blankStop ? qhStatementAtBlank : qhStatementAt)(ta.value, ta.selectionStart);
+      if (!r) return;
+      ta.setSelectionRange(r.start, r.end);
+      onRunSelection && onRunSelection(ta.value.slice(r.start, r.end));
+      return;
+    }
+    // Ctrl+Shift+Space shows the parameter info of the call at the caret.
+    if (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && (e.key === ' ' || e.code === 'Space')) {
+      e.preventDefault();
+      updateSig(e.target, true);
+      return;
+    }
+    // Ctrl+Space opens the list at the caret. Ctrl on every OS, the Mac too.
+    // In an open column list it checks or unchecks the highlighted row. A
+    // plain Space still types a space.
+    if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === ' ' || e.code === 'Space')) {
+      e.preventDefault();
+      if (ac && ac.cols && ac.items[ac.idx] && !ac.items[ac.idx].header) { toggleCheck(ac.items[ac.idx]); return; }
+      openAC(e.target);
+      return;
+    }
+    if (ac && ac.items.length) {
+      // Group headers of the column list are skipped.
+      if (e.key === 'ArrowDown') { e.preventDefault(); setAc(a => ({ ...a, idx: qhAcStep(a.items, a.idx, 1) })); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setAc(a => ({ ...a, idx: qhAcStep(a.items, a.idx, -1) })); return; }
+      if ((e.key === 'PageDown' || e.key === 'PageUp') && !e.altKey) {
+        e.preventDefault();
+        setAc(a => ({ ...a, idx: qhAcPage(a.items, a.idx, e.key === 'PageDown' ? 1 : -1, QH_AC_PAGE) }));
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        const it = ac.items[ac.idx];
+        // Exact matches are listed so you can see the object exists, but
+        // "completing" one replaces the token with itself. Don't swallow the
+        // keystroke for a no-op: close the popup and let Enter make a newline
+        // / Tab indent, as it would with no popup open.
+        const itFrom = (it && typeof it.start === 'number') ? it.start : ac.start;
+        if ((ac.checked && ac.checked.length) || !(it && value.slice(itFrom, ac.end) === it.text)) {
+          e.preventDefault(); accept(it); return;
+        }
+        setAc(null);
+      }
+      if (e.key === 'Escape') { e.preventDefault(); setAc(null); return; }
+    }
+    // The parameter info box: Escape closes it. With more than one signature,
+    // Up and Down pick the signature, as in VS Code. With one, they move the caret.
+    if (sig) {
+      if (e.key === 'Escape') { e.preventDefault(); setSig(null); sigArm.current = null; return; }
+      if (sig.list.length > 1 && (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+          && !e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault(); stepSig(e.key === 'ArrowDown' ? 1 : -1); return;
+      }
+    }
+    if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey
+        && e.target.selectionStart === e.target.selectionEnd) {
+      const tp = qhStatementTemplate(e.target.value, e.target.selectionStart, sch, engineId, sch.columnLookup ? sch.columnLookup.peek : null);
+      if (tp) { e.preventDefault(); setAc(null); insertWithStops(tp.start, tp.end, tp.text, tp.stops, tp.caretAt); return; }
+    }
+    if (e.key === 'Tab' && sesRef.current && !e.altKey && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault();
+      setAc(null);
+      stepStop(e.target, e.shiftKey ? -1 : 1);
+      return;
+    }
+    if (e.key === 'Escape' && sesRef.current) { setSes(null); return; }
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const ta = e.target, s = ta.selectionStart, en = ta.selectionEnd;
+      // Shift+Tab outdents the touched lines. Tab on a block selection indents
+      // the lines (qhSelectionIsBlock). One undo step each. Tab with no
+      // selection or inside one line types two spaces, as before.
+      if (e.shiftKey || qhSelectionIsBlock(value, s, en)) {
+        const r = e.shiftKey ? qhOutdentLines(value, s, en) : qhIndentLines(value, s, en);
+        if (r.text === value) return;
+        setAc(null);
+        restoreSel.current = { text: r.text, sel: [r.selStart, r.selEnd] };
+        commit(r.text, e.shiftKey ? 'outdent' : 'indent', [s, en], [r.selStart, r.selEnd]);
+        return;
+      }
+      commit(value.slice(0, s) + '  ' + value.slice(en), 'indent', [s, en], [s + 2, s + 2]);
+      requestAnimationFrame(() => { ta.selectionStart = ta.selectionEnd = s + 2; });
+    } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault(); setAc(null); onRun && onRun();
+    }
+  };
+
+  // The view's update listener. It does what the textarea's onChange did for
+  // an edit that the person made (typing, a CodeMirror key, a paste, a cut):
+  // the fields, the undo history, the marks, onChange, the list and the
+  // parameter info. An edit from commit() only goes to onChange. The parent's
+  // own text goes nowhere. A selection change sends a `select` event on the
+  // content node, as a textarea does, for the listeners above. A textarea
+  // QUEUES that event, so it comes in a later task: the parent has seen the
+  // new text by then. This does the same, one event for a burst of changes.
+  const selTimer = React.useRef(null);
+  React.useEffect(() => () => clearTimeout(selTimer.current), []);
+  // With a split (PR-4), only the primary view records an edit and calls
+  // onChange: an edit in the second view reaches it through the relay, with
+  // the second view's selection and undo kind in `syncAnn`. The selection
+  // part (the `select` event) runs for the focused pane only.
+  const onCmUpdate = (u) => {
+    const ta = taRef.current;
+    if (!ta) return;
+    if (u.docChanged && u.view === mainRef.current) {
+      const tr = u.transactions.find(t => t.docChanged);
+      const tag = tr.annotation(kit.own);
+      const sync = tr.annotation(kit.syncAnn);
+      const fromPeer = !!(sync && sync.before);
+      const next = u.state.doc.toString();
+      if (tag === 'own') { sentRef.current.push(next); onChange(next); }
+      else if (tag !== 'external') {
+        const kind = fromPeer && sync.kind ? sync.kind : kit.kindOf(tr, lastKeyRef.current);
+        const sb0 = u.startState.selection.main, sa0 = u.state.selection.main;
+        const before = fromPeer ? sync.before : [sb0.from, sb0.to];
+        const after = fromPeer ? sync.after : [sa0.from, sa0.to];
+        const prev = u.startState.doc.toString();
+        let typed = null;
+        tr.changes.iterChanges((fa, ta0, fb, tb, ins) => { typed = ins.toString(); });
+        // An edit at more than one range (PR-3) ends the snippet fields: they
+        // follow one range. It is one step in the classic history, with the
+        // main range before and after it.
+        const many = fromPeer ? sync.many : (u.state.selection.ranges.length > 1 || u.startState.selection.ranges.length > 1);
+        if (sesRef.current) setSes(many ? null : qhStopsAfterEdit(sesRef.current, prev, next, before));
+        qhUndoRecord(qhUndoDoc(histKey, prev), next, { kind, before, after });
+        ownVal.current = next;
+        issueEdit(kind);
+        sentRef.current.push(next);
+        onChange(next);
+        // A replace from the find panel opens no list: the focus is in the panel.
+        // With more than one range, refreshAC and updateSig keep both shut.
+        // The focused pane shows the list only when it has the new text: a
+        // replace in the other pane's find panel reaches it after this.
+        if (kind === 'replace' || kind === 'replace-all' || ta.value !== next) setAc(null);
+        else {
+          refreshAC(ta);
+          updateSig(ta, kind === 'type' && (typed === '(' || typed === ','));
+        }
+      }
+    }
+    if (u.view !== viewRef.current) return;
+    // A second range (Ctrl+Alt+Down, Ctrl+D, Alt+drag) shuts an open list and
+    // the parameter info.
+    if (u.selectionSet && u.state.selection.ranges.length > 1) {
+      if (acNow.current) setAc(null);
+      setSig(null); sigArm.current = null;
+    }
+    if ((u.docChanged || u.selectionSet) && !selTimer.current) {
+      const dom = u.view.contentDOM, W = dom.ownerDocument.defaultView;
+      selTimer.current = setTimeout(() => {
+        selTimer.current = null;
+        if (dom.isConnected) dom.dispatchEvent(new W.Event('select'));
+      }, 0);
+    }
+  };
+  // This render's handlers for the extensions (qhCmKit). The keys and the
+  // paste see an event whose target is the facade, as on the textarea. The
+  // view of the event becomes the focused pane first (split editor, PR-4).
+  hooks.current = {
+    activate: (view) => activate(view),
+    keydown: (e, view) => { activate(view); lastKeyRef.current = e.key; const ta = taRef.current; if (ta) onKey(qhCmEvent(e, ta)); },
+    // With more than one range CodeMirror pastes at every range (PR-3).
+    paste: (e, view) => { activate(view); const ta = taRef.current; if (ta && !multiSel()) onPaste(qhCmEvent(e, ta)); },
+    drop: (e, view) => { activate(view); if (taRef.current) onDrop(e); },
+    dragover: (e) => onDragOver(e),
+    dragleave: () => setDragOver(false),
+    update: onCmUpdate,
+  };
+
+  // Fit the portalled menu to the viewport, before paint. No dependency array:
+  // every render re-applies the JSX anchor (`top`/`left` from `ac`), so the
+  // correction has to run just as often — an idx change would otherwise repaint
+  // the list at the uncorrected anchor.
+  React.useLayoutEffect(() => {
+    const el = acRef.current;
+    if (!el || !ac || !ac.items.length) return;
+    const h = el.offsetHeight, w = el.offsetWidth;
+    let top = ac.top, left = ac.left;
+    // Open upwards when the list would run off the bottom — a short editor pane
+    // over a tall results panel never has room below the last line.
+    if (top + h > window.innerHeight - 8) {
+      const up = ac.lineTop - h - 4;
+      top = up >= 8 ? up : Math.max(8, window.innerHeight - 8 - h);
+    }
+    left = Math.max(8, Math.min(left, window.innerWidth - w - 8));
+    el.style.top = top + 'px';
+    el.style.left = left + 'px';
+    // Keep the picked row in view, with its group header when it is the first row.
+    const hi = el.querySelector('.qh-ac-ed-opt.is-hi');
+    if (hi) {
+      const lead = hi.previousElementSibling;
+      const hiTop = (lead && lead.classList.contains('qh-ac-ed-group') ? lead : hi).offsetTop;
+      const hiBot = hi.offsetTop + hi.offsetHeight;
+      if (hiTop < el.scrollTop) el.scrollTop = hiTop;
+      else if (hiBot > el.scrollTop + el.clientHeight) el.scrollTop = hiBot - el.clientHeight;
+    }
+  });
+
+  // `fixed` detaches from the caret as soon as anything scrolls, so close.
+  // Capture phase to catch scrolling ancestors too; the list's own wheel
+  // scrolling and the textarea's (already handled by sync) are exempt.
+  React.useEffect(() => {
+    if (!ac) return;
+    const close = (e) => {
+      // A resize event's target is `window`, which is not a Node — the guard has
+      // to be on the ARGUMENT, or `contains` throws and the handler never gets
+      // to the close it exists for.
+      const t = e && e.target;
+      if (t && t.nodeType === 1 && acRef.current && acRef.current.contains(t)) return;
+      if (t === taRef.current) return;
+      setAc(null);
+    };
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => { window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close); };
+  }, [!!ac]);
+
+  // The parameter info box sits above the caret line, so it does not cover the
+  // typing list below that line. With no room above, it goes below the line.
+  React.useLayoutEffect(() => {
+    const el = sigRef.current;
+    if (!el || !sig) return;
+    const h = el.offsetHeight, w = el.offsetWidth;
+    let top = sig.top - h - 4;
+    if (top < 8) top = sig.below + 2;
+    el.style.top = top + 'px';
+    el.style.left = Math.max(8, Math.min(sig.left, window.innerWidth - w - 8)) + 'px';
+  });
+  // A page scroll or a resize moves the caret away from the box: close it.
+  React.useEffect(() => {
+    if (!sig) return;
+    const close = (e) => {
+      const t = e && e.target;
+      if (t === taRef.current) return;
+      setSig(null);
+    };
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => { window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close); };
+  }, [!!sig]);
+
+  const issueList = Array.isArray(issues) ? issues : [];
+  const issuesOn = issuesShown && !ac && issueList.length > 0;
+  const issueHtml = React.useMemo(
+    () => (issueList.length ? qhMarkHtml(value, issueList, () => 'qh-issue') : ''), [value, issues]);
+  // Code-analysis findings (qhLint): the same layer, with a softer line. It
+  // hides while the person types, as the blocker line does.
+  const lintList = Array.isArray(lints) ? lints : [];
+  const lintsOn = issuesShown && !ac && lintList.length > 0;
+  const lintHtml = React.useMemo(
+    () => (lintList.length ? qhMarkHtml(value, lintList, r => 'qh-lint lv-' + r.level) : ''), [value, lints]);
+  const srText = issuesOn ? issueList.map(r => r.message).join(' ') : '';
+  // The overlay mounts only while it shows. It must start at the textarea's
+  // scroll position, or the line sits under the wrong word.
+  React.useLayoutEffect(() => {
+    const ta = taRef.current, el = issueRef.current;
+    if (ta && el) { el.scrollTop = ta.scrollTop; el.scrollLeft = ta.scrollLeft; }
+  }, [issuesOn, issueHtml]);
+  React.useLayoutEffect(() => {
+    const ta = taRef.current, el = lintRef.current;
+    if (ta && el) { el.scrollTop = ta.scrollTop; el.scrollLeft = ta.scrollLeft; }
+  }, [lintsOn, lintHtml]);
+
+  // A scroll of the view closes the popups and the hover card, as a scroll of
+  // the textarea did.
+  const scrollLive = React.useRef(null);
+  scrollLive.current = () => { sync(); if (hover || hoverTimer.current) hideHover(); };
+  React.useEffect(() => {
+    const onScroll = () => scrollLive.current();
+    const tas = paneTas();
+    tas.forEach(ta => ta.addEventListener('scroll', onScroll));
+    return () => tas.forEach(ta => ta.removeEventListener('scroll', onScroll));
+  }, [panes]);
+
+  // The caret marks (qhCaretMarks), as QhCaretMarks reads them for the
+  // textarea: 120 ms after the last move, only with the focus and no selection.
+  // With a split they show in the focused pane only.
+  const [cmAt, setCmAt] = React.useState(null);   // { c, v }
+  React.useEffect(() => {
+    const tas = paneTas();
+    if (!tas.length) return undefined;
+    let timer = null;
+    const read = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        const t = taRef.current;
+        const on = !!t && qhCmHasFocus(t) && t.selectionStart === t.selectionEnd;
+        setCmAt(on ? { c: t.selectionStart, v: t.value } : null);
+      }, 120);
+    };
+    const onDoc = () => { if (qhCmHasFocus(taRef.current)) read(); };
+    const evs = ['keyup', 'mouseup', 'input', 'focus', 'blur', 'select'];
+    tas.forEach(ta => evs.forEach(ev => ta.addEventListener(ev, read)));
+    document.addEventListener('selectionchange', onDoc);
+    return () => {
+      clearTimeout(timer);
+      tas.forEach(ta => evs.forEach(ev => ta.removeEventListener(ev, read)));
+      document.removeEventListener('selectionchange', onDoc);
+    };
+  }, [panes]);
+
+  // The mark layers: the textarea engine's overlays, drawn as marks in the
+  // text. Same rules for when each one shows. Only when the view shows
+  // `value`: a text that is ahead gets its marks on the next render.
+  // Each pane gets the layers. The caret marks go to the focused pane only.
+  const layerKey = React.useRef(new WeakMap());
+  React.useLayoutEffect(() => {
+    const ta = taRef.current;
+    if (!ta || ta.value !== value) return;
+    const n = value.length;
+    const caretList = (issuesShown && cmAt && cmAt.v === value && n <= QH_MARKS_MAX_TEXT) ? qhCaretMarks(value, cmAt.c, engineId) : [];
+    const want = {
+      caret: qhCmMarkRanges(n, caretList, r => 'qh-' + r.kind),
+      stop: ses && ses.list.length > 0
+        ? qhCmMarkRanges(n, ses.list.map(([a, b], i) => ({ start: a, end: b, cur: i === ses.idx })), r => 'qh-stop' + (r.cur ? ' is-cur' : ''))
+        : [],
+      lint: lintsOn ? qhCmMarkRanges(n, lintList, r => 'qh-lint lv-' + r.level) : [],
+      issue: issuesOn ? qhCmMarkRanges(n, issueList, () => 'qh-issue') : [],
+    };
+    for (const view of paneViews()) {
+      const w = view === viewRef.current ? want : { ...want, caret: [] };
+      const key = JSON.stringify(w), last = layerKey.current.get(view);
+      if (last && last.doc === view.state.doc && last.key === key) continue;
+      view.dispatch({ effects: QH_CM_LAYERS.map(name => kit.setLayer.of({ name, ranges: w[name] })), annotations: kit.own.of('marks') });
+      layerKey.current.set(view, { doc: view.state.doc, key });
+    }
+  });
+
+  // The balloon is a hover tooltip, not a menu: it goes when the pointer leaves
+  // the text (see tests/test_dropdown_dismiss.py for the menu rule).
+  const hideTip = () => setTip(null);
+  // Find the marked word under the pointer. The textarea sits on top of the
+  // overlay, so this test uses the rectangles of the marks.
+  // A blocker wins over a code-analysis finding on the same word.
+  const onIssueMove = (e, paneView) => {
+    // On CodeMirror the marks are in the content node of the pane under the pointer.
+    const pv = paneView || viewRef.current;
+    const cmHost = pv ? pv.contentDOM : null;
+    const layers = [[cmHost, 'mark.qh-issue', issueList, 'issue'], [cmHost, 'mark.qh-lint', lintList, 'lint']];
+    for (const [host, sel, list, kind] of layers) {
+      if (!host) continue;
+      const marks = host.querySelectorAll(sel);
+      for (let n = 0; n < marks.length; n++) {
+        const rs = marks[n].getClientRects();
+        for (let j = 0; j < rs.length; j++) {
+          const r = rs[j];
+          if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+            const i = Number(marks[n].getAttribute('data-i'));
+            if (!tip || tip.i !== i || tip.kind !== kind) setTip({ i, kind, lv: list[i].level, msg: list[i].message, rect: { top: rs[0].top, bottom: rs[0].bottom, left: rs[0].left } });
+            return;
+          }
+        }
+      }
+    }
+    if (tip) setTip(null);
+  };
+
+  // The balloon is `fixed`, so it closes on scroll and resize like the list.
+  React.useEffect(() => {
+    if (!tip) return undefined;
+    const close = () => setTip(null);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => { window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close); };
+  }, [!!tip]);
+
+  // Place the balloon above the word with a 6px gap, or below it when there is
+  // no room above. Clamp it to the viewport with an 8px margin.
+  React.useLayoutEffect(() => {
+    const el = tipRef.current;
+    if (!tip || !el) return;
+    const w = el.offsetWidth, h = el.offsetHeight;
+    let top = tip.rect.top - h - 6;
+    if (top < 8) top = tip.rect.bottom + 6;
+    top = Math.max(8, Math.min(top, window.innerHeight - 8 - h));
+    const left = Math.max(8, Math.min(tip.rect.left, window.innerWidth - w - 8));
+    el.style.top = top + 'px';
+    el.style.left = left + 'px';
+  });
+
+  // Quick info on hover. The pointer must rest on a name for 400 ms. A drag
+  // shows nothing. A blocker balloon and the completion list win over the card.
+  hoverLive.current = { tip, ac, value, schema, engineId };
+  const onHoverMove = (e) => {
+    const x = e.clientX, y = e.clientY;
+    if (hover) {
+      const r = hover.rect;                               // the card stays while the pointer is on its word
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return;
+      setHover(null);
+    }
+    clearTimeout(hoverTimer.current);
+    hoverTimer.current = null;
+    if (e.buttons) return;
+    hoverTimer.current = setTimeout(() => {
+      hoverTimer.current = null;
+      const live = hoverLive.current;
+      if (live.tip || (live.ac && live.ac.items && live.ac.items.length)) return;
+      // The pane under the pointer, which need not be the focused one.
+      const pv = hoverPane.current;
+      const view = pv && pv.dom && pv.dom.isConnected ? pv : viewRef.current;
+      const hit = view ? qhCmHoverAt(view, String(live.value || ''), x, y) : null;
+      if (!hit) return;
+      const info = qhHoverInfo(live.value, hit.offset, live.schema, live.engineId);
+      if (info) setHover({ info, lines: qhHoverLines(info), rect: hit.rect });
+    }, 400);
+  };
+
+  // The card is `fixed`, so it closes on scroll and resize like the balloon.
+  React.useEffect(() => {
+    if (!hover) return undefined;
+    const close = () => setHover(null);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => { window.removeEventListener('scroll', close, true); window.removeEventListener('resize', close); };
+  }, [!!hover]);
+
+  // The same placement as the balloon: above the word, else below it.
+  React.useLayoutEffect(() => {
+    const el = hoverRef.current;
+    if (!hover || !el) return;
+    const w = el.offsetWidth, h = el.offsetHeight;
+    let top = hover.rect.top - h - 6;
+    if (top < 8) top = hover.rect.bottom + 6;
+    top = Math.max(8, Math.min(top, window.innerHeight - 8 - h));
+    const left = Math.max(8, Math.min(hover.rect.left, window.innerWidth - w - 8));
+    el.style.top = top + 'px';
+    el.style.left = left + 'px';
+  });
+
+  // The divider of a split. A drag sets the CSS variable directly and stores
+  // the share when the drag ends. Arrow keys move it by 5 %. A double-click
+  // puts it back in the middle.
+  const setSplitShare = (v) => { const n = qhSplitClamp(v); setSplitRatio(n); qhSplitSizeSave(n); };
+  const startSplitDrag = (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const box = hostRef.current;
+    if (!box) return;
+    const r = box.getBoundingClientRect();
+    let last = null;
+    const move = (ev) => {
+      const v = splitDir === 'h' ? (ev.clientY - r.top) / (r.height || 1) : (ev.clientX - r.left) / (r.width || 1);
+      last = qhSplitClamp(v);
+      box.style.setProperty('--qh-split', String(last));
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      if (last != null) setSplitShare(last);
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  };
+  const onSplitKey = (e) => {
+    const back = splitDir === 'h' ? 'ArrowUp' : 'ArrowLeft', fwd = splitDir === 'h' ? 'ArrowDown' : 'ArrowRight';
+    if (e.key !== back && e.key !== fwd) return;
+    e.preventDefault();
+    setSplitShare(splitRatio + (e.key === fwd ? 0.05 : -0.05));
+  };
+  // The handlers of one pane. `ref` holds the pane's view. The view has NO JSX
+  // children: CodeMirror owns the nodes inside. The keys, the paste and the
+  // drop go through qhCmKit's handlers. The mouse and the key-up come here,
+  // from the content node. Each handler gets an event whose target is the
+  // facade of the focused pane, as on the textarea. A focus inside the pane
+  // (the content or the find panel) makes it the focused pane.
+  const paneProps = (ref) => ({
+    onFocus: () => activateRef.current(ref.current),
+    onMouseMove: (e) => { hoverPane.current = ref.current; onIssueMove(e, ref.current); onHoverMove(e); },
+    onMouseLeave: () => { hideTip(); hideHover(); },
+    onMouseDown: hideHover,
+    onKeyUp: (e0) => {
+      const e = qhCmEvent(e0, taRef.current);
+      if (!e.target) return;
+      if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) refreshAC(e.target);
+      if (sig && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)
+          && !(sig.list.length > 1 && (e.key === 'ArrowUp' || e.key === 'ArrowDown'))) updateSig(e.target, false);
+    },
+    onClick: (e0) => {
+      // Only a click in the text. The line numbers do nothing.
+      if (!e0.target || !e0.target.closest || !e0.target.closest('.cm-content')) return;
+      activateRef.current(ref.current);
+      const e = qhCmEvent(e0, taRef.current);
+      if (!e.target) return;
+      // Cmd/Ctrl+click: go to definition of the name under the pointer.
+      if ((e.metaKey || e.ctrlKey) && e.target.selectionStart === e.target.selectionEnd) { goToDefinition(e.target); return; }
+      const cs = sesRef.current, c = e.target.selectionStart;
+      if (cs && !cs.list.some(([a, b]) => c >= a && c <= b)) setSes(null);
+      refreshAC(e.target); updateSig(e.target, false);
+    },
+    onBlur: () => setTimeout(() => { setAc(null); setSig(null); }, 150),
+  });
+
+  return (
+    <div className={'qh-editor is-cm' + (wrap ? ' is-wrap' : '')} style={{ '--ed-fs': fontSize + 'px', '--ed-lh': lh + 'px' }}>
+      <div className={'qh-code-wrap' + (dragOver ? ' is-drop' : '') + (splitOn ? ' is-split is-split-' + splitDir : '')} ref={hostRef}
+        style={splitOn ? { '--qh-split': String(splitRatio) } : undefined}>
+        <div className="qh-cm-host" ref={cmRef} {...paneProps(mainRef)} />
+        {splitOn && (
+          <div className="qh-split-bar" role="separator" tabIndex={0}
+            aria-orientation={splitDir === 'h' ? 'horizontal' : 'vertical'} aria-label="Resize the editor panes"
+            aria-valuenow={Math.round(splitRatio * 100)} aria-valuemin={15} aria-valuemax={85}
+            title="Drag to resize. Double-click to reset."
+            onMouseDown={startSplitDrag} onDoubleClick={() => setSplitShare(0.5)} onKeyDown={onSplitKey} />
+        )}
+        {splitOn && <div className="qh-cm-host is-second" ref={cm2Ref} {...paneProps(secRef)} />}
+        {ac && ac.items.length > 0 && ReactDOM.createPortal(
+          <div className={'qh-ac-ed' + (ac.cols ? ' is-cols' : '')} ref={acRef}
+            style={{ top: ac.top, left: ac.left, ...(acSize ? { width: acSize.w, maxWidth: 'none', maxHeight: acSize.h } : {}) }}>
+            {ac.items.map((it, i) => (it.header ? (
+              // A group header of the column list. It cannot be picked.
+              <div key={it.key} className="qh-ac-ed-group" aria-disabled="true"
+                onMouseDown={(e) => e.preventDefault()}>
+                <span className="qh-ac-ed-gname">{it.label}</span>
+                {it.alias ? <span className="qh-ac-ed-galias">{it.alias}</span> : null}
+              </div>
+            ) : (
+              <div key={it.key || (it.type + it.text)} className={'qh-ac-ed-opt' + (i === ac.idx ? ' is-hi' : '')}
+                title={it.type === 'snippet' ? it.text : undefined}
+                onMouseEnter={() => setAc(a => ({ ...a, idx: i }))}
+                onMouseDown={(e) => { e.preventDefault(); accept(it); }}>
+                {ac.cols ? (() => {
+                  // The check box (Devart A13). It shows the place of the
+                  // column in the insert. A click on it keeps the list open.
+                  const n = (ac.checked || []).findIndex(c => c.key === it.key) + 1;
+                  return (
+                    <span className={'qh-ac-ed-chk' + (n ? ' is-on' : '')} role="checkbox" aria-checked={n ? 'true' : 'false'}
+                      title={n ? 'Column ' + n + ' of the insert. Click to remove it' : 'Click to add this column to a multiple insert'}
+                      onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); toggleCheck(it); }}>{n || ''}</span>
+                  );
+                })() : null}
+                <span className="qh-ac-ed-name">{it.label}{it.desc ? <span className="qh-ac-ed-desc">{it.desc}</span> : null}{it.pii ? (
+                  // The lock of the tree's PII column (TICN.col in qh-panels.jsx).
+                  <span className="qh-ac-ed-pii" role="img" aria-label="PII"
+                    title={ac.cols ? 'PII: masked in results' : 'PII in at least one table'}>
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg>
+                  </span>) : null}</span>
+                {it.fk ? (
+                  // A JOIN suggestion that a foreign key gives (qhJoinSuggestions).
+                  // It sits outside the name, which is cut short on a long row.
+                  <span className="qh-ac-ed-fk" title="Foreign key">FK</span>) : null}
+                {ac.cols ? (
+                  <React.Fragment>
+                    <span className="qh-ac-ed-pk">{it.pk ? 'PK' : ''}</span>
+                    <span className="qh-ac-ed-dtype">{it.colType}</span>
+                    <span className="qh-ac-ed-null">{it.nullable === true ? 'NULL' : it.nullable === false ? 'NOT NULL' : ''}</span>
+                  </React.Fragment>
+                ) : <span className={'qh-ac-ed-type ac-t-' + it.type}>{QH_AC_TYPE_LABEL[it.type]}</span>}
+              </div>
+            )))}
+            {ac.cols ? (
+              <div className="qh-ac-ed-foot" aria-live="polite" onMouseDown={(e) => e.preventDefault()}>
+                {ac.checked && ac.checked.length
+                  ? 'Enter: insert ' + ac.checked.length + (ac.checked.length === 1 ? ' column' : ' columns')
+                  : 'Ctrl + Space or a click on the box: check a column'}
+              </div>
+            ) : null}
+            {/* The corner grip: drag it to size the list. It keeps the focus
+                in the editor, as a row does. */}
+            <div className="qh-ac-grip" aria-hidden="true" title="Drag to resize the list" onMouseDown={startAcResize} />
+          </div>, document.body)}
+        {ren && ReactDOM.createPortal(
+          // The alias rename box. Enter renames, Escape or a click outside closes.
+          <div className="qh-rename" role="dialog" aria-label="Rename alias" style={{ top: ren.top + 4, left: ren.left }}>
+            {ren.name ? (
+              <>
+                <label className="qh-rename-label">
+                  <span>{'Rename alias ' + ren.name + ' · ' + ren.count + (ren.count === 1 ? ' place' : ' places')}</span>
+                  <input autoFocus value={ren.value} spellCheck={false} aria-label="New alias"
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => { const v = e.target.value; setRen(x => ({ ...x, value: v, error: null })); }}
+                    onBlur={() => setRen(null)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') { e.preventDefault(); renameApply(); }
+                      else if (e.key === 'Escape') { e.preventDefault(); renameClose(); }
+                    }} />
+                </label>
+                {ren.error && <div className="qh-rename-err" role="alert">{ren.error}</div>}
+              </>
+            ) : <div className="qh-rename-err" role="alert">{ren.error}</div>}
+          </div>, document.body)}
+        {sig && sig.list[sig.idx] && ReactDOM.createPortal(
+          // Parameter info. A mouse press keeps the focus in the editor.
+          <div className="qh-sig" role="tooltip" ref={sigRef} style={{ top: sig.top, left: sig.left }}
+            onMouseDown={(e) => e.preventDefault()}>
+            {sig.list.length > 1 && (
+              <span className="qh-sig-nav">
+                <button type="button" tabIndex={-1} aria-label="Previous signature" onClick={() => stepSig(-1)}>‹</button>
+                <span className="qh-sig-pos">{(sig.idx + 1) + ' of ' + sig.list.length}</span>
+                <button type="button" tabIndex={-1} aria-label="Next signature" onClick={() => stepSig(1)}>›</button>
+              </span>
+            )}
+            {(() => {
+              const sg = sig.list[sig.idx];
+              const on = qhSigActive(sg, sig.arg);
+              return (
+                <span className="qh-sig-text">
+                  <span className="qh-sig-name">{sg.name}</span>{sig.exec ? ' ' : '('}
+                  {sg.params.map((p, i) => (
+                    <React.Fragment key={i}>{i ? ', ' : ''}<span className={i === on ? 'qh-sig-cur' : undefined}>{p}</span></React.Fragment>
+                  ))}
+                  {sig.exec ? '' : ')'}
+                  {sg.ret ? <span className="qh-sig-ret">{' → ' + sg.ret}</span> : null}
+                  {sg.src === 'catalog' ? <span className="qh-sig-kind">{sg.kind}</span> : null}
+                </span>
+              );
+            })()}
+          </div>, document.body)}
+        {tip && ReactDOM.createPortal(
+          <div className={'qh-issue-tip' + (tip.kind === 'lint' ? ' is-lint lv-' + tip.lv : '')} role="tooltip" ref={tipRef} style={{ top: tip.rect.top, left: tip.rect.left }}>{tip.msg}</div>,
+          document.body)}
+        {hover && !tip && ReactDOM.createPortal(
+          // No tabIndex and no pointer events: the card never takes focus.
+          <div className="qh-hover-card" role="tooltip" ref={hoverRef} style={{ top: hover.rect.top, left: hover.rect.left }}>
+            {hover.lines.map((l, i) => <div key={i} className={i === 0 ? 'qh-hover-head' : undefined}>{l}</div>)}
+          </div>,
+          document.body)}
+      </div>
+      <div className="qh-sr-only" role="status" aria-live="polite">{srText}</div>
+    </div>
+  );
+}
+
+// The textarea engine (the editor before CodeMirror 6). Kept without edits for
+// one release as the fallback. SqlEditor below picks the engine. A later change
+// deletes this component, its tests and its CSS.
+function SqlEditorTextarea({ value, onChange, fontSize, wrap, blankStop, onRun, onRunSelection, selectionGetter, onSelectionChange, schema, engineId, focusSignal, formatSignal, insertSignal, revealRange, docId, issues, revealSignal, lints, onNotice, onScriptCreate, onRevealObject }) {
   const taRef = React.useRef(null);
   const issueRef = React.useRef(null);
   const lintRef = React.useRef(null);         // the code-analysis layer (qhLint)
@@ -6825,6 +8624,15 @@ function SqlEditor({ value, onChange, fontSize, wrap, blankStop, onRun, onRunSel
   );
 }
 
+// The SQL editor. The engine is fixed when the editor mounts: qhEditorEngine
+// (qh-cm.jsx) reads `?editor=`, then localStorage `qh.editor.v1`. With no
+// CodeMirror on the page it gives 'textarea'. The props are the same for both
+// engines, so the callers do not change.
+function SqlEditor(props) {
+  const [engine] = React.useState(() => (typeof qhEditorEngine === 'function' ? qhEditorEngine() : 'textarea'));
+  return engine === 'cm6' ? <SqlEditorCm {...props} /> : <SqlEditorTextarea {...props} />;
+}
+
 const QH_TAB_ICN = {
   rename: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 013 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>,
   dup: <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>,
@@ -6931,7 +8739,7 @@ function FormatOptions({ engineId, onFormat, style }) {
   );
 }
 
-function EditorTabs({ tabs, activeId, onSelect, onClose, onNew, wrap, onToggleWrap, blankStop, onToggleBlankStop, lint, onToggleLint, lintCount, onFormat, fmtEngine, onCloseOthers, onCloseRight, onCloseAll, onDuplicate, onRename, onCopySql, onDownloadSql, onReorder, onAi, aiOpen, askParams, onToggleAskParams }) {
+function EditorTabs({ tabs, activeId, onSelect, onClose, onNew, wrap, onToggleWrap, blankStop, onToggleBlankStop, lint, onToggleLint, lintCount, onFormat, fmtEngine, onCloseOthers, onCloseRight, onCloseAll, onDuplicate, onRename, onCopySql, onDownloadSql, onReorder, onAi, aiOpen, split, splitDir, onToggleSplit, onSplitDir, askParams, onToggleAskParams }) {
   const [kb, setKb] = React.useState(false);
   const [dragId, setDragId] = React.useState(null);
   const [overId, setOverId] = React.useState(null);
@@ -7006,7 +8814,7 @@ function EditorTabs({ tabs, activeId, onSelect, onClose, onNew, wrap, onToggleWr
   const [editId, setEditId] = React.useState(null);
   const [draft, setDraft] = React.useState('');
   const cancelledRef = React.useRef(false);
-  const SHORTCUTS = [['F5', 'Run selection, else whole query'], ['F8', 'Run selection / current statement'], ['⇧ + F8', 'Run from the top to the current statement'], ['⇧ + ⌥ / Alt + S', 'Select current statement'], ['⌥ / Alt + PgUp / PgDn', 'Previous / next statement'], ['⇧ + F12 · ⌘/Ctrl + ⇧ + \\', 'Go to the matching bracket, CASE/END or BEGIN/END'], ['⌥ / Alt + ↑ / ↓', 'Move line up / down'], ['Tab · ⇧ + Tab', 'Indent / outdent the selected lines'], ['⌘ / Ctrl + /', 'Comment or uncomment the lines'], ['⇧ + ⌥ / Alt + ;', 'Add missing semicolons'], ['⇧ + ⌥ / Alt + E', 'Expand every * of the text or selection'], ['⇧ + F6', 'Rename the alias at the caret'], ['⌘ / Ctrl + B · ⌘ / Ctrl + click', 'Go to the definition: alias, CTE, or the object in the tree'], ['⇧ + ⌥ / Alt + D', 'CREATE script of the object at the caret'], ['⇧ + ⌥ / Alt + Q', 'Qualify table and column names'], ['Ctrl + Space after GROUP BY', 'The non-aggregated SELECT columns'], ['PgUp / PgDn in the list', 'Move 8 rows; drag the corner to resize'], ['Select, then ( \' " [', 'Wrap the selection'], ['( \' " [ with no selection', 'The closing mark goes in too. Backspace removes an empty pair'], ['⌘ / Ctrl + ↵', 'Run'], ['F2', 'Rename tab'], ['⌘/Ctrl+⇧+T', 'Reopen closed tab'], ['Ctrl + Space', 'Suggestions; in a SELECT, all columns'], ['Ctrl + Space in the column list', 'Check a column; Enter inserts the checked ones'], ['Tab after INSERT INTO t, UPDATE t, EXEC p, CALL p', 'Statement template'], ['Tab / ⇧ + Tab in a template or snippet', 'Next / previous field'], ['Ctrl + ⇧ + Space', 'Parameter info of the function at the caret'], ['ssf + Tab', 'Snippet: type a key, pick it (list below)'],['⌥ / Alt + Z', 'Toggle word wrap'], ['⇧ + ⌥ / Alt + F', 'Format SQL'], ['⌥ / Alt + ← →', 'Previous / next result'], ['Drag tab', 'Reorder tabs'], ['Middle-click', 'Close tab'], ['Drag', 'Drop tree object into editor'], ['*', 'SELECT → expand columns'], ['Right-click', 'Tab options']];
+  const SHORTCUTS = [['F5', 'Run selection, else whole query'], ['F8', 'Run selection / current statement'], ['⇧ + F8', 'Run from the top to the current statement'], ['⇧ + ⌥ / Alt + S', 'Select current statement'], ['⌥ / Alt + PgUp / PgDn', 'Previous / next statement'], ['⌘ / Ctrl + F', 'Find and replace in the editor (regex, case, whole word)'], ['F3 · ⇧ + F3', 'Next / previous match'], ['Ctrl + ⇧ + [ / ]  ·  ⌘ + ⌥ + [ / ]', 'Fold / unfold the block or statement at the caret'], ['⌘ / Ctrl + F2', 'Set or clear a bookmark on the line'], ['Ctrl + ⌥ / Alt + PgDn / PgUp', 'Next / previous bookmark'], ['⌘ / Ctrl + ⌥ / Alt + ↑ / ↓', 'Add a cursor on the line above / below'], ['⌘ / Ctrl + D', 'Select the word, then add its next match'], ['⌥ / Alt + drag', 'Select a column (rectangle)'], ['Esc with more cursors', 'Back to one cursor'],['⇧ + F12 · ⌘/Ctrl + ⇧ + \\', 'Go to the matching bracket, CASE/END or BEGIN/END'], ['⌥ / Alt + ↑ / ↓', 'Move line up / down'], ['Tab · ⇧ + Tab', 'Indent / outdent the selected lines'], ['⌘ / Ctrl + /', 'Comment or uncomment the lines'], ['⇧ + ⌥ / Alt + ;', 'Add missing semicolons'], ['⇧ + ⌥ / Alt + E', 'Expand every * of the text or selection'], ['⇧ + F6', 'Rename the alias at the caret'], ['⌘ / Ctrl + B · ⌘ / Ctrl + click', 'Go to the definition: alias, CTE, or the object in the tree'], ['⇧ + ⌥ / Alt + D', 'CREATE script of the object at the caret'], ['⇧ + ⌥ / Alt + Q', 'Qualify table and column names'], ['Ctrl + Space after GROUP BY', 'The non-aggregated SELECT columns'], ['PgUp / PgDn in the list', 'Move 8 rows; drag the corner to resize'], ['Select, then ( \' " [', 'Wrap the selection'], ['( \' " [ with no selection', 'The closing mark goes in too. Backspace removes an empty pair'], ['⌘ / Ctrl + ↵', 'Run'], ['F2', 'Rename tab'], ['⌘/Ctrl+⇧+T', 'Reopen closed tab'], ['Ctrl + Space', 'Suggestions; in a SELECT, all columns'], ['Ctrl + Space in the column list', 'Check a column; Enter inserts the checked ones'], ['Tab after INSERT INTO t, UPDATE t, EXEC p, CALL p', 'Statement template'], ['Tab / ⇧ + Tab in a template or snippet', 'Next / previous field'], ['Ctrl + ⇧ + Space', 'Parameter info of the function at the caret'], ['ssf + Tab', 'Snippet: type a key, pick it (list below)'],['⌥ / Alt + Z', 'Toggle word wrap'], ...(onToggleSplit ? [['⌘ / Ctrl + \\', 'Split the editor: two panes on the same text'], ['Drag the divider · arrow keys', 'Resize the panes; double-click to reset']] : []), ['⇧ + ⌥ / Alt + F', 'Format SQL'], ['⌥ / Alt + ← →', 'Previous / next result'], ['Drag tab', 'Reorder tabs'], ['Middle-click', 'Close tab'], ['Drag', 'Drop tree object into editor'], ['*', 'SELECT → expand columns'], ['Right-click', 'Tab options']];
   const beginRename = (t) => { if (t.kind) return; setMenu(null); setEditId(t.id); setDraft(t.name); };
   // A keyboard context menu (Shift+F10 or the menu key) has no pointer
   // position: clientX and clientY are both 0. Then open the menu under the tab.
@@ -7070,7 +8878,8 @@ function EditorTabs({ tabs, activeId, onSelect, onClose, onNew, wrap, onToggleWr
   };
   React.useEffect(() => {
     const onKey = (e) => {
-      if (e.key === 'F2' && !editId) { const t = tabs.find(x => x.id === activeId); if (t) { e.preventDefault(); beginRename(t); } }
+      // Plain F2 only: Ctrl+F2 (Cmd+F2) sets an editor bookmark.
+      if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !editId) { const t = tabs.find(x => x.id === activeId); if (t) { e.preventDefault(); beginRename(t); } }
       else if (e.key === 'Escape' && menu) setMenu(null);
     };
     window.addEventListener('keydown', onKey);
@@ -7186,6 +8995,27 @@ function EditorTabs({ tabs, activeId, onSelect, onClose, onNew, wrap, onToggleWr
         aria-pressed={wrap ? 'true' : 'false'} aria-label={wrap ? 'Word wrap on' : 'Word wrap off'}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M4 6h16"/><path d="M4 11.5h12a3 3 0 010 6h-4"/><path d="M15 14.5l-3 3 3 3"/></svg>
       </button>
+      {/* Split editor (CodeMirror plan PR-4): two panes on the same text of
+          this tab. Only on the CodeMirror engine: the app passes no
+          onToggleSplit on the textarea engine, so the button is absent. While
+          the split is open, a second button turns it between side by side and
+          top and bottom. */}
+      {onToggleSplit && (
+        <button className={'qh-kb-btn qh-wrapt qh-splitt' + (split ? ' is-on' : '')} onClick={onToggleSplit}
+          data-kbd={'Split editor  ·  ' + ((window.QH_KBD || {}).split || 'Ctrl \\')}
+          aria-pressed={split ? 'true' : 'false'} aria-label={split ? 'Split editor on' : 'Split editor off'}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/></svg>
+        </button>
+      )}
+      {onToggleSplit && split && onSplitDir && (
+        <button className="qh-kb-btn qh-splitdir" onClick={() => onSplitDir(splitDir === 'h' ? 'v' : 'h')}
+          data-kbd={splitDir === 'h' ? 'Panes side by side' : 'Panes top and bottom'}
+          aria-label={splitDir === 'h' ? 'Panes side by side' : 'Panes top and bottom'}>
+          {splitDir === 'h'
+            ? <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/><path d="M7 12h-2M19 12h-2"/></svg>
+            : <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/><path d="M12 7V6M12 18v-1"/></svg>}
+        </button>
+      )}
       {/* Code analysis (qhLint) on or off. The button counts the findings of
           the open tab, so a person sees them without a scan of the text. */}
       {onToggleLint && (
@@ -7263,7 +9093,7 @@ function EditorTabs({ tabs, activeId, onSelect, onClose, onNew, wrap, onToggleWr
 // a wrong pool looks like "autocomplete is being unhelpful", never like a bug.
 // The undo history's pieces and the * expansion reader are exported for the
 // same reason; qhUndoForget is also what sign-out calls.
-Object.assign(window, { SqlEditor, EditorTabs, qhCodeView, qhVariablesAt, QH_AC_TYPE_LABEL, FormatOptions, QH_FMT_ROWS, QH_FMT_SAMPLE, QH_EDITOR_HINT, qhLint, qhListAddsNothing, QH_LINT_RULES, qhHighlight, qhBuildSuggest, qhSuggestContext, QH_REDACTED_LIT, qhRedactedAt,
+Object.assign(window, { SqlEditor, SqlEditorTextarea, SqlEditorCm, qhTokens, EditorTabs, qhCodeView, qhVariablesAt, QH_AC_TYPE_LABEL, FormatOptions, QH_FMT_ROWS, QH_FMT_SAMPLE, QH_EDITOR_HINT, qhLint, qhListAddsNothing, QH_LINT_RULES, qhHighlight, qhBuildSuggest, qhSuggestContext, QH_REDACTED_LIT, qhRedactedAt,
   QH_SNIPPETS, QH_SNIPPET_CURSOR, QH_DRAG_BLOCK, qhSnippetsFor, qhSnippetText, qhInsertBlock, QH_KEYWORDS, qhSnippetPreview, qhSnippetFormError, QH_SNIP_KEY_RE, qhAliasAt, qhRenameAlias, qhQualifyNames, qhObjectNameAt, qhDefinitionAt,
   qhTextDiff, qhEditKind, qhUndoDoc, qhUndoRecord, qhUndoSeal, qhUndoStep, qhUndoForget,
   qhSqlTokens, qhStarExpansion, qhBlockerRanges, qhFromIsName, qhFromUnquote, qhReadFromList, qhFromEndFor, qhRefLookup,

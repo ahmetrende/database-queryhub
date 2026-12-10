@@ -17,6 +17,11 @@ import './qh-sqlformat.jsx';
 import './qh-result-download.jsx';
 // New in the 2026-10-25 round. ResultsView calls qhUseResultView, qhResAggregate and qhPrettyJson.
 import './qh-results-tools.jsx';
+// CodeMirror 6 for the classic editor (2026-12-10). The bridge puts the npm
+// packages on window.__qhCM, then qh-cm.jsx reads them. Both load before
+// qh-editor.jsx. qh-cm.jsx needs the app/src symlink beside it.
+import './cm-bridge.js';
+import './qh-cm.jsx';
 import './qh-editor.jsx';
 import './qh-panels.jsx';
 import './qh-home.jsx';
@@ -63,6 +68,13 @@ import './qh-ai.jsx';
 // Sessions and locks (2026-11-20). Before qh-admin.jsx, which routes to
 // AdminSessions. It needs the app/src symlink beside it, like every file here.
 import './qh-admin-sessions.jsx';
+// Database reports (2026-12-10). After qh-table.jsx (useQhTable) and before
+// qh-app.jsx, which renders DbReports in a 'reports' tab. It needs the app/src
+// symlink beside it, like every file here.
+import './qh-reports.jsx';
+// Roles and grants page (2026-12-10). After qh-table.jsx, before qh-app.jsx,
+// which opens it as a tab. It needs the app/src symlink beside it.
+import './qh-roles-grants.jsx';
 // People sync (2026-12-01). Before qh-admin.jsx, which routes to AdminPeopleSync.
 // After qh-admin-access.jsx, which defines InlineConfirm.
 import './qh-admin-peoplesync.jsx';
@@ -73,4 +85,7 @@ import './qh-admin.jsx';
 // build succeeds and the default admin screen renders nothing.
 import './qh-admin-inbox.jsx';
 import './qh-whatsnew.jsx';
+// Import data (2026-12-10). Before qh-app.jsx, which renders ImportDataDialog
+// and calls qhImportCanShow. It needs the app/src symlink beside it.
+import './qh-import.jsx';
 import './qh-app.jsx';

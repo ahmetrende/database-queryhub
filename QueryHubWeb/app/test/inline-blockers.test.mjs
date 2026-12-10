@@ -8,6 +8,7 @@
 // a pause, and show at once after a paste or a new reveal signal.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -168,27 +169,23 @@ function mount(text, messages) {
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
-  assert.ok(ta, 'the editor rendered no textarea');
-  const setValue = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set;
+  const drv = editorDriver(win);
+  assert.ok(drv.el, 'the editor rendered no editor');
 
   const ed = {
-    win, ta, ctl, act, issues,
-    marks: () => [...win.document.querySelectorAll('pre.qh-issues mark.qh-issue')],
+    win, drv, ctl, act, issues,
+    marks: () => drv.issueMarks(),
     status: () => win.document.querySelector('.qh-editor [role="status"]'),
     input(inputType, next, caretAfter, data = null) {
       act(() => {
-        const bi = new win.InputEvent('beforeinput', { inputType, data, bubbles: true, cancelable: true });
-        ta.dispatchEvent(bi);
+        const bi = drv.beforeInput(inputType, data);
         if (bi.defaultPrevented) return;
-        setValue.call(ta, next);
-        ta.setSelectionRange(caretAfter, caretAfter);
-        ta.dispatchEvent(new win.InputEvent('input', { inputType, data, bubbles: true }));
+        drv.input(next, caretAfter, inputType, data);
       });
     },
     // Type one char at the end, so the marked word keeps its place.
     typeAtEnd(ch) {
-      const v = ta.value;
+      const v = drv.text;
       ed.input('insertText', v + ch, v.length + 1, ch);
     },
     async wait(ms) { await act(async () => { await sleep(ms); }); },

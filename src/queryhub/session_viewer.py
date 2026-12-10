@@ -104,10 +104,11 @@ MSSQL_LOCKS_SQL = (
 # Connections
 # ---------------------------------------------------------------------------
 
-def _connect_pg(target: Any, user: str, password: str, database: str) -> Any:
+def _connect_pg(target: Any, user: str, password: str, database: str,
+                timeout_sec: int = TIMEOUT_SEC) -> Any:
     """The schema_catalog._connect pattern with the RO login and a short
     timeout. default_transaction_read_only makes even a mistaken statement in
-    this module unable to write."""
+    this module unable to write. top_queries.py uses it with a 5 s timeout."""
     import psycopg
 
     return psycopg.connect(
@@ -119,7 +120,7 @@ def _connect_pg(target: Any, user: str, password: str, database: str) -> Any:
         connect_timeout=8,
         **cfg.target_ssl_kwargs(target.host),
         application_name=APP_NAME,
-        options=(f"-c statement_timeout={TIMEOUT_SEC * 1000} "
+        options=(f"-c statement_timeout={int(timeout_sec) * 1000} "
                  "-c default_transaction_read_only=on"),
     )
 

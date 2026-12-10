@@ -8,6 +8,7 @@
 // Now: the catalog, then the target itself (`live`), or nothing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -190,23 +191,19 @@ function mount(initial, schema) {
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   React.act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
-  const setValue = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set;
+  const drv = editorDriver(win);
   return {
-    win, ta, ctl, act: React.act,
+    win, drv, ctl, act: React.act,
     typeAt(pos, ch) {
-      ta.focus();
-      ta.setSelectionRange(pos, pos);
+      drv.caret(pos);
       React.act(() => {
-        ta.dispatchEvent(new win.InputEvent('beforeinput', { inputType: 'insertText', data: ch, bubbles: true, cancelable: true }));
-        setValue.call(ta, ta.value.slice(0, pos) + ch + ta.value.slice(pos));
-        ta.setSelectionRange(pos + 1, pos + 1);
-        ta.dispatchEvent(new win.InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true }));
+        drv.beforeInput('insertText', ch);
+        drv.input(drv.text.slice(0, pos) + ch + drv.text.slice(pos), pos + 1, 'insertText', ch);
       });
     },
     press(key, mods = {}) {
-      const ev = new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
-      React.act(() => ta.dispatchEvent(ev));
+      let ev;
+      React.act(() => { ev = drv.key(key, mods); });
       return ev;
     },
     popup() { return win.document.querySelector('.qh-ac-ed'); },
@@ -244,7 +241,7 @@ test('an answer that arrives after the caret moved offers nothing', dom, async (
   };
   const ed = mount('SELECT  FROM ledgers_v2_p55', { ...SCHEMA, columnLookup });
   ed.typeAt(7, '*');
-  ed.ta.setSelectionRange(0, 0);
+  ed.drv.setSel(0, 0);
   await ed.act(async () => { answer(['tx_id']); await new Promise((r) => setTimeout(r, 0)); });
   assert.equal(ed.popup(), null);
 });

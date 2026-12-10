@@ -34,6 +34,13 @@ this page when QueryHub is the right shape.
 - **Sessions and locks** — Super-admins see the sessions and locks of a
   database, with blockers marked. QueryHub masks the query text and audits
   each view.
+- **Database reports** — Right-click a database in the tree and pick
+  Reports. Three reports open in a tab: largest tables, indexes and a schema
+  summary. QueryHub builds them from the hourly catalog snapshot, so nothing
+  runs on the server. Each list filters by column, sorts, copies and downloads
+  as CSV. The snapshot has no index sizes, so the index report sorts by the
+  size of the table. API: `GET /api/connections/{c}/databases/{db}/reports/{name}`,
+  with the same grant check as the schema tree and at most 500 rows.
 - **Read replicas, invisibly** — a read-only PostgreSQL query runs on a
   healthy read replica of its target, and otherwise on the primary. QueryHub
   measures the replica lag against the WAL position of the primary. If the
@@ -80,6 +87,14 @@ this page when QueryHub is the right shape.
   a code block in the DM, not as a CSV file. A config toggle can enable
   `EXPLAIN ANALYZE` of read queries. Writes stay blocked, because ANALYZE
   executes the wrapped statement.
+- **Graphic plan in the web Plan tab** (PostgreSQL) — Explain shows the plan
+  as a tree of boxes, with the top step first. Each box shows the step, the
+  table or index, the estimated rows and a bar for its own share of the plan
+  cost. Hover a box to see all its numbers. A Tree / List toggle keeps the old
+  indented list. `POST /explain` sends the numbers per node: `id`, `parent`,
+  `startupCost`, `totalCost`, `planRows`, `planWidth`, `relation`, `index`,
+  `joinType` and `costPct`. It sends at most 300 nodes and sets
+  `plan.truncated` when it cuts the list.
 - **Scheduled execution** — submit now, and run at a chosen UTC time.
   You can cancel until execution starts. QueryHub re-evaluates auto-approve
   grants at the scheduled moment. So if a grant expires before the run, the

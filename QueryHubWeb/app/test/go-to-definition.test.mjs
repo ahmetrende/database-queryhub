@@ -8,6 +8,7 @@
 // jsdom rule: compare booleans or text, never pass a DOM node to assert.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -109,19 +110,19 @@ function mount(initial) {
   React.act(() => root.render(React.createElement(win.SqlEditor, {
     value: initial, docId: 't1', fontSize: 13, schema: { tables: [] }, engineId: 'postgres', onChange: () => {},
     onNotice: (m) => ctl.notices.push(m), onRevealObject: (n) => ctl.reveals.push(n) })));
-  const ta = win.document.querySelector('textarea');
+  const drv = editorDriver(win);
   return {
     ctl,
-    sel() { return [ta.selectionStart, ta.selectionEnd]; },
+    sel() { return drv.sel; },
     key(pos, mods = { ctrlKey: true }) {
-      ta.focus(); ta.setSelectionRange(pos, pos);
-      const ev = new win.KeyboardEvent('keydown', { key: 'b', code: 'KeyB', bubbles: true, cancelable: true, ...mods });
-      React.act(() => ta.dispatchEvent(ev));
+      drv.caret(pos);
+      let ev;
+      React.act(() => { ev = drv.key('b', { code: 'KeyB', ...mods }); });
       return ev;
     },
     click(pos, mods = { metaKey: true }) {
-      ta.focus(); ta.setSelectionRange(pos, pos);
-      React.act(() => ta.dispatchEvent(new win.MouseEvent('click', { bubbles: true, ...mods })));
+      drv.caret(pos);
+      React.act(() => { drv.fire(new win.MouseEvent('click', { bubbles: true, ...mods })); });
     },
   };
 }
