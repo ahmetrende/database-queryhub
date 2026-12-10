@@ -108,7 +108,6 @@ src/queryhub/slack_app/handlers.py: error: Argument 1 to "append" of "list" has 
 src/queryhub/slack_app/handlers.py: error: Argument 1 to "len" has incompatible type "str | None"; expected "Sized"  [arg-type]
 src/queryhub/slack_app/handlers.py: error: Argument 1 to "len" has incompatible type "str | None"; expected "Sized"  [arg-type]
 src/queryhub/slack_app/handlers.py: error: Argument 1 to "submit_import" has incompatible type "dict[Any, Any] | None"; expected "dict[Any, Any]"  [arg-type]
-src/queryhub/slack_app/handlers.py: error: Argument 2 to "notify_admins_import" has incompatible type "dict[Any, Any] | None"; expected "dict[Any, Any]"  [arg-type]
 src/queryhub/slack_app/handlers.py: error: Argument 2 to "update_import_admin_messages" has incompatible type "dict[Any, Any] | None"; expected "dict[Any, Any]"  [arg-type]
 src/queryhub/slack_app/handlers.py: error: Argument 2 to "update_import_admin_messages" has incompatible type "dict[Any, Any] | None"; expected "dict[Any, Any]"  [arg-type]
 src/queryhub/slack_app/handlers.py: error: Argument 3 to "_dm_admins_bundle_auto_approved" has incompatible type "list[tuple[BundleItem, Any, dict[Any, Any]]]"; expected "list[tuple[dict[Any, Any], dict[Any, Any], dict[Any, Any]]]"  [arg-type]

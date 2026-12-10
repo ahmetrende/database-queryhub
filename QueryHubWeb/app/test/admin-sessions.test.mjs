@@ -252,12 +252,15 @@ test('the sessions and locks lists filter by column and sort from the header', o
     ['4211', '4187', '4187']);
 });
 
-test('SQL Server: no terminate button', opts, async () => {
+test('SQL Server: End session (KILL) only, no Cancel query', opts, async () => {
   const m = mount({ st: { connections: CONNS }, onOpenSql: () => {} }, apiFor([]));
   await m.pick('ms-main');
   assert.equal(m.all('tr.qh-asess-row').length, 4);
-  assert.equal(m.all('.qh-asess-term').length, 0);
-  assert.doesNotMatch(m.doc.body.textContent, /Cancel query|End session/);
+  const terms = m.all('.qh-asess-term');
+  assert.ok(terms.length > 0);
+  assert.deepEqual([...new Set(terms.map(b => b.getAttribute('data-action')))], ['kill']);
+  assert.deepEqual([...new Set(terms.map(b => b.textContent))], ['End session']);
+  assert.doesNotMatch(m.doc.body.textContent, /Cancel query|pg_terminate_backend/);
 });
 
 test('without an editor hook Confirm copies the statement', opts, async () => {

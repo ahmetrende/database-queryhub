@@ -103,6 +103,9 @@ def _admin_connection(database="master"):
     because a module fixture runs before the conftest stub of bot_config.
     """
     import pyodbc
+    # pyodbc reads the pooling flag at the first connect of the process, and
+    # this is that connect. The product turns pooling off, so the tests do too.
+    mssql_exec._pooling_off(pyodbc)
     return pyodbc.connect(
         mssql_exec.odbc_connection_string(
             HOST, PORT, database, "sa", os.environ["QH_MSSQL_SA_PASSWORD"],
@@ -261,13 +264,14 @@ def bot_config(no_db_config, monkeypatch, tmp_path):
 
 
 def _execute(server, sql, tier, monkeypatch, *, timeout_sec=30, request=None,
-             unrestricted=False):
+             unrestricted=False, super_login=None):
     """Run `sql` the way the executor runs an approved SQL Server request.
 
     `_finalize` is the step after the transaction: it writes the metadata
     database and delivers the result. The stub keeps what it receives.
     `unrestricted` analyzes the statement as a super-admin's, which is the
-    only way an EXEC passes.
+    only way an EXEC passes. `super_login` is the login that the super-admin
+    path enters with EXECUTE AS LOGIN.
     """
     report = query_safety.analyze(sql, engine="mssql", unrestricted=unrestricted)
     assert not report.blocked, report.blockers
@@ -281,7 +285,7 @@ def _execute(server, sql, tier, monkeypatch, *, timeout_sec=30, request=None,
     monkeypatch.setattr(executor, "_finalize", _finalize)
     executor._run_mssql(None, request or server.request(), server.target(user),
                         report.main_tier, report, user, password, timeout_sec,
-                        1000, 10 * 1024 * 1024)
+                        1000, 10 * 1024 * 1024, super_login=super_login)
     return finished["results"]
 
 
@@ -330,14 +334,15 @@ def test_a_trusted_certificate_still_gives_an_encrypted_connection(server):
         cur = conn.cursor()
         cur.execute("SELECT @@SPID")
         session_id = cur.fetchone()[0]
+        # Read the session while it is open: pooling is off, so close() ends it.
+        server.cursor.execute(
+            "SELECT c.encrypt_option, s.program_name, s.login_name "
+            "FROM sys.dm_exec_connections c "
+            "JOIN sys.dm_exec_sessions s ON s.session_id = c.session_id "
+            "WHERE c.session_id = ?", session_id)
+        assert tuple(server.cursor.fetchone()) == ("TRUE", "QueryHub", LOGIN_PREFIX + "ro")
     finally:
         conn.close()
-    server.cursor.execute(
-        "SELECT c.encrypt_option, s.program_name, s.login_name "
-        "FROM sys.dm_exec_connections c "
-        "JOIN sys.dm_exec_sessions s ON s.session_id = c.session_id "
-        "WHERE c.session_id = ?", session_id)
-    assert tuple(server.cursor.fetchone()) == ("TRUE", "QueryHub", LOGIN_PREFIX + "ro")
 
 
 # --- reads, writes and the transaction -------------------------------------
@@ -914,3 +919,120 @@ def test_an_exec_that_fails_rolls_back_its_write(server, exec_procs, monkeypatch
     assert server.query("SELECT state FROM dbo.w6b_items WITH (NOLOCK) "
                         "WHERE id = 2") == [(0,)]
     assert server.locks_held("ddl") == 0
+
+
+# --- super-admin elevation: EXECUTE AS LOGIN and KILL -------------------------
+
+
+SUPER_LOGIN = LOGIN_PREFIX + "superadmin"
+
+
+@pytest.fixture
+def super_login(server):
+    """A DISABLED sysadmin login that the ddl login may impersonate, as the
+    optional section of deploy/grant_mssql.sql creates it."""
+    ddl_login = LOGIN_PREFIX + "ddl"
+    password = f"Qh-{secrets.token_hex(12)}-Super1"
+    cur = server.cursor
+    _drop_super_login(cur, ddl_login)
+    cur.execute(f"CREATE LOGIN [{SUPER_LOGIN}] WITH PASSWORD = N'{password}'")
+    cur.execute(f"ALTER LOGIN [{SUPER_LOGIN}] DISABLE")
+    cur.execute(f"ALTER SERVER ROLE sysadmin ADD MEMBER [{SUPER_LOGIN}]")
+    cur.execute(f"GRANT IMPERSONATE ON LOGIN::[{SUPER_LOGIN}] TO [{ddl_login}]")
+    yield SUPER_LOGIN
+    _drop_super_login(cur, ddl_login)
+
+
+def _drop_super_login(cur, ddl_login: str) -> None:
+    """Drop the super login. A login that is the target of IMPERSONATE, or that
+    granted a permission, cannot be dropped (error 15173), so revoke first."""
+    cur.execute(f"SELECT SUSER_ID(N'{SUPER_LOGIN}')")
+    if cur.fetchone()[0] is None:
+        return
+    cur.execute(
+        "SELECT p.permission_name, p.class_desc, t.name, g.name "
+        "FROM sys.server_permissions AS p "
+        "JOIN sys.server_principals AS g ON g.principal_id = p.grantee_principal_id "
+        "LEFT JOIN sys.server_principals AS t ON t.principal_id = p.major_id "
+        "AND p.class_desc = 'SERVER_PRINCIPAL' "
+        f"WHERE p.grantor_principal_id = SUSER_ID(N'{SUPER_LOGIN}') "
+        f"OR (p.class_desc = 'SERVER_PRINCIPAL' AND p.major_id = SUSER_ID(N'{SUPER_LOGIN}'))")
+    for permission, class_desc, target, grantee in cur.fetchall():
+        on = f" ON LOGIN::[{target}]" if class_desc == "SERVER_PRINCIPAL" else ""
+        cur.execute(f"REVOKE {permission}{on} FROM [{grantee}] CASCADE")
+    cur.execute(f"DROP LOGIN [{SUPER_LOGIN}]")
+
+
+def test_the_super_path_runs_as_the_super_login_and_keeps_the_original(
+        server, super_login, monkeypatch):
+    """SELECT INTO is ddl. It records who ran it: the super login, entered
+    from the ddl login, with sysadmin."""
+    _execute(server,
+             "SELECT SUSER_SNAME() AS who, ORIGINAL_LOGIN() AS orig, "
+             "IS_SRVROLEMEMBER('sysadmin') AS sa INTO dbo.qh_whoami",
+             "ddl", monkeypatch, super_login=super_login)
+    try:
+        assert server.query("SELECT who, orig, sa FROM dbo.qh_whoami") == [
+            (super_login, LOGIN_PREFIX + "ddl", 1)]
+    finally:
+        server.execute("DROP TABLE IF EXISTS dbo.qh_whoami")
+
+
+def test_the_next_connection_after_the_super_path_is_not_elevated(
+        server, super_login, monkeypatch):
+    """With pyodbc pooling on, the EXECUTE AS context came back on the next
+    connection of the same login. Pooling is off, so it does not."""
+    _execute(server,
+             "SELECT 1 AS one INTO dbo.qh_elevated_once", "ddl", monkeypatch,
+             super_login=super_login)
+    server.execute("DROP TABLE IF EXISTS dbo.qh_elevated_once")
+    conn = mssql_exec.connect(HOST, PORT, DATABASE, *server.login("ddl"),
+                              timeout_sec=10)
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT SUSER_SNAME(), IS_SRVROLEMEMBER('sysadmin')")
+        assert tuple(cur.fetchone()) == (LOGIN_PREFIX + "ddl", 0)
+    finally:
+        conn.close()
+
+
+def test_kill_ends_another_session_on_the_super_path(
+        server, super_login, monkeypatch):
+    import pyodbc
+    victim = mssql_exec.connect(HOST, PORT, DATABASE, *server.login("rw"),
+                                timeout_sec=10)
+    try:
+        spid = mssql_exec.current_spid(victim.cursor())
+        (result,) = _execute(server, f"KILL {spid};", "ddl", monkeypatch,
+                             unrestricted=True, super_login=super_login)
+        assert result.leading == "KILL"
+        with pytest.raises(pyodbc.Error):
+            victim.cursor().execute("SELECT 1")
+    finally:
+        try:
+            victim.close()
+        except pyodbc.Error:
+            pass
+
+
+def test_kill_is_refused_by_the_server_without_the_super_path(
+        server, monkeypatch):
+    """The ddl login alone has no KILL permission (error 6102), and the
+    session it named keeps running."""
+    import pyodbc
+    victim = mssql_exec.connect(HOST, PORT, DATABASE, *server.login("rw"),
+                                timeout_sec=10)
+    try:
+        spid = mssql_exec.current_spid(victim.cursor())
+        with pytest.raises(pyodbc.Error, match="KILL"):
+            _execute(server, f"KILL {spid};", "ddl", monkeypatch,
+                     unrestricted=True)
+        cur = victim.cursor()
+        cur.execute("SELECT 1")
+        assert cur.fetchone()[0] == 1
+    finally:
+        victim.close()
+
+
+def test_kill_is_refused_by_the_classifier_for_everyone_else():
+    assert query_safety.analyze("KILL 53", engine="mssql").blocked

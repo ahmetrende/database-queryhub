@@ -69,6 +69,35 @@ DENY ALTER ANY LOGIN, ALTER ANY SERVER ROLE, ALTER ANY CREDENTIAL,
 -- also shows other sessions' SQL text, which the viewer masks with the PII scan.
 -- GRANT VIEW SERVER STATE TO queryhub_ro;
 
+-- OPTIONAL: super-admin elevation (the SQL Server form of PostgreSQL's
+-- `super_ddl_role`). A super-admin's DDL request connects as the DDL login and
+-- then runs `EXECUTE AS LOGIN = N'queryhub_superadmin' WITH NO REVERT`.
+-- Only that request runs as sysadmin. QueryHub approves and audits it, and the
+-- audit row records the login as `assumed_role`. A super-admin's `KILL <spid>`
+-- needs this login too: the DDL login alone gets error 6102.
+--
+-- The login stays DISABLED: nobody can log in with it, and EXECUTE AS still
+-- works. Logins do not replicate, so run these lines on EVERY replica, with
+-- the SID from the primary (see the AG note above):
+--
+--   -- on the primary:
+--   CREATE LOGIN queryhub_superadmin
+--     WITH PASSWORD = '<STRONG_PASSWORD_SUPERADMIN>', CHECK_POLICY = ON;
+--   SELECT sid FROM sys.sql_logins WHERE name = 'queryhub_superadmin';
+--   -- on each secondary:
+--   CREATE LOGIN queryhub_superadmin
+--     WITH PASSWORD = '<STRONG_PASSWORD_SUPERADMIN>',
+--          SID = 0x<sid-from-primary>, CHECK_POLICY = ON;
+--   -- on every replica:
+--   ALTER LOGIN queryhub_superadmin DISABLE;
+--   ALTER SERVER ROLE sysadmin ADD MEMBER queryhub_superadmin;
+--   GRANT IMPERSONATE ON LOGIN::queryhub_superadmin TO queryhub_ddl;
+--
+-- Then name the login for the target in the QueryHub metadata database:
+--   UPDATE target_servers SET super_ddl_role = 'queryhub_superadmin'
+--    WHERE id = <TARGET_ID>;
+-- The name must be plain: letters, digits and underscores only.
+
 /* ============================ DATABASE SCOPE (<TARGET_DB>) ================ */
 -- Run this block connected to the TARGET database.
 

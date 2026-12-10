@@ -127,3 +127,130 @@ test('a missing functions pool does not throw', () => {
   const { functions, functionKind, ...S } = SCHEMA;
   assert.doesNotThrow(() => suggest('select ord', 10, S, 'postgres'));
 });
+
+// ---------------------------------------------------------------------------
+// Built-in functions in the list (Devart A9, 2026-12-10)
+// ---------------------------------------------------------------------------
+
+const fnItems = (r, label) => (r ? r.items.filter(i => i.type === 'function' && i.label === label) : []);
+
+test('a built-in function is offered on PostgreSQL, called, as PostgreSQL writes it', () => {
+  const it = pick(at('select su'), 'sum');
+  assert.ok(it, 'sum is not in the list');
+  assert.equal(it.type, 'function');
+  assert.equal(it.text, 'sum(');
+  assert.equal(it.desc, 'numeric');
+});
+
+test('a built-in function on SQL Server keeps the engine case', () => {
+  const it = pick(at('select su', 'mssql'), 'SUM');
+  assert.ok(it, 'SUM is not in the list');
+  assert.equal(it.text, 'SUM(');
+});
+
+test('a ClickHouse built-in keeps its mixed case', () => {
+  assert.equal(pick(at('select countI', 'clickhouse'), 'countIf').text, 'countIf(');
+  assert.equal(pick(at('select todat', 'clickhouse'), 'toDate').text, 'toDate(');
+});
+
+test('an overloaded built-in shows once', () => {
+  assert.equal(fnItems(at('select substr'), 'substring').length, 1);
+});
+
+test('a built-in that the catalog also has shows once, as the catalog routine', () => {
+  const schema = { ...SCHEMA, functions: [...SCHEMA.functions, 'SUM'] };
+  const r = suggest('select su', 9, schema, 'postgres');
+  const sums = r.items.filter(i => i.type === 'function' && i.label.toLowerCase() === 'sum');
+  assert.equal(sums.length, 1);
+  assert.equal(sums[0].label, 'SUM');
+});
+
+test('a catalog routine goes before a built-in with the same start', () => {
+  const ls = labels(at('select count'));
+  assert.ok(ls.indexOf('count_orders') >= 0 && ls.indexOf('count') >= 0);
+  // `count` is an exact match, so it goes first. A prefix match of the
+  // catalog goes before a prefix match of a built-in.
+  const r2 = labels(at('select coun'));
+  assert.ok(r2.indexOf('count_orders') < r2.indexOf('count'), r2.join(','));
+});
+
+test('NOW is the function now(, not a bare keyword', () => {
+  const r = at('select no');
+  assert.equal(pick(r, 'now').text, 'now(');
+  assert.equal(r.items.filter(i => i.type === 'keyword' && i.label === 'NOW').length, 0);
+});
+
+test('no built-in function in a table slot or after a table', () => {
+  assert.ok(!labels(at('select * from su')).includes('sum'));
+  assert.ok(!labels(at('select * from orders o wh')).some(l => l === 'width_bucket'));
+});
+
+test('one or two letters match a built-in at its start only', () => {
+  assert.ok(!labels(at('select x')).includes('max'));
+  assert.ok(labels(at('select ax')).every(l => l !== 'max'));
+  assert.ok(labels(at('select tri')).includes('trim'));
+  assert.ok(labels(at('select ubs')).includes('substring'), 'three letters match inside the name');
+});
+
+// ---------------------------------------------------------------------------
+// Keywords by place (Devart A5, 2026-12-10)
+// ---------------------------------------------------------------------------
+
+const kws = (sql, engine = 'postgres') => (at(sql, engine) || { items: [] }).items
+  .filter(i => i.type === 'keyword' && !i.label.includes(' ')).map(i => i.label);
+
+test('the start of a statement offers statement keywords, before names', () => {
+  const sch = { ...SCHEMA, tables: [...SCHEMA.tables, 'selection_log'] };
+  const r = suggest('sel', 3, sch, 'postgres');
+  assert.equal(r.items[0].label, 'SELECT');
+  assert.ok(!kws('d').includes('DESC'), 'DESC cannot start a statement');
+  assert.ok(kws('d').includes('DELETE'));
+});
+
+test('a value place has no word that needs a value on its left', () => {
+  assert.ok(!kws('select * from orders where a').includes('AND'));
+  assert.ok(!kws('select * from orders where a').includes('ASC'));
+  assert.ok(!kws('select fr').includes('FROM'));
+  assert.ok(kws('select * from orders where a = 1 or ex').includes('EXISTS'));
+  assert.ok(kws('select * from orders where a is n').includes('NULL'));
+  assert.ok(kws('select * from orders where a is n').includes('NOT'));
+});
+
+test('after a value the words that join or end it show, not CASE or EXISTS', () => {
+  assert.ok(kws('select * from orders where amount > 1 a').includes('AND'));
+  assert.ok(kws('select amount f').includes('FROM'));
+  assert.ok(!kws('select amount c').includes('CASE'));
+  assert.ok(!kws('select amount e').includes('EXISTS'));
+  assert.ok(kws('select * from orders order by amount d').includes('DESC'));
+  assert.ok(kws('select * from orders where amount n').includes('NOT'));
+});
+
+test('a select-list star is a value, a product sign is not', () => {
+  assert.ok(kws('select * f').includes('FROM'));
+  assert.ok(!kws('select amount * f').includes('FROM'));
+});
+
+test('a subquery and a set operation still offer SELECT', () => {
+  assert.ok(kws('select * from orders where order_id in (s').includes('SELECT'));
+  assert.ok(kws('select 1 union all s').includes('SELECT'));
+  assert.ok(kws('insert into orders s').includes('SELECT'));
+  assert.ok(kws('with a as (select 1) s').includes('SELECT'));
+  assert.ok(!kws('select * from orders where amount = s').includes('SELECT'));
+});
+
+test('window, filter and CASE words stay where they belong', () => {
+  assert.ok(kws('select count(*) over (p').includes('PARTITION'));
+  assert.ok(kws('select count(*) filter (w').includes('WHERE'));
+  assert.ok(kws('select case w').includes('WHEN'));
+  assert.ok(kws("select case when a then 'x' e").includes('ELSE'));
+  assert.ok(kws("select case when a then 'x' e").includes('END'));
+});
+
+test('SQL Server TOP shows after SELECT', () => {
+  assert.ok(kws('select t', 'mssql').includes('TOP'));
+});
+
+test('a statement that is not plain DML keeps every keyword', () => {
+  assert.ok(kws('create table t (a int n').includes('NULL'));
+  assert.ok(kws('alter table orders a').includes('ADD'));
+});

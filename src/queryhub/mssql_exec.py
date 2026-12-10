@@ -18,6 +18,7 @@ timeout, and statement execution are the only engine-specific parts.
 from __future__ import annotations
 
 import logging
+import re
 import struct
 import threading
 from datetime import datetime, timedelta, timezone
@@ -402,6 +403,49 @@ def trusts_server_cert(host: str | None) -> bool:
     return not rule
 
 
+def _pooling_off(pyodbc) -> None:
+    """Turn off ODBC connection pooling for this process.
+
+    Measured on SQL Server 2022 with pooling on: an `EXECUTE AS LOGIN` context
+    stayed on the next pooled connection of the same login, after close. Pooling
+    on also broke transactions when autocommit-on and autocommit-off
+    connections were mixed. pyodbc reads the flag at the first connect only,
+    so this runs before every connect and is a no-op after the first one."""
+    if getattr(pyodbc, "pooling", False):
+        pyodbc.pooling = False
+
+
+# A login name that goes into `EXECUTE AS LOGIN`: plain identifier characters
+# only (no domain backslash, no brackets, no quotes), at most 128 (sysname).
+_PLAIN_LOGIN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+
+
+def execute_as_login_sql(login: str) -> str:
+    """`EXECUTE AS LOGIN = N'<login>' WITH NO REVERT` for a plain login name.
+
+    WITH NO REVERT: the user's SQL cannot go back to the ddl login, and a
+    later REVERT fails (error 15196). Raises ValueError for any other name."""
+    if not login or not _PLAIN_LOGIN_NAME.match(login):
+        raise ValueError(
+            "The super-admin login name of this target is not a plain name. "
+            "Use only letters, digits and underscores.")
+    quoted = login.replace("'", "''")
+    return f"EXECUTE AS LOGIN = N'{quoted}' WITH NO REVERT"
+
+
+def impersonation_grant_hint(login: str, ddl_login: str) -> str:
+    """The GRANT that makes `EXECUTE AS LOGIN = <login>` work for the ddl
+    login. For an error message to a super-admin."""
+    return (f"GRANT IMPERSONATE ON LOGIN::[{login}] TO [{ddl_login}]")
+
+
+def current_spid(cur) -> int | None:
+    """@@SPID of the session of `cur`."""
+    cur.execute("SELECT @@SPID")
+    row = cur.fetchone()
+    return int(row[0]) if row and row[0] is not None else None
+
+
 def connect(
     host: str,
     port: int,
@@ -428,6 +472,7 @@ def connect(
     (`queryhub req=<id> by=<email>`), so both engines name a request alike."""
     import pyodbc  # lazy: optional dependency, only on MSSQL-serving hosts
 
+    _pooling_off(pyodbc)
     if trust_server_cert is None:
         trust_server_cert = trusts_server_cert(host)
     if multi_subnet_failover is None:

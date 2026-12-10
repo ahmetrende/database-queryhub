@@ -1916,6 +1916,32 @@ QueryHub still refuses these for a super-admin too: logging-setting changes,
 file reads, `dblink`, `pg_reload_conf`, and replication-slot changes. A
 dropped slot breaks the CDC streams that migrations run on.
 
+### SQL Server: EXECUTE AS LOGIN in place of SET ROLE
+
+SQL Server has no SET ROLE. On a SQL Server target, `super_ddl_role` names a
+DISABLED sysadmin login, for example `queryhub_superadmin`. The DDL login
+holds `IMPERSONATE` on it. A super-admin's DDL request connects as the DDL
+login. Then it runs `EXECUTE AS LOGIN = N'<login>' WITH NO REVERT` before the
+first statement. The `execution_started` audit row records the login as
+`assumed_role`. On the server, `ORIGINAL_LOGIN()` still names the DDL login.
+
+- The login can stay disabled. Nobody can log in with it, and EXECUTE AS still
+  works.
+- The user's SQL cannot run its own EXECUTE AS or REVERT. QueryHub refuses
+  both, and a REVERT after NO REVERT fails on the server (error 15196).
+- QueryHub turns off pyodbc connection pooling. With pooling on, the
+  impersonated context came back on the next connection of the same login.
+- A super-admin can send `KILL <session id>;`, alone in the request. QueryHub
+  asks first and runs it at the DDL tier, in autocommit (SQL Server refuses
+  KILL in a transaction, error 6115). The DDL login alone cannot KILL (error
+  6102). Every other KILL form stays refused, for everyone.
+- If EXECUTE AS fails, the request fails and the message names the missing
+  `GRANT IMPERSONATE ON LOGIN::<login> TO <ddl login>`.
+
+Provision the login with the optional section of `deploy/grant_mssql.sql`, on
+every replica, with the same SID. The name must be plain: letters, digits and
+underscores only.
+
 ### Once per cluster
 
 Run as an operator login that holds the platform's admin role
