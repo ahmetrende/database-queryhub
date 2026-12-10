@@ -3088,106 +3088,33 @@ def handle_import_submission(ack: Ack, body: dict, client: WebClient) -> None:
 def _process_import(client: WebClient, user: dict, parsed: dict, target) -> None:
     """Background: download CSV, parse, validate target table, insert the
     csv_imports row, and fan out the admin approval DM."""
+    # The validation, the csv_imports row, the audit row and the admin card
+    # live in core_import, which the web import uses too.
+    from .. import core_import
     uid = user["id"]
     delimiter = csv_import.DELIMITERS.get(parsed["delimiter_key"], ",")
     table = parsed["table_name"]
     is_new = parsed["table_mode"] == modal.IMPORT_MODE_NEW
 
-    # Download + parse.
     data = _download_csv_bytes(client, parsed["file_id"])
-    pc = csv_import.parse_csv(data, delimiter)
-    if pc.error:
-        notifications.dm_requester(client, uid, f":x: *CSV import refused:* {pc.error}")
-        return
-
-    # Table existence check against the dba schema (RO creds, info schema).
-    import psycopg
     try:
-        ro_user, ro_pw = targets.get_credentials(target.id, "ro")
-        with psycopg.connect(host=target.host, port=target.port,
-                             dbname=parsed["database"], user=ro_user, password=ro_pw,
-                             connect_timeout=10,
-                             **cfg.target_ssl_kwargs(target.host)) as conn, \
-                conn.cursor() as cur:
-            cur.execute("SELECT 1 FROM information_schema.tables "
-                        "WHERE table_schema='dba' AND table_name=%s", (table,))
-            exists = cur.fetchone() is not None
-            existing_cols = []
-            if exists:
-                cur.execute("SELECT column_name FROM information_schema.columns "
-                            "WHERE table_schema='dba' AND table_name=%s", (table,))
-                existing_cols = [r[0] for r in cur.fetchall()]
-    except Exception as e:
-        notifications.dm_requester(
-            client, uid, f":x: *CSV import:* the bot could not check the target "
-            f"table `dba.{table}`: {str(e).splitlines()[0]}")
+        res = core_import.submit(
+            client, uid=uid, user_name=user.get("name") or user.get("username"),
+            target=target, database=parsed["database"], table=table,
+            is_new=is_new, unlogged=bool(parsed["unlogged"]) if is_new else False,
+            delimiter=delimiter, data=data,
+            coldefs_text=parsed.get("coldefs_text") if is_new else None,
+            column_names=None, slack_file_id=parsed["file_id"], origin="slack")
+    except core_import.ImportRefused as e:
+        notifications.dm_requester(client, uid, e.slack_text())
         return
-
-    if is_new and exists:
-        notifications.dm_requester(
-            client, uid, f":x: *CSV import refused:* `dba.{table}` already "
-            f"exists. Use the 'existing table' option to add rows to it, or "
-            f"pick a new name.")
-        return
-    if not is_new and not exists:
-        notifications.dm_requester(
-            client, uid, f":x: *CSV import refused:* `dba.{table}` does not "
-            f"exist. Use the 'new table' option to create it.")
-        return
-    if not is_new:
-        missing = [c for c in pc.columns if c not in existing_cols]
-        if missing:
-            notifications.dm_requester(
-                client, uid, f":x: *CSV import refused:* the CSV columns "
-                f"{', '.join('`'+m+'`' for m in missing)} are not in "
-                f"`dba.{table}`. The CSV header must use only the table's columns.")
-            return
-
-    # Optional user-supplied column types (new-table only). Blank = all TEXT.
-    column_defs = None
-    if is_new and parsed.get("coldefs_text"):
-        column_defs, cd_err = csv_import.parse_column_defs(
-            parsed["coldefs_text"], len(pc.columns))
-        if cd_err:
-            notifications.dm_requester(
-                client, uid, f":x: *CSV import refused:* {cd_err}")
-            return
-
-    # Insert the import row, then write the CSV to disk under its id.
-    with db.transaction() as cur:
-        cur.execute(
-            "INSERT INTO csv_imports "
-            "(requester_slack_id, requester_name, target_server_id, database_name, "
-            " table_name, is_new_table, unlogged, delimiter, columns, column_defs, "
-            " row_count, byte_size, slack_file_id, status) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s,%s,'pending') "
-            "RETURNING id",
-            (uid, user.get("name") or user.get("username"), target.id, parsed["database"],
-             table, is_new, parsed["unlogged"] if is_new else False, delimiter,
-             json.dumps(pc.columns),
-             json.dumps(column_defs) if column_defs else None,
-             pc.row_count, pc.byte_size, parsed["file_id"]),
-        )
-        import_id = cur.fetchone()["id"]
-        audit.log_in(cur, None, uid, user.get("name"), "import_submitted", {
-            "import_id": import_id, "table": f"dba.{table}",
-            "is_new_table": is_new, "row_count": pc.row_count,
-            "target_alias": target.alias, "database": parsed["database"],
-        })
-
-    executor.IMPORT_DIR.mkdir(parents=True, exist_ok=True)
-    csv_path = executor.IMPORT_DIR / f"import_{import_id}.csv"
-    csv_path.write_bytes(data)
-    db.execute("UPDATE csv_imports SET csv_file_path=%s WHERE id=%s",
-               (str(csv_path), import_id))
-
-    imp = db.fetch_one("SELECT * FROM csv_imports WHERE id=%s", (import_id,))
-    if not admins.list_active():
+    import_id = res.imp["id"]
+    pc = res.parsed
+    if not res.admins_notified:
         notifications.dm_requester(
             client, uid, f":warning: *CSV import `#{import_id}` saved*, but "
             f"there is no active admin to approve it. Contact the DBA team.")
         return
-    notifications.notify_admins_import(client, imp, pc)
     notifications.dm_requester(
         client, uid,
         f":hourglass_flowing_sand: *CSV import `#{import_id}` submitted* — "

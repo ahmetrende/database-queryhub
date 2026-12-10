@@ -5,6 +5,7 @@
 // super-admin never waits for a DBA, so the button says Execute.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -101,11 +102,11 @@ function mountEditor(value) {
     value, docId: 't1', fontSize: 13, engineId: 'postgres', onChange: () => {},
     schema: { tables: [], columns: [], dbs: [] }, onRunSelection: () => {}, onRun: () => {},
     onSelectionChange: (n) => seen.push(n) }));
-  const ta = ui.doc.querySelector('textarea');
+  const drv = editorDriver(ui.win);
   const select = (a, b) => {
-    ui.React.act(() => { ta.focus(); ta.setSelectionRange(a, b); ta.dispatchEvent(new ui.win.Event('select', { bubbles: true })); });
+    ui.React.act(() => { drv.caret(a, b); drv.selectEvent(); });
   };
-  return { seen, select, ta, win: ui.win };
+  return { seen, select, drv, win: ui.win };
 }
 
 test('the editor reports the selection when it changes, once per change', jsdomOpts, () => {
@@ -122,8 +123,8 @@ test('an input reports the selection in the next task, never inside the input ev
   const ed = mountEditor(TEXT);
   ed.select(10, 26);
   assert.equal(ed.seen.length, 2);
-  ed.ta.setSelectionRange(11, 11);
-  ed.ta.dispatchEvent(new ed.win.Event('input', { bubbles: true }));
+  ed.drv.setSel(11, 11);
+  ed.drv.fire(new ed.win.Event('input', { bubbles: true }));
   assert.equal(ed.seen.length, 2, 'nothing while the input event runs: React has not seen the new text yet');
   await new Promise(r => setTimeout(r, 5));
   assert.equal(ed.seen.length, 3, 'then the report comes');

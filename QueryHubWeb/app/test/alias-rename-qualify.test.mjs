@@ -10,6 +10,7 @@
 // jsdom rule: compare booleans or text, never pass a DOM node to assert.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -185,12 +186,12 @@ function mount(initial, extra = {}) {
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   React.act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
+  const drv = editorDriver(win);
   const ed = {
-    win, ta, ctl, React,
-    caret(pos) { ta.focus(); ta.setSelectionRange(pos, pos); },
-    select(a, b) { ta.focus(); ta.setSelectionRange(a, b); },
-    press(key, mods = {}, el = ta) {
+    win, drv, ctl, React,
+    caret(pos) { drv.caret(pos); },
+    select(a, b) { drv.caret(a, b); },
+    press(key, mods = {}, el = drv.el) {
       const ev = new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
       React.act(() => el.dispatchEvent(ev));
       return ev;

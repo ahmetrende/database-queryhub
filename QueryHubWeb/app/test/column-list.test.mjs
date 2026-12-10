@@ -7,6 +7,7 @@
 // table nobody knows lists nothing. Other positions get the normal list.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -198,24 +199,20 @@ function mount(initial) {
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   React.act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
-  const setValue = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set;
+  const drv = editorDriver(win);
   const ed = {
-    win, ta, ctl, act: React.act,
-    caret(pos) { ta.focus(); ta.setSelectionRange(pos, pos); },
+    win, drv, ctl, act: React.act,
+    caret(pos) { drv.caret(pos); },
     typeAt(pos, ch) {
-      ta.focus();
-      ta.setSelectionRange(pos, pos);
+      drv.caret(pos);
       React.act(() => {
-        ta.dispatchEvent(new win.InputEvent('beforeinput', { inputType: 'insertText', data: ch, bubbles: true, cancelable: true }));
-        setValue.call(ta, ta.value.slice(0, pos) + ch + ta.value.slice(pos));
-        ta.setSelectionRange(pos + 1, pos + 1);
-        ta.dispatchEvent(new win.InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true }));
+        drv.beforeInput('insertText', ch);
+        drv.input(drv.text.slice(0, pos) + ch + drv.text.slice(pos), pos + 1, 'insertText', ch);
       });
     },
     press(key, mods = {}) {
-      const ev = new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
-      React.act(() => ta.dispatchEvent(ev));
+      let ev;
+      React.act(() => { ev = drv.key(key, mods); });
       return ev;
     },
     ctrlSpace() { return ed.press(' ', { ctrlKey: true, code: 'Space' }); },

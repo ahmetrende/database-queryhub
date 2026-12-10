@@ -14,6 +14,7 @@
 //     order, joined with ', '.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -240,25 +241,22 @@ function mount(initial, engineId = 'postgres') {
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   React.act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
-  const setValue = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set;
+  const drv = editorDriver(win);
   const ed = {
-    win, ta, ctl,
-    caret(pos) { ta.focus(); ta.setSelectionRange(pos, pos); },
+    win, drv, ctl,
+    caret(pos) { drv.caret(pos); },
     type(s) {
       for (const ch of s) {
-        const a = ta.selectionStart, v = ta.value;
+        const [a] = drv.sel, v = drv.text;
         React.act(() => {
-          ta.dispatchEvent(new win.InputEvent('beforeinput', { inputType: 'insertText', data: ch, bubbles: true, cancelable: true }));
-          setValue.call(ta, v.slice(0, a) + ch + v.slice(a));
-          ta.setSelectionRange(a + 1, a + 1);
-          ta.dispatchEvent(new win.InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true }));
+          drv.beforeInput('insertText', ch);
+          drv.input(v.slice(0, a) + ch + v.slice(a), a + 1, 'insertText', ch);
         });
       }
     },
     press(key, mods = {}) {
-      const ev = new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
-      React.act(() => ta.dispatchEvent(ev));
+      let ev;
+      React.act(() => { ev = drv.key(key, mods); });
       return ev;
     },
     ctrlSpace() { return ed.press(' ', { ctrlKey: true, code: 'Space' }); },
@@ -309,7 +307,7 @@ test('Enter inserts the checked columns in check order', dom, async () => {
   assert.equal(ed.ctl.v, 'select o.note, o.id from orders o join users u on u.id = o.id');
   assert.equal(ed.popup(), null);
   await new Promise(r => ed.win.requestAnimationFrame(r));
-  assert.equal(ed.ta.selectionStart, 'select o.note, o.id'.length, 'the caret goes after the inserted text');
+  assert.equal(ed.drv.sel[0], 'select o.note, o.id'.length, 'the caret goes after the inserted text');
 });
 
 test('a click on the box checks the row and keeps the list open', dom, () => {

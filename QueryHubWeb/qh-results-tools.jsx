@@ -886,7 +886,105 @@ async function qhResRowsUpTo(result, cap) {
   return rows.slice(0, want);
 }
 
-Object.assign(window, { qhResRowsUpTo, QH_GROUP_MAX, QH_GROUP_NULL, qhGroupRows, qhPlanScope, qhPlanForScope, qhResExactInt, qhRelatedLiteral, qhRelatedIdent, qhRelatedSql, qhRelatedFkTarget,
+// Colour rules of the result grid (2026-12-10). The stored shape and the
+// palette are in qh-data.jsx (qhCrNormalize, QH_CR_COLORS). This part is pure:
+// compile the rules once per render, then paint each row of the page. Only the
+// screen changes. Copy and export never read a colour.
+//
+// A compiled rule has `ok` false when it cannot match: a regular expression
+// that does not compile (`error` says why) or an operator that needs a value
+// and has none. The grid ignores such a rule. The panel shows the error.
+const QH_CR_NEEDS_VALUE = new Set(['gt', 'ge', 'lt', 'le', 'contains', 'starts', 'regex']);
+function qhCrCompile(rules) {
+  return qhCrNormalize(rules).map((r, i) => {
+    const c = { ...r, i, ok: true, error: '' };
+    if (QH_CR_NEEDS_VALUE.has(r.op) && r.value === '') { c.ok = false; return c; }
+    if (r.op === 'regex') {
+      try { c.re = new RegExp(r.value); } catch (e) {
+        c.ok = false;
+        c.error = 'This regular expression is not valid. The rule is off.';
+      }
+    }
+    if (r.op === 'contains' || r.op === 'starts') c.low = r.value.toLowerCase();
+    return c;
+  });
+}
+
+// A number compare when both sides are numbers, else a text compare. Two
+// integers compare as BigInt, so ids past 2^53 keep their order.
+function qhCrCompare(a, b) {
+  const sa = a.trim(), sb = b.trim();
+  if (QH_RES_NUM_RE.test(sa) && QH_RES_NUM_RE.test(sb)) {
+    if (QH_RES_INT_RE.test(sa) && QH_RES_INT_RE.test(sb)) {
+      const x = BigInt(sa), y = BigInt(sb);
+      return x < y ? -1 : x > y ? 1 : 0;
+    }
+    const x = Number(sa), y = Number(sb);
+    return x < y ? -1 : x > y ? 1 : 0;
+  }
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+// One rule against one cell. A masked cell has no value for a rule: nothing
+// matches it, not even "is null" or "is not null". Otherwise a SQL NULL matches
+// only "is null" and "is not null". "contains" and "starts with" ignore case.
+function qhCrTest(r, v, isNull, masked) {
+  if (!r || !r.ok || masked) return false;
+  if (r.op === 'null') return !!isNull;
+  if (r.op === 'notnull') return !isNull;
+  if (isNull) return false;
+  const s = v == null ? '' : String(v);
+  switch (r.op) {
+    case 'eq': return qhCrCompare(s, r.value) === 0;
+    case 'ne': return qhCrCompare(s, r.value) !== 0;
+    case 'gt': return qhCrCompare(s, r.value) > 0;
+    case 'ge': return qhCrCompare(s, r.value) >= 0;
+    case 'lt': return qhCrCompare(s, r.value) < 0;
+    case 'le': return qhCrCompare(s, r.value) <= 0;
+    case 'contains': return s.toLowerCase().includes(r.low);
+    case 'starts': return s.toLowerCase().startsWith(r.low);
+    case 'regex': return r.re.test(s);
+    default: return false;
+  }
+}
+
+// The colours of one row: { row, cells }. `row` is the colour key of the first
+// row rule that matches, or null. `cells` maps a column to the colour key of
+// the first cell rule that matches it, or is null. A cell colour shows over
+// the row colour. A rule with no column ('') checks every column. A rule for a
+// column that the result does not have never matches. `info(col)` gives
+// { isNull, masked } for the cell.
+function qhCrPaint(compiled, cols, row, info) {
+  const out = { row: null, cells: null };
+  if (!compiled || !compiled.length || !row) return out;
+  const has = new Set(cols);
+  const memo = {};
+  const hit = (r, c) => {
+    if (!has.has(c)) return false;
+    const x = memo[c] || (memo[c] = info(c) || {});
+    return qhCrTest(r, row[c], x.isNull, x.masked);
+  };
+  for (const r of compiled) {
+    if (r.scope !== 'row' || !r.ok) continue;
+    if (r.col ? hit(r, r.col) : cols.some(c => hit(r, c))) { out.row = r.color; break; }
+  }
+  for (const c of cols) {
+    for (const r of compiled) {
+      if (r.scope !== 'cell' || !r.ok || (r.col && r.col !== c)) continue;
+      if (hit(r, c)) { (out.cells || (out.cells = {}))[c] = r.color; break; }
+    }
+  }
+  return out;
+}
+
+// The CSS value of a colour key, or '' for an unknown key.
+function qhCrColorVar(key) {
+  const c = QH_CR_COLORS.find(x => x[0] === key);
+  return c ? c[2] : '';
+}
+
+Object.assign(window, { qhCrCompile, qhCrCompare, qhCrTest, qhCrPaint, qhCrColorVar,
+  qhResRowsUpTo,QH_GROUP_MAX, QH_GROUP_NULL, qhGroupRows, qhPlanScope, qhPlanForScope, qhResExactInt, qhRelatedLiteral, qhRelatedIdent, qhRelatedSql, qhRelatedFkTarget,
   qhResultRelMeta, qhResultPlainCols, qhResultFks, qhResultRefs, qhResIsNull, qhResCapNote, qhResJsonKind, qhResJsonCell,
   QH_RES_MAX_ROWS, qhResCompareCells, qhResSortRows, qhResFilterRows,
   qhResAggregate, qhPrettyJson, qhUseResultView,

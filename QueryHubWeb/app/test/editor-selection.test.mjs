@@ -12,6 +12,7 @@
 // survive blur.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver, textareaOnly, cm6Only } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -86,8 +87,8 @@ function mount() {
     ...extra,
   })));
   render();
-  const ta = win.document.querySelector('textarea');
-  assert.ok(ta, 'the editor rendered no textarea');
+  const drv = editorDriver(win);
+  assert.ok(drv.el, 'the editor rendered no editor');
 
   return {
     curSel, primary, state,
@@ -95,23 +96,22 @@ function mount() {
       const i = SCRIPT.indexOf(needle);
       assert.ok(i >= 0, 'test needle is not in the script: ' + needle);
       act(() => {
-        ta.selectionStart = i; ta.selectionEnd = i + needle.length;
-        ta.dispatchEvent(new win.Event('select', { bubbles: true }));
+        drv.setSel(i, i + needle.length);
+        drv.selectEvent();
       });
     },
     clear() {
       act(() => {
-        ta.selectionStart = ta.selectionEnd = 0;
-        ta.dispatchEvent(new win.Event('select', { bubbles: true }));
+        drv.setSel(0, 0);
+        drv.selectEvent();
       });
     },
-    blur() { act(() => ta.blur()); },
+    blur() { act(() => drv.blur()); },
     press(key) {
-      act(() => ta.dispatchEvent(new win.KeyboardEvent(
-        'keydown', { key, bubbles: true, cancelable: true })));
+      act(() => { drv.key(key); });
     },
     took() { const r = state.ran; state.ran = null; return r; },
-    render, win, ta,
+    render, win, drv,
   };
 }
 
@@ -183,9 +183,34 @@ test('wrapping is off by default and the editor says so', opts, () => {
     + 'one-line-one-number reading of the gutter');
   assert.equal(ed.win.document.querySelector('.qh-wrapmeas'), null,
     'the measuring mirror should not exist when it cannot be needed');
+  assert.equal(ed.win.document.querySelector('.cm-lineWrapping'), null,
+    'CodeMirror must not wrap either');
 });
 
-test('turning wrap on adds the mirror and marks the editor', opts, () => {
+// CodeMirror 6 (2026-12-10): CodeMirror wraps and numbers the lines itself.
+// These are the CodeMirror forms of the four mirror tests below.
+test('CodeMirror: turning wrap on wraps the lines and marks the editor', { ...opts, ...cm6Only }, () => {
+  const ed = mount();
+  ed.render({ wrap: true });
+  const host = ed.win.document.querySelector('.qh-editor');
+  assert.ok(host.className.includes('is-wrap') && host.className.includes('is-cm'));
+  assert.ok(ed.win.document.querySelector('.cm-content.cm-lineWrapping'), 'the content must wrap');
+  assert.equal(ed.win.document.querySelector('.qh-wrapmeas'), null, 'no measuring mirror on CodeMirror');
+  ed.render({ wrap: false });
+  assert.equal(ed.win.document.querySelector('.cm-lineWrapping'), null, 'wrap goes off again');
+});
+
+test('CodeMirror: the gutter has one number per LOGICAL line, wrapped or not', { ...opts, ...cm6Only }, () => {
+  const ed = mount();
+  for (const wrap of [false, true]) {
+    ed.render({ wrap });
+    const nos = editorDriver(ed.win).lineNumbers();
+    assert.equal(nos.length, SCRIPT.split('\n').length);
+    assert.equal(nos[0].textContent, '1');
+  }
+});
+
+test('turning wrap on adds the mirror and marks the editor', { ...opts, ...textareaOnly }, () => {
   const ed = mount();
   ed.render({ wrap: true });
   const host = ed.win.document.querySelector('.qh-editor');
@@ -197,7 +222,7 @@ test('turning wrap on adds the mirror and marks the editor', opts, () => {
     'the mirror is a measuring device and must not be read aloud');
 });
 
-test('the mirror has one child per LOGICAL line, and React owns none of them', opts, () => {
+test('the mirror has one child per LOGICAL line, and React owns none of them', { ...opts, ...textareaOnly }, () => {
   // The child list is built imperatively on purpose: letting React render these
   // AND patching them by hand is an ownership conflict, and on a keystroke that
   // reduces the line count React tries to remove a node the patch already
@@ -212,7 +237,7 @@ test('the mirror has one child per LOGICAL line, and React owns none of them', o
   }
 });
 
-test('the gutter still renders one number per logical line while wrapped', opts, () => {
+test('the gutter still renders one number per logical line while wrapped', { ...opts, ...textareaOnly }, () => {
   // Wrapping changes each number's HEIGHT, never the count: line 3 is line 3
   // however many visual rows it occupies.
   const ed = mount();

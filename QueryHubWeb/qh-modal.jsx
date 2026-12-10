@@ -44,6 +44,8 @@ function qhFocusables(root) {
 const QH_FIELD_TAGS = ['INPUT', 'TEXTAREA', 'SELECT'];
 const QH_NON_TEXT_INPUT = ['checkbox', 'radio', 'button', 'submit', 'reset', 'hidden', 'file', 'image', 'range', 'color'];
 function qhIsFieldEl(el) {
+  // The SQL editor on CodeMirror 6 is a contenteditable node, not a TEXTAREA.
+  if (el && el.isContentEditable) return true;
   if (!el || QH_FIELD_TAGS.indexOf(el.tagName) < 0) return false;
   if (el.tagName === 'INPUT' && QH_NON_TEXT_INPUT.indexOf(String(el.type || '').toLowerCase()) >= 0) return false;
   return !el.disabled;

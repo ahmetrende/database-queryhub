@@ -8,6 +8,7 @@
 // pointer shows the card and Escape hides it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -211,13 +212,13 @@ function mount(text) {
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
-  assert.ok(ta, 'the editor rendered no textarea');
+  const drv = editorDriver(win);
+  assert.ok(drv.el, 'the editor rendered no editor');
   return {
-    win, ta, act,
+    win, drv, act,
     card: () => win.document.querySelector('.qh-hover-card'),
-    move(x, y) { act(() => { ta.dispatchEvent(new win.MouseEvent('mousemove', { clientX: x, clientY: y, bubbles: true })); }); },
-    key(k) { act(() => { ta.dispatchEvent(new win.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true })); }); },
+    move(x, y) { act(() => { drv.fire(new win.MouseEvent('mousemove', { clientX: x, clientY: y, bubbles: true })); }); },
+    key(k) { act(() => { drv.key(k); }); },
     async wait(ms) { await act(async () => { await sleep(ms); }); },
   };
 }

@@ -8,6 +8,7 @@
 //   * A caret in a blank or comment-only part gives no statement.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 
 import { bareWindow, loadInto } from './_load.mjs';
 import { page, web, jsdomOpts } from './_mount.mjs';
@@ -112,14 +113,14 @@ function mount(value) {
   ui.render(ui.React.createElement(ui.win.SqlEditor, {
     value, docId: 't1', fontSize: 13, engineId: 'postgres', onChange: () => {},
     schema: { tables: [], columns: [], dbs: [] }, onRunSelection: (s) => sent.push(s), onRun: () => sent.push('RUN') }));
-  const ta = ui.doc.querySelector('textarea');
+  const drv = editorDriver(ui.win);
   const press = (key, mods = {}) => {
-    const ev = new ui.win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
-    ui.React.act(() => ta.dispatchEvent(ev));
+    let ev;
+    ui.React.act(() => { ev = drv.key(key, mods); });
     return ev;
   };
-  const caret = (a, b = a) => { ta.focus(); ta.setSelectionRange(a, b); };
-  return { ta, sent, press, caret };
+  const caret = (a, b = a) => { drv.caret(a, b); };
+  return { drv, sent, press, caret };
 }
 
 const SCRIPT = 'select 1;\n\nselect 2\n  from t;\nselect 3';
@@ -131,7 +132,7 @@ test('F8 with no selection runs the statement at the caret and selects it', jsdo
   const ev = ed.press('F8');
   assert.ok(ev.defaultPrevented);
   assert.deepEqual(ed.sent, ['select 2\n  from t'], 'the whole statement, not the line');
-  assert.deepEqual([ed.ta.selectionStart, ed.ta.selectionEnd], [want.start, want.end], 'the person sees what runs');
+  assert.deepEqual(ed.drv.sel, [want.start, want.end], 'the person sees what runs');
 });
 
 test('F8 on a blank line runs nothing', jsdomOpts, () => {
@@ -155,7 +156,7 @@ test('Shift+Alt+S selects the statement at the caret and runs nothing', jsdomOpt
   // e.key is not S on a Mac with Alt held, so the editor reads e.code.
   const ev = ed.press('Í', { code: 'KeyS', shiftKey: true, altKey: true });
   assert.ok(ev.defaultPrevented);
-  assert.deepEqual([ed.ta.selectionStart, ed.ta.selectionEnd], [want.start, want.end]);
+  assert.deepEqual(ed.drv.sel, [want.start, want.end]);
   assert.deepEqual(ed.sent, [], 'it runs nothing');
 });
 
@@ -221,8 +222,11 @@ test('blank line: blank lines at the top and the end are not cuts', () => {
 
 test('F8 and Shift+Alt+S pick the function from the setting, and the tab bar offers it', () => {
   const src = web('qh-editor.jsx');
-  assert.equal((src.match(/\(blankStop \? qhStatementAtBlank : qhStatementAt\)\(ta\.value, ta\.selectionStart\)/g) || []).length, 2);
-  assert.match(src, /function SqlEditor\(\{ value, onChange, fontSize, wrap, blankStop,/);
+  // Two engines (2026-12-10): SqlEditorCm and SqlEditorTextarea share the same
+  // key code, so each place shows up twice until the textarea engine goes.
+  assert.equal((src.match(/\(blankStop \? qhStatementAtBlank : qhStatementAt\)\(ta\.value, ta\.selectionStart\)/g) || []).length, 4);
+  assert.match(src, /function SqlEditorTextarea\(\{ value, onChange, fontSize, wrap, blankStop,/);
+  assert.match(src, /function SqlEditorCm\(\{ value, onChange, fontSize, wrap, blankStop,/);
   assert.match(src, /A blank line ends the statement \(F8, ⇧ \+ ⌥ \/ Alt \+ S\)/);
   const app = web('qh-app.jsx');
   assert.match(app, /localStorage\.getItem\('qh\.f8blank\.v1'\) === '1'/);

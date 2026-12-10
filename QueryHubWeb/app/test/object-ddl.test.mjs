@@ -7,6 +7,7 @@
 // jsdom rule: compare booleans or text, never pass a DOM node to assert.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -52,13 +53,13 @@ function mount(initial, extra = {}) {
   React.act(() => root.render(React.createElement(win.SqlEditor, {
     value: initial, docId: 't1', fontSize: 13, schema: { tables: [] }, engineId: 'postgres', onChange: () => {},
     onNotice: (m) => ctl.notices.push(m), onScriptCreate: (n) => ctl.scripts.push(n), ...extra })));
-  const ta = win.document.querySelector('textarea');
+  const drv = editorDriver(win);
   return {
     ctl,
     press(pos) {
-      ta.focus(); ta.setSelectionRange(pos, pos);
-      const ev = new win.KeyboardEvent('keydown', { key: 'Î', code: 'KeyD', shiftKey: true, altKey: true, bubbles: true, cancelable: true });
-      React.act(() => ta.dispatchEvent(ev));
+      drv.caret(pos);
+      let ev;
+      React.act(() => { ev = drv.key('Î', { code: 'KeyD', shiftKey: true, altKey: true }); });
       return ev;
     },
   };
@@ -79,7 +80,7 @@ test('the tree menu, the app and the API are wired', () => {
   const panels = web('qh-panels.jsx');
   assert.match(panels, /onScriptCreate\(menu\.c, menu\.db, qhQualify\(menu\.c, menu\.db, menu\.table\)\)/);
   assert.match(panels, /Script as CREATE/);
-  assert.match(panels, /<SchemaTree onScriptCreate=\{onScriptCreate\}/);
+  assert.match(panels, /<SchemaTree [^>]*onScriptCreate=\{onScriptCreate\}/);
   const app = web('qh-app.jsx');
   assert.match(app, /onOpenTable=\{openTable\} onScriptCreate=\{scriptCreate\}/);
   assert.match(app, /onNotice=\{pushToast\} onScriptCreate=\{scriptCreateHere\}[ />]/);

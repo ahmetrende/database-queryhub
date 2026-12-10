@@ -87,6 +87,15 @@ function qhTeamIdWire(id) {
   return /^\d+$/.test(String(id)) ? Number(id) : id;
 }
 
+// The query string of an import upload: the file name, and the sheet (XLSX)
+// or the delimiter (CSV) when the person picked one.
+function qhImportQuery(file, o) {
+  const q = ['filename=' + encodeURIComponent((file && file.name) || '')];
+  if (o && o.sheet) q.push('sheet=' + encodeURIComponent(o.sheet));
+  if (o && o.delimiter) q.push('delimiter=' + encodeURIComponent(o.delimiter));
+  return q.join('&');
+}
+
 // The Slack SSO entry point — a full-page navigation (server builds the
 // authorize URL with state + openid/email/profile scopes, sets the cookie
 // on callback, then redirects back here).
@@ -144,6 +153,11 @@ const qhApi = {
   // {snapshotAt, sig} of one database's catalog, the same values /schema
   // gives. The page asks every five minutes and reloads /schema when `sig`
   // changed. It reads QueryHub's copy and never asks the target.
+  // Partitions, sequences, triggers and types of one database, for the tree
+  // (2026-12-10). {sequences, triggers, types, partitions, truncated, supported}.
+  // It reads QueryHub's copy and never asks the target.
+  objects:     (conn, dbn) => qhFetch('/connections/' + encodeURIComponent(conn) +
+                                      '/databases/' + encodeURIComponent(dbn) + '/objects'),
   schemaStamp: (conn, dbn) => qhFetch('/connections/' + encodeURIComponent(conn) +
                                       '/databases/' + encodeURIComponent(dbn) + '/schema/stamp'),
   // Columns of ONE relation, read live from the target (every engine) — for
@@ -155,6 +169,11 @@ const qhApi = {
                                       '/columns?table=' + encodeURIComponent(table)),
   // Server DB roles (super-only, enforced server-side). {roles:[{name,kind,login,sup,note}]}.
   roles:       (conn)  => qhFetch('/connections/' + encodeURIComponent(conn) + '/roles'),
+  // Roles and grants page (2026-12-10, super-only, audited, role_viewer.py):
+  // {engine, database, fetchedAt, principals, memberships, privileges, notes,
+  // truncated, roles}. 501 on an engine without the view.
+  rolesDetail: (conn, db) => qhFetch('/connections/' + encodeURIComponent(conn) + '/roles?detail=1'
+                                     + (db ? '&database=' + encodeURIComponent(db) : '')),
   // The read replicas a super-admin can send one query to, with the health the
   // automatic routing sees (super-only, enforced server-side):
   // {replicas:[{id,name,healthy,lagSeconds,reason}]}. Submit with
@@ -168,6 +187,11 @@ const qhApi = {
   objectDdl: (conn, dbn, name) => qhFetch('/connections/' + encodeURIComponent(conn) +
                                       '/databases/' + encodeURIComponent(dbn) +
                                       '/ddl?name=' + encodeURIComponent(name)),
+  // A standard report of one database, built from the catalog snapshot
+  // (largest-tables, largest-indexes, schema-summary). It never reaches the target.
+  catalogReport: (conn, dbn, name) => qhFetch('/connections/' + encodeURIComponent(conn) +
+                                      '/databases/' + encodeURIComponent(dbn) +
+                                      '/reports/' + encodeURIComponent(name)),
   saved:       ()      => qhFetch('/saved'),
   // `f` is an optional search: { q, since, until }. `since` and `until` are
   // 'YYYY-MM-DD' days on this browser's clock: `tz` sends the offset east of
@@ -185,6 +209,15 @@ const qhApi = {
   // Reserve the id a new tab will submit under, so the number on screen is the
   // real request id from the first keystroke rather than appearing after submit.
   reserveDraft: ()      => qhFetch('/queries/draft', { method: 'POST' }),
+  // Data import into the dba schema (2026-12-10, gap D1). The upload body is
+  // the raw file, not multipart. The server answers with a preview.
+  importUpload: (file, o) => qhFetch('/imports/upload?' + qhImportQuery(file, o),
+                  { method: 'POST', body: file, headers: { 'Content-Type': 'application/octet-stream' } }),
+  importPreview: (uploadId, delimiter) => qhFetch('/imports/uploads/' + encodeURIComponent(uploadId)
+                  + '/preview?delimiter=' + encodeURIComponent(delimiter || 'comma')),
+  importDrop:   (uploadId) => qhFetch('/imports/uploads/' + encodeURIComponent(uploadId), { method: 'DELETE' }),
+  importSubmit: (body)  => qhFetch('/imports', { method: 'POST', body: JSON.stringify(body) }),
+  importStatus: (id)    => qhFetch('/imports/' + encodeURIComponent(id)),
   submit:      (body)  => qhFetch('/queries', { method: 'POST', body: JSON.stringify(body) }),
   // Batch: submit several queries as one bundle (one Slack approval round).
   submitBatch: (body)  => qhFetch('/queries/batch', { method: 'POST', body: JSON.stringify(body) }),
@@ -509,6 +542,16 @@ const qhApi = {
   // Sessions and locks on one connection (2026-11-20). Super-admin only and read
   // only. The server answers 400 for an engine that has no session view.
   adminSessions:   (conn, db) => qhFetch('/admin/connections/' + encodeURIComponent(conn) + '/sessions' + (db ? '?database=' + encodeURIComponent(db) : '')),
+  // Top queries from pg_stat_statements (2026-12-10). Super-admin only, read
+  // only, PostgreSQL only: another engine gets 501. `order` is total, mean,
+  // calls, rows or read. The server caps `limit` at 200.
+  adminTopQueries: (conn, db, order, limit) => {
+    const q = [];
+    if (db) q.push('database=' + encodeURIComponent(db));
+    if (order) q.push('order=' + encodeURIComponent(order));
+    if (limit) q.push('limit=' + encodeURIComponent(limit));
+    return qhFetch('/admin/connections/' + encodeURIComponent(conn) + '/top-queries' + (q.length ? '?' + q.join('&') : ''));
+  },
   // People sync (2026-12-01): the daily job's state, its switch, a dry run and
   // the held removal list. Super-admin only.
   adminPeopleSync:          ()               => qhFetch('/admin/people-sync'),

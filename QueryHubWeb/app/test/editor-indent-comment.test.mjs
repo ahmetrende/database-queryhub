@@ -9,6 +9,7 @@
 // Each one is one undo step, and the selection stays on the same lines.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -97,14 +98,14 @@ function mount(initial, eng = 'postgres') {
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   React.act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
+  const drv = editorDriver(win);
   return {
-    win, ta, ctl,
-    get sel() { return [ta.selectionStart, ta.selectionEnd]; },
-    caret(i, j = i) { React.act(() => { ta.focus(); ta.setSelectionRange(i, j); }); },
+    win, drv, ctl,
+    get sel() { return drv.sel; },
+    caret(i, j = i) { React.act(() => { drv.caret(i, j); }); },
     press(key, mods = {}) {
-      const ev = new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
-      React.act(() => ta.dispatchEvent(ev));
+      let ev;
+      React.act(() => { ev = drv.key(key, mods); });
       return ev;
     },
     wait(ms) { return React.act(() => new Promise(r => setTimeout(r, ms))); },

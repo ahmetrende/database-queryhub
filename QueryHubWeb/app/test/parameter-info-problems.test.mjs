@@ -13,6 +13,7 @@
 //         (hover-info.test.mjs).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -143,29 +144,26 @@ function mount(initial, eng = 'postgres', schema = { tables: [], columns: [], db
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   React.act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
-  const setValue = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set;
+  const drv = editorDriver(win);
   return {
-    win, ta, ctl,
-    caret(i) { React.act(() => { ta.focus(); ta.setSelectionRange(i, i); }); },
+    win, drv, ctl,
+    caret(i) { React.act(() => { drv.caret(i); }); },
     type(s) {
       for (const ch of s) {
-        const a = ta.selectionStart, b = ta.selectionEnd, v = ta.value;
+        const [a, b] = drv.sel, v = drv.text;
         React.act(() => {
-          ta.dispatchEvent(new win.InputEvent('beforeinput', { inputType: 'insertText', data: ch, bubbles: true, cancelable: true }));
-          setValue.call(ta, v.slice(0, a) + ch + v.slice(b));
-          ta.setSelectionRange(a + 1, a + 1);
-          ta.dispatchEvent(new win.InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true }));
+          drv.beforeInput('insertText', ch);
+          drv.input(v.slice(0, a) + ch + v.slice(b), a + 1, 'insertText', ch);
         });
       }
     },
     press(key, mods = {}) {
-      const ev = new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
-      React.act(() => ta.dispatchEvent(ev));
-      React.act(() => ta.dispatchEvent(new win.KeyboardEvent('keyup', { key, bubbles: true, ...mods })));
+      let ev;
+      React.act(() => { ev = drv.key(key, mods); });
+      React.act(() => { drv.fire(new win.KeyboardEvent('keyup', { key, bubbles: true, ...mods })); });
       return ev;
     },
-    click() { React.act(() => ta.dispatchEvent(new win.MouseEvent('click', { bubbles: true }))); },
+    click() { React.act(() => { drv.fire(new win.MouseEvent('click', { bubbles: true })); }); },
     box() { return win.document.querySelector('.qh-sig'); },
     // A boolean, never the node: a failed assert prints its actual value, and
     // printing a JSDOM node walks the whole page (it ran out of memory once).
@@ -232,7 +230,9 @@ test('Up and Down pick the overload and keep the caret; one signature leaves the
   ed2.caret(7);
   ed2.type('length(');
   const up = ed2.press('ArrowUp');
-  assert.ok(!up.defaultPrevented, 'one signature: the arrow moves the caret');
+  // drv.left: the editor's key handler left the key alone (textarea: no
+  // preventDefault; CodeMirror: the key went on to CodeMirror's own keys).
+  assert.ok(ed2.drv.left(up), 'one signature: the arrow moves the caret');
 });
 
 test('the catalog signature on SQL Server EXEC, and no box for an unknown function', dom, () => {

@@ -11,6 +11,7 @@
 // with real key presses and real input events.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver, textareaOnly } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -209,42 +210,38 @@ function mount(docs, active) {
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
-  assert.ok(ta, 'the editor rendered no textarea');
-  const setValue = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set;
+  const drv = editorDriver(win);
+  assert.ok(drv.el, 'the editor rendered no editor');
 
   const ed = {
-    win, ta, ctl,
-    get text() { return ta.value; },
-    get sel() { return [ta.selectionStart, ta.selectionEnd]; },
-    caret(i, j = i) { ta.focus(); ta.setSelectionRange(i, j); },
+    win, drv, ctl,
+    get text() { return drv.text; },
+    get sel() { return drv.sel; },
+    caret(i, j = i) { drv.caret(i, j); },
     // One edit the way a browser delivers it: beforeinput (selection still the
-    // old one), then the text changes, then input. The native setter bypasses
-    // React's value tracker, as a real keystroke does.
+    // old one), then the text changes, then input. The driver's native setter
+    // bypasses React's value tracker, as a real keystroke does.
     input(inputType, next, caretAfter, data = null) {
       act(() => {
-        const bi = new win.InputEvent('beforeinput', { inputType, data, bubbles: true, cancelable: true });
-        ta.dispatchEvent(bi);
+        const bi = drv.beforeInput(inputType, data);
         if (bi.defaultPrevented) return;
-        setValue.call(ta, next);
-        ta.setSelectionRange(caretAfter, caretAfter);
-        ta.dispatchEvent(new win.InputEvent('input', { inputType, data, bubbles: true }));
+        drv.input(next, caretAfter, inputType, data);
       });
     },
     type(s) {
       for (const ch of s) {
-        const [a, b] = ed.sel, v = ta.value;
+        const [a, b] = ed.sel, v = drv.text;
         ed.input('insertText', v.slice(0, a) + ch + v.slice(b), a + 1, ch);
       }
     },
     backspace() {
-      const [a, b] = ed.sel, v = ta.value;
+      const [a, b] = ed.sel, v = drv.text;
       if (a !== b) ed.input('deleteContentBackward', v.slice(0, a) + v.slice(b), a);
       else ed.input('deleteContentBackward', v.slice(0, a - 1) + v.slice(a), a - 1);
     },
     press(key, mods = {}) {
-      const ev = new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
-      act(() => ta.dispatchEvent(ev));
+      let ev;
+      act(() => { ev = drv.key(key, mods); });
       return ev;
     },
     undo() { return ed.press('z', { metaKey: true }); },
@@ -351,7 +348,7 @@ test('a whole-line cut and its paste each undo', dom, () => {
   ed.caret(0);
   const paste = new ed.win.Event('paste', { bubbles: true, cancelable: true });
   Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'SELECT 1;\n' } });
-  ed.act(() => ed.ta.dispatchEvent(paste));
+  ed.act(() => { ed.drv.fire(paste); });
   assert.equal(ed.text, 'SELECT 1;\nSELECT 2;');
   ed.undo();
   assert.equal(ed.text, 'SELECT 2;');
@@ -363,7 +360,7 @@ test('a dropped tree object undoes', dom, () => {
   Object.defineProperty(drop, 'dataTransfer', { value: { getData: () => 'orders ', types: ['text/plain'] } });
   Object.defineProperty(drop, 'clientX', { value: 0 });
   Object.defineProperty(drop, 'clientY', { value: 0 });
-  ed.act(() => ed.ta.dispatchEvent(drop));
+  ed.act(() => { ed.drv.fire(drop); });
   assert.equal(ed.text, 'orders SELECT 1');
   ed.undo();
   assert.equal(ed.text, 'SELECT 1');
@@ -420,21 +417,22 @@ test('the browser\'s own Undo (menu, context menu) is answered with ours', dom, 
   ed.type('*');
   ed.press('Tab');
   const bi = new ed.win.InputEvent('beforeinput', { inputType: 'historyUndo', bubbles: true, cancelable: true });
-  ed.act(() => ed.ta.dispatchEvent(bi));
+  ed.act(() => { ed.drv.fire(bi); });
   assert.ok(bi.defaultPrevented, 'the browser must not run its own (empty) undo');
   assert.equal(ed.text, 'SELECT * FROM orders');
 });
 
-test('a browser undo that could not be cancelled is overruled by ours', dom, () => {
+// Textarea only: CodeMirror reads the DOM itself and has no stale browser text.
+// On CodeMirror the browser's undo arrives as beforeinput only (the test above).
+test('a browser undo that could not be cancelled is overruled by ours', { ...dom, ...textareaOnly }, () => {
   // No beforeinput first: a browser that only reports the input. Its own result
   // is thrown away and the step comes from our history.
   const ed = mount({ t1: '' }, 't1');
   ed.caret(0);
   ed.type('ab');
-  const setValue = Object.getOwnPropertyDescriptor(ed.win.HTMLTextAreaElement.prototype, 'value').set;
   ed.act(() => {
-    setValue.call(ed.ta, 'something else');
-    ed.ta.dispatchEvent(new ed.win.InputEvent('input', { inputType: 'historyUndo', bubbles: true }));
+    ed.drv.rawText('something else');
+    ed.drv.fire(new ed.win.InputEvent('input', { inputType: 'historyUndo', bubbles: true }));
   });
   assert.equal(ed.text, '');
   assert.equal(ed.ctl.texts.t1, '');

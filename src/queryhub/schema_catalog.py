@@ -230,6 +230,259 @@ def _routines(target, password: str | None, database: str) -> list[dict]:
         return []
 
 
+# The tree scans of migration 232, by name -> (EngineSpec field, cap).
+_OBJECT_SCANS = {
+    "partitions": ("partitions_sql", engines.CATALOG_PARTITIONS_CAP),
+    "sequences": ("sequences_sql", engines.CATALOG_OBJECTS_CAP),
+    "triggers": ("triggers_sql", engines.CATALOG_OBJECTS_CAP),
+    "types": ("types_sql", engines.CATALOG_OBJECTS_CAP),
+}
+# The kind that each scan writes to schema_objects.
+_OBJECT_KIND = {"sequences": "sequence", "triggers": "trigger", "types": "type"}
+# A longer text in a type summary is cut. An enum can have hundreds of labels.
+_SUMMARY_MAX_CHARS = 500
+
+
+def _object_scans(target, password: str | None,
+                  database: str) -> dict[str, list[dict] | None]:
+    """Partitions, sequences, triggers and types of one database, per the
+    engine's own catalog queries, on ONE connection.
+
+    Returns {scan: rows}. The value is [] when the engine has no such scan, so
+    the sync clears old rows of that kind. It is None when the scan failed, so
+    the sync keeps the last good rows. Failure is NON-FATAL, as for routines:
+    the tables and columns are what the tree needs first. A list longer than
+    the cap is cut to the cap and logged."""
+    spec = engines.spec(getattr(target, "engine", None))
+    queries = {name: getattr(spec, field) for name, (field, _cap) in _OBJECT_SCANS.items()
+               if getattr(spec, field, None)}
+    out: dict[str, list[dict] | None] = {name: [] for name in _OBJECT_SCANS}
+    if not queries:
+        return out
+    where = f"{getattr(target, 'alias', target.id)}/{database}"
+    try:
+        if spec.driver == "pyodbc":
+            from . import mssql_exec
+            got = mssql_exec.catalog_rows_many(
+                target.host, target.port, database, target.username, password,
+                queries)
+        else:
+            got = {}
+            with _connect(target, password, database) as conn:
+                for name, sql in queries.items():
+                    try:
+                        with conn.cursor() as cur:
+                            cur.execute(sql)
+                            cols = [d.name for d in cur.description]
+                            got[name] = [dict(zip(cols, row)) for row in cur.fetchall()]
+                    except Exception as exc:       # noqa: BLE001
+                        log.warning("%s scan failed for %s: %s", name, where,
+                                    type(exc).__name__)
+                        got[name] = None
+                        conn.rollback()            # the next scan needs a clean txn
+    except Exception as exc:                       # noqa: BLE001
+        log.warning("object scans failed for %s: %s", where, type(exc).__name__)
+        return {name: (None if name in queries else []) for name in _OBJECT_SCANS}
+    for name, rows in got.items():
+        cap = _OBJECT_SCANS[name][1]
+        if rows is not None and len(rows) > cap:
+            log.info("%s scan for %s: more than %d rows, list cut", name, where, cap)
+            rows = rows[:cap]
+        out[name] = rows
+    return out
+
+
+def _text(value) -> str | None:
+    """A catalog value as text, or None."""
+    return None if value is None else str(value)
+
+
+def _object_rows(scan: str, rows: list[dict]) -> list[tuple]:
+    """(schema, name, parent, detail) per row of one object scan. The detail
+    keys are short, because the route sends them as they are stored."""
+    out = []
+    for r in rows:
+        if scan == "sequences":
+            detail = {"type": _text(r.get("data_type")),
+                      "start": _text(r.get("start_value")),
+                      "inc": _text(r.get("increment_by")),
+                      "min": _text(r.get("min_value")),
+                      "max": _text(r.get("max_value")),
+                      "cycle": bool(r.get("cycle"))}
+            parent = ""
+        elif scan == "triggers":
+            detail = {"timing": _text(r.get("timing")),
+                      "events": _text(r.get("events")),
+                      "enabled": bool(r.get("enabled")),
+                      "level": _text(r.get("level")),
+                      "fn": _text(r.get("function_name"))}
+            parent = r.get("parent_name") or ""
+        else:
+            summary = _text(r.get("summary"))
+            if summary and len(summary) > _SUMMARY_MAX_CHARS:
+                summary = summary[:_SUMMARY_MAX_CHARS - 1].rstrip() + "…"
+            detail = {"kind": _text(r.get("type_kind")), "summary": summary}
+            parent = ""
+        out.append((r.get("schema_name") or "", r["object_name"], parent, detail))
+    return out
+
+
+def _sync_objects(cur, target_id: int, database: str, scan: str,
+                  rows: list[dict] | None) -> None:
+    """Diff one kind of schema_objects for a (target, database), the way
+    _sync_routines does. None (the scan failed) leaves the stored rows alone."""
+    if rows is None:
+        return
+    kind = _OBJECT_KIND[scan]
+    if not rows:
+        cur.execute("DELETE FROM schema_objects "
+                    " WHERE target_server_id = %s AND database_name = %s "
+                    "   AND object_kind = %s", (target_id, database, kind))
+        return
+    seen: dict[tuple, tuple] = {}
+    for r in _object_rows(scan, rows):
+        seen.setdefault(r[:3], r)
+    c = list(zip(*[(s, n, p, json.dumps(d, sort_keys=True))
+                   for s, n, p, d in seen.values()]))
+    cur.execute(
+        "INSERT INTO schema_objects (target_server_id, database_name, "
+        "  object_kind, schema_name, object_name, parent_name, detail) "
+        "SELECT %s, %s, %s, s, n, p, d::jsonb "
+        "  FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[]) "
+        "       AS u(s, n, p, d) "
+        "ON CONFLICT (target_server_id, database_name, object_kind, "
+        "             schema_name, object_name, parent_name) DO UPDATE "
+        "   SET detail = EXCLUDED.detail, snapshot_at = NOW() "
+        " WHERE schema_objects.detail IS DISTINCT FROM EXCLUDED.detail",
+        (target_id, database, kind, *[list(x) for x in c]))
+    cur.execute(
+        "DELETE FROM schema_objects so "
+        " WHERE so.target_server_id = %s AND so.database_name = %s "
+        "   AND so.object_kind = %s "
+        "   AND NOT EXISTS (SELECT 1 FROM unnest(%s::text[], %s::text[], %s::text[]) "
+        "                          AS u(s, n, p) "
+        "                    WHERE u.s = so.schema_name AND u.n = so.object_name "
+        "                      AND u.p = so.parent_name)",
+        (target_id, database, kind, list(c[0]), list(c[1]), list(c[2])))
+
+
+def _sync_partitions(cur, target_id: int, database: str,
+                     rows: list[dict] | None) -> None:
+    """Diff schema_partitions for a (target, database). None (the scan failed)
+    leaves the stored rows alone. Rows and bytes move every hour on a busy
+    table, so a changed estimate is a write. An unchanged one is not."""
+    if rows is None:
+        return
+    if not rows:
+        cur.execute("DELETE FROM schema_partitions "
+                    " WHERE target_server_id = %s AND database_name = %s",
+                    (target_id, database))
+        return
+    seen: dict[tuple, dict] = {}
+    for r in rows:
+        key = (r["parent_schema"], r["parent_name"], r["schema_name"],
+               str(r["partition_name"]))
+        seen.setdefault(key, r)
+    c = list(zip(*[(k[0], k[1], k[2], k[3],
+                    r.get("partition_number"), _text(r.get("bound")),
+                    r.get("row_estimate"), r.get("total_bytes"),
+                    bool(r.get("is_partitioned")))
+                   for k, r in seen.items()]))
+    cur.execute(
+        "INSERT INTO schema_partitions (target_server_id, database_name, "
+        "  parent_schema, parent_name, schema_name, partition_name, "
+        "  partition_number, bound, row_estimate, total_bytes, is_partitioned) "
+        "SELECT %s, %s, ps, pn, s, n, num, b, re, tb, sub "
+        "  FROM unnest(%s::text[], %s::text[], %s::text[], %s::text[], "
+        "              %s::int[], %s::text[], %s::bigint[], %s::bigint[], "
+        "              %s::boolean[]) "
+        "       AS u(ps, pn, s, n, num, b, re, tb, sub) "
+        "ON CONFLICT (target_server_id, database_name, parent_schema, "
+        "             parent_name, schema_name, partition_name) DO UPDATE "
+        "   SET partition_number = EXCLUDED.partition_number, "
+        "       bound = EXCLUDED.bound, row_estimate = EXCLUDED.row_estimate, "
+        "       total_bytes = EXCLUDED.total_bytes, "
+        "       is_partitioned = EXCLUDED.is_partitioned, snapshot_at = NOW() "
+        " WHERE (schema_partitions.partition_number, schema_partitions.bound, "
+        "        schema_partitions.row_estimate, schema_partitions.total_bytes, "
+        "        schema_partitions.is_partitioned) IS DISTINCT FROM "
+        "       (EXCLUDED.partition_number, EXCLUDED.bound, "
+        "        EXCLUDED.row_estimate, EXCLUDED.total_bytes, "
+        "        EXCLUDED.is_partitioned)",
+        (target_id, database, *[list(x) for x in c]))
+    cur.execute(
+        "DELETE FROM schema_partitions sp "
+        " WHERE sp.target_server_id = %s AND sp.database_name = %s "
+        "   AND NOT EXISTS (SELECT 1 FROM unnest(%s::text[], %s::text[], "
+        "                                        %s::text[], %s::text[]) "
+        "                          AS u(ps, pn, s, n) "
+        "                    WHERE u.ps = sp.parent_schema AND u.pn = sp.parent_name "
+        "                      AND u.s = sp.schema_name AND u.n = sp.partition_name)",
+        (target_id, database, list(c[0]), list(c[1]), list(c[2]), list(c[3])))
+
+
+def catalog_objects(target_id: int, database: str,
+                    cap: int = 2000, partition_cap: int = 5000) -> dict:
+    """Sequences, triggers, types and partitions of one (target, database),
+    from the bot DB only. Each list is cut at its cap, and `truncated` says
+    which ones were. Ordered by schema then name, so a cut is stable."""
+    out: dict = {"sequences": [], "triggers": [], "types": [], "partitions": [],
+                 "truncated": {}}
+    rows = db.fetch_all(
+        "SELECT object_kind, schema_name, object_name, parent_name, detail "
+        "  FROM schema_objects "
+        " WHERE target_server_id = %s AND database_name = %s "
+        " ORDER BY object_kind, schema_name, parent_name, object_name",
+        (target_id, database))
+    plural = {v: k for k, v in _OBJECT_KIND.items()}
+    for r in rows:
+        key = plural.get(r["object_kind"])
+        if key is None:
+            continue
+        bucket = out[key]
+        if len(bucket) >= cap:
+            out["truncated"][key] = True
+            continue
+        d = r["detail"] or {}
+        if isinstance(d, str):
+            d = json.loads(d)
+        item = {"s": r["schema_name"], "n": r["object_name"], **d}
+        if key == "triggers":
+            item["table"] = r["parent_name"] or None
+        bucket.append(item)
+    prows = db.fetch_all(
+        "SELECT parent_schema, parent_name, schema_name, partition_name, "
+        "       partition_number, bound, row_estimate, total_bytes, is_partitioned "
+        "  FROM schema_partitions "
+        " WHERE target_server_id = %s AND database_name = %s "
+        " ORDER BY parent_schema, parent_name, partition_number NULLS LAST, "
+        "          schema_name, partition_name "
+        " LIMIT %s",
+        (target_id, database, partition_cap + 1))
+    if len(prows) > partition_cap:
+        out["truncated"]["partitions"] = True
+        prows = prows[:partition_cap]
+    out["partitions"] = [
+        {"ps": p["parent_schema"], "pt": p["parent_name"], "s": p["schema_name"],
+         "n": p["partition_name"], "num": p["partition_number"],
+         "bound": p["bound"], "rows": p["row_estimate"],
+         "bytes": p["total_bytes"], "sub": bool(p["is_partitioned"])}
+        for p in prows]
+    return out
+
+
+def partition_counts(target_id: int, database: str) -> dict[tuple[str, str], int]:
+    """{(parent schema, parent name): direct partitions} from schema_partitions.
+    The /schema route uses it where schema_tables has no partition_count (SQL
+    Server)."""
+    return {(r["parent_schema"], r["parent_name"]): r["n"]
+            for r in db.fetch_all(
+                "SELECT parent_schema, parent_name, count(*)::int AS n "
+                "  FROM schema_partitions "
+                " WHERE target_server_id = %s AND database_name = %s "
+                " GROUP BY 1, 2", (target_id, database))}
+
+
 def snapshot_database(target, password: str | None,
                       database: str) -> tuple[int, int]:
     """Snapshot one target database into the bot DB. Returns
@@ -279,6 +532,8 @@ def snapshot_database(target, password: str | None,
                 c_cols = [d.name for d in cur.description]
                 columns = [dict(zip(c_cols, row)) for row in cur.fetchall()]
     routines = _routines(target, password, database)
+    # Partitions, sequences, triggers and types for the tree (migration 232).
+    scans = _object_scans(target, password, database)
 
     with db.transaction() as cur:
         id_by_key = _sync_tables(cur, target.id, database, tables)
@@ -297,6 +552,9 @@ def snapshot_database(target, password: str | None,
         # Same transaction as the tables: the catalog is read as one thing, so
         # it is replaced as one thing.
         _sync_routines(cur, target.id, database, routines)
+        _sync_partitions(cur, target.id, database, scans.get("partitions"))
+        for scan in _OBJECT_KIND:
+            _sync_objects(cur, target.id, database, scan, scans.get(scan))
     return len(tables), len(col_rows)
 
 
@@ -868,6 +1126,13 @@ def prune_databases(target, databases: list[str]) -> dict:
                     " WHERE target_server_id = %s AND database_name = ANY(%s)",
                     (target.id, list(databases)))
         functions = cur.rowcount
+        # The tree objects of migration 232 go with the rest of the database.
+        cur.execute("DELETE FROM schema_partitions "
+                    " WHERE target_server_id = %s AND database_name = ANY(%s)",
+                    (target.id, list(databases)))
+        cur.execute("DELETE FROM schema_objects "
+                    " WHERE target_server_id = %s AND database_name = ANY(%s)",
+                    (target.id, list(databases)))
         audit.log_in(cur, None, None, None, "schema_catalog_pruned",
                      {"target": target.alias, "targetId": target.id,
                       "databases": sorted(databases),
@@ -926,16 +1191,29 @@ def _clear_replica(replica: dict) -> dict | None:
             " WHERE f.target_server_id = t.id AND t.id = %s "
             "   AND t.replica_of IS NOT NULL", (rid,))
         functions = cur.rowcount
-        if not (tables or functions):
+        # The tree objects of migration 232, with the same replica guard.
+        cur.execute(
+            "DELETE FROM schema_partitions p USING target_servers t "
+            " WHERE p.target_server_id = t.id AND t.id = %s "
+            "   AND t.replica_of IS NOT NULL", (rid,))
+        partitions = cur.rowcount
+        cur.execute(
+            "DELETE FROM schema_objects o USING target_servers t "
+            " WHERE o.target_server_id = t.id AND t.id = %s "
+            "   AND t.replica_of IS NOT NULL", (rid,))
+        objects = cur.rowcount
+        if not (tables or functions or partitions or objects):
             return None
         audit.log_in(cur, None, None, None, "schema_catalog_pruned",
                      {"target": replica["alias"], "targetId": rid,
                       "replicaOf": replica["primary_alias"],
                       "databases": databases, "tables": tables,
                       "columns": columns, "functions": functions,
+                      "partitions": partitions, "objects": objects,
                       "why": "read replica: the hourly refresh skips replicas, "
                              "so these rows could only go stale"})
-    return {"tables": tables, "columns": columns, "functions": functions}
+    return {"tables": tables, "columns": columns, "functions": functions,
+            "partitions": partitions, "objects": objects}
 
 
 def clear_replica_catalog() -> list[dict]:

@@ -142,6 +142,23 @@ class EngineSpec:
     # pool was missing — it was Postgres-shaped for every target.
     routines_sql: str | None = None
 
+    # Catalog queries for the navigator tree (migration 232). The schema
+    # snapshot runs each one with the RO credential. None means "this engine
+    # has no such scan": the catalog holds no rows of that kind and the tree
+    # draws no folder. Each query returns at most the cap + 1 rows, so the
+    # snapshot can tell that it cut the list. Columns each one must return:
+    #   partitions_sql: parent_schema, parent_name, schema_name, partition_name,
+    #       partition_number, bound, row_estimate, total_bytes, is_partitioned
+    #   sequences_sql: schema_name, object_name, data_type, start_value,
+    #       increment_by, min_value, max_value, cycle (no current value)
+    #   triggers_sql: schema_name, object_name, parent_name, timing, events,
+    #       enabled, level, function_name
+    #   types_sql: schema_name, object_name, type_kind, summary
+    partitions_sql: str | None = None
+    sequences_sql: str | None = None
+    triggers_sql: str | None = None
+    types_sql: str | None = None
+
     # --- execution ----------------------------------------------------
     # Driver family the executor dispatches on. 'psycopg' is the original
     # (Postgres) path; 'pyodbc' is SQL Server via the Microsoft ODBC
@@ -198,6 +215,132 @@ WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
 ORDER BY 1, 2
 """
 
+# The most rows of one kind that the snapshot keeps per database. The queries
+# below fetch one row more, so the snapshot can log that it cut the list.
+CATALOG_OBJECTS_CAP = 5000
+CATALOG_PARTITIONS_CAP = 20000
+
+_PG_NOT_SYSTEM = (
+    "{n}.nspname NOT IN ('pg_catalog', 'information_schema') "
+    "AND {n}.nspname NOT LIKE 'pg\\_toast%' "
+    "AND {n}.nspname NOT LIKE 'pg\\_temp%'")
+
+# Declarative partitions: one row per direct child, so a nested partition keeps
+# its own parent. Rows and bytes of a child that is partitioned itself are the
+# sums over its own tree, as for a parent in schema_tables.
+_PG_PARTITIONS_SQL = f"""
+SELECT pn.nspname AS parent_schema,
+       p.relname AS parent_name,
+       n.nspname AS schema_name,
+       c.relname AS partition_name,
+       NULL::int AS partition_number,
+       pg_get_expr(c.relpartbound, c.oid) AS bound,
+       CASE WHEN c.relkind = 'p' THEN COALESCE((
+               SELECT sum(GREATEST(ch.reltuples, 0))::bigint
+                 FROM pg_partition_tree(c.oid) t
+                 JOIN pg_class ch ON ch.oid = t.relid
+                WHERE t.isleaf), 0)
+            ELSE GREATEST(c.reltuples, 0)::bigint
+       END AS row_estimate,
+       CASE WHEN c.relkind = 'p' THEN COALESCE((
+               SELECT sum(pg_total_relation_size(t.relid))
+                 FROM pg_partition_tree(c.oid) t), 0)
+            WHEN c.relkind IN ('r', 'm') THEN pg_total_relation_size(c.oid)
+            ELSE NULL
+       END AS total_bytes,
+       c.relkind = 'p' AS is_partitioned
+  FROM pg_inherits i
+  JOIN pg_class c ON c.oid = i.inhrelid AND c.relispartition
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN pg_class p ON p.oid = i.inhparent
+  JOIN pg_namespace pn ON pn.oid = p.relnamespace
+ WHERE {_PG_NOT_SYSTEM.format(n='pn')}
+ ORDER BY pn.nspname, p.relname, n.nspname, c.relname
+ LIMIT {CATALOG_PARTITIONS_CAP + 1}
+"""
+
+# The definition only. The current value is left out on purpose: it changes
+# all the time, so each hourly snapshot would rewrite every sequence row.
+_PG_SEQUENCES_SQL = f"""
+SELECT s.schemaname AS schema_name,
+       s.sequencename AS object_name,
+       format_type(s.data_type, NULL) AS data_type,
+       s.start_value::text AS start_value,
+       s.increment_by::text AS increment_by,
+       s.min_value::text AS min_value,
+       s.max_value::text AS max_value,
+       s.cycle AS cycle
+  FROM pg_sequences s
+ WHERE {_PG_NOT_SYSTEM.format(n='s').replace('s.nspname', 's.schemaname')}
+ ORDER BY 1, 2
+ LIMIT {CATALOG_OBJECTS_CAP + 1}
+"""
+
+# User triggers on tables, views and foreign tables. tgisinternal drops the
+# triggers that constraints make. A trigger on a partition child is left out,
+# like the child itself (it is mostly a clone of the parent's trigger).
+# tgtype bits: 1 row, 2 before, 4 insert, 8 delete, 16 update, 32 truncate,
+# 64 instead of.
+_PG_TRIGGERS_SQL = f"""
+SELECT n.nspname AS schema_name,
+       t.tgname AS object_name,
+       c.relname AS parent_name,
+       CASE WHEN t.tgtype & 2 <> 0 THEN 'BEFORE'
+            WHEN t.tgtype & 64 <> 0 THEN 'INSTEAD OF'
+            ELSE 'AFTER' END AS timing,
+       concat_ws(' OR ',
+                 CASE WHEN t.tgtype & 4 <> 0 THEN 'INSERT' END,
+                 CASE WHEN t.tgtype & 16 <> 0 THEN 'UPDATE' END,
+                 CASE WHEN t.tgtype & 8 <> 0 THEN 'DELETE' END,
+                 CASE WHEN t.tgtype & 32 <> 0 THEN 'TRUNCATE' END) AS events,
+       t.tgenabled <> 'D' AS enabled,
+       CASE WHEN t.tgtype & 1 <> 0 THEN 'row' ELSE 'statement' END AS level,
+       t.tgfoid::regproc::text AS function_name
+  FROM pg_trigger t
+  JOIN pg_class c ON c.oid = t.tgrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE NOT t.tgisinternal
+   AND NOT c.relispartition
+   AND {_PG_NOT_SYSTEM.format(n='n')}
+ ORDER BY 1, 3, 2
+ LIMIT {CATALOG_OBJECTS_CAP + 1}
+"""
+
+# User-defined types: enum, domain, composite (a free-standing one, not the row
+# type of a table) and range. Types that an extension owns are left out.
+_PG_TYPES_SQL = f"""
+SELECT n.nspname AS schema_name,
+       t.typname AS object_name,
+       CASE t.typtype WHEN 'e' THEN 'enum' WHEN 'd' THEN 'domain'
+                      WHEN 'c' THEN 'composite' ELSE 'range' END AS type_kind,
+       CASE t.typtype
+         WHEN 'e' THEN (SELECT string_agg(quote_literal(e.enumlabel), ', '
+                                          ORDER BY e.enumsortorder)
+                          FROM pg_enum e WHERE e.enumtypid = t.oid)
+         WHEN 'd' THEN format_type(t.typbasetype, t.typtypmod)
+                       || CASE WHEN t.typnotnull THEN ' NOT NULL' ELSE '' END
+         WHEN 'c' THEN (SELECT string_agg(quote_ident(a.attname) || ' '
+                                          || format_type(a.atttypid, a.atttypmod),
+                                          ', ' ORDER BY a.attnum)
+                          FROM pg_attribute a
+                         WHERE a.attrelid = t.typrelid AND a.attnum > 0
+                           AND NOT a.attisdropped)
+         ELSE (SELECT format_type(r.rngsubtype, NULL)
+                 FROM pg_range r WHERE r.rngtypid = t.oid)
+       END AS summary
+  FROM pg_type t
+  JOIN pg_namespace n ON n.oid = t.typnamespace
+ WHERE t.typtype IN ('e', 'd', 'c', 'r')
+   AND (t.typtype <> 'c'
+        OR (SELECT rc.relkind FROM pg_class rc WHERE rc.oid = t.typrelid) = 'c')
+   AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                    WHERE d.classid = 'pg_type'::regclass AND d.objid = t.oid
+                      AND d.deptype = 'e')
+   AND {_PG_NOT_SYSTEM.format(n='n')}
+ ORDER BY 1, 2
+ LIMIT {CATALOG_OBJECTS_CAP + 1}
+"""
+
 
 POSTGRES = EngineSpec(
     name="postgres",
@@ -206,6 +349,10 @@ POSTGRES = EngineSpec(
     blocked_functions=frozenset(),  # PG dangerous-fn list stays in ast_safety
     super_admin_leading=frozenset({"DO", "CALL"}),
     routines_sql=_PG_ROUTINES_SQL,
+    partitions_sql=_PG_PARTITIONS_SQL,
+    sequences_sql=_PG_SEQUENCES_SQL,
+    triggers_sql=_PG_TRIGGERS_SQL,
+    types_sql=_PG_TYPES_SQL,
     driver="psycopg",
     default_port=5432,
 )
@@ -313,6 +460,118 @@ WHERE o.type IN ('FN', 'IF', 'TF', 'AF', 'P')
 ORDER BY 1, 2
 """
 
+# Partitions of tables on a partition scheme, one row per partition of the heap
+# or the clustered index. A table that is not partitioned has no scheme, so the
+# join leaves it out. The bound is the boundary value next to the partition:
+# "<= v" for RANGE LEFT, ">= v" for RANGE RIGHT, NULL for the open end.
+_MSSQL_PARTITIONS_SQL = f"""
+SELECT TOP {CATALOG_PARTITIONS_CAP + 1}
+       s.name AS parent_schema,
+       o.name AS parent_name,
+       s.name AS schema_name,
+       CONVERT(varchar(11), p.partition_number) AS partition_name,
+       p.partition_number AS partition_number,
+       CASE WHEN prv.value IS NULL THEN NULL
+            WHEN pf.boundary_value_on_right = 1 THEN '>= '
+            ELSE '<= ' END + CONVERT(nvarchar(4000), prv.value, 121) AS bound,
+       p.rows AS row_estimate,
+       (SELECT SUM(a.used_pages) * 8 * 1024
+          FROM sys.partitions p2
+          JOIN sys.allocation_units a ON a.container_id = p2.partition_id
+         WHERE p2.object_id = p.object_id
+           AND p2.partition_number = p.partition_number) AS total_bytes,
+       CAST(0 AS bit) AS is_partitioned
+  FROM sys.partitions p
+  JOIN sys.objects o ON o.object_id = p.object_id
+  JOIN sys.schemas s ON s.schema_id = o.schema_id
+  JOIN sys.indexes i ON i.object_id = p.object_id AND i.index_id = p.index_id
+  JOIN sys.partition_schemes ps ON ps.data_space_id = i.data_space_id
+  JOIN sys.partition_functions pf ON pf.function_id = ps.function_id
+  LEFT JOIN sys.partition_range_values prv
+         ON prv.function_id = pf.function_id
+        AND prv.boundary_id = p.partition_number
+                              - CASE WHEN pf.boundary_value_on_right = 1 THEN 1 ELSE 0 END
+ WHERE p.index_id IN (0, 1) AND o.type = 'U' AND o.is_ms_shipped = 0
+ ORDER BY s.name, o.name, p.partition_number
+"""
+
+# The definition only. current_value is left out, as on PostgreSQL.
+_MSSQL_SEQUENCES_SQL = f"""
+SELECT TOP {CATALOG_OBJECTS_CAP + 1}
+       SCHEMA_NAME(sq.schema_id) AS schema_name,
+       sq.name AS object_name,
+       TYPE_NAME(sq.user_type_id) AS data_type,
+       CONVERT(nvarchar(40), sq.start_value) AS start_value,
+       CONVERT(nvarchar(40), sq.increment) AS increment_by,
+       CONVERT(nvarchar(40), sq.minimum_value) AS min_value,
+       CONVERT(nvarchar(40), sq.maximum_value) AS max_value,
+       sq.is_cycling AS cycle
+  FROM sys.sequences sq
+ WHERE sq.is_ms_shipped = 0
+ ORDER BY 1, 2
+"""
+
+# DML triggers (on a table or a view) and database-level DDL triggers. A
+# database-level trigger has no schema and no table, so both are ''.
+_MSSQL_TRIGGERS_SQL = f"""
+SELECT TOP {CATALOG_OBJECTS_CAP + 1}
+       CASE WHEN tr.parent_class = 0 THEN ''
+            ELSE OBJECT_SCHEMA_NAME(tr.parent_id) END AS schema_name,
+       tr.name AS object_name,
+       CASE WHEN tr.parent_class = 0 THEN ''
+            ELSE OBJECT_NAME(tr.parent_id) END AS parent_name,
+       CASE WHEN tr.is_instead_of_trigger = 1 THEN 'INSTEAD OF'
+            ELSE 'AFTER' END AS timing,
+       STUFF((SELECT ' OR ' + te.type_desc
+                FROM sys.trigger_events te
+               WHERE te.object_id = tr.object_id
+               ORDER BY te.type
+                 FOR XML PATH('')), 1, 4, '') AS events,
+       CASE WHEN tr.is_disabled = 1 THEN 0 ELSE 1 END AS enabled,
+       CASE WHEN tr.parent_class = 0 THEN 'database'
+            ELSE 'statement' END AS level,
+       CAST(NULL AS nvarchar(1)) AS function_name
+  FROM sys.triggers tr
+ WHERE tr.is_ms_shipped = 0
+ ORDER BY 1, 3, 2
+"""
+
+# User-defined alias types (with the base type) and table types (with the
+# column list).
+_MSSQL_TYPES_SQL = f"""
+SELECT TOP {CATALOG_OBJECTS_CAP + 1}
+       SCHEMA_NAME(t.schema_id) AS schema_name,
+       t.name AS object_name,
+       CASE WHEN t.is_table_type = 1 THEN 'table'
+            WHEN t.is_assembly_type = 1 THEN 'clr'
+            ELSE 'alias' END AS type_kind,
+       CASE WHEN t.is_table_type = 1 THEN
+              STUFF((SELECT ', ' + c.name + ' ' + TYPE_NAME(c.user_type_id)
+                       FROM sys.columns c
+                      WHERE c.object_id = tt.type_table_object_id
+                      ORDER BY c.column_id
+                        FOR XML PATH(''), TYPE).value('.', 'nvarchar(max)'), 1, 2, '')
+            WHEN t.is_assembly_type = 1 THEN NULL
+            ELSE TYPE_NAME(t.system_type_id)
+                 + CASE
+                     WHEN TYPE_NAME(t.system_type_id) IN ('varchar', 'char', 'varbinary', 'binary')
+                       THEN '(' + CASE WHEN t.max_length = -1 THEN 'max'
+                                       ELSE CONVERT(varchar(11), t.max_length) END + ')'
+                     WHEN TYPE_NAME(t.system_type_id) IN ('nvarchar', 'nchar')
+                       THEN '(' + CASE WHEN t.max_length = -1 THEN 'max'
+                                       ELSE CONVERT(varchar(11), t.max_length / 2) END + ')'
+                     WHEN TYPE_NAME(t.system_type_id) IN ('decimal', 'numeric')
+                       THEN '(' + CONVERT(varchar(11), t.precision) + ', '
+                                + CONVERT(varchar(11), t.scale) + ')'
+                     ELSE '' END
+                 + CASE WHEN t.is_nullable = 0 THEN ' NOT NULL' ELSE '' END
+       END AS summary
+  FROM sys.types t
+  LEFT JOIN sys.table_types tt ON tt.user_type_id = t.user_type_id
+ WHERE t.is_user_defined = 1
+ ORDER BY 1, 2
+"""
+
 
 MSSQL = EngineSpec(
     name="mssql",
@@ -338,6 +597,10 @@ MSSQL = EngineSpec(
     supports_explain=False,      # no PG-style EXPLAIN (FORMAT JSON)
     block_catalog_refs=True,     # no cross-database / linked-server names
     routines_sql=_MSSQL_ROUTINES_SQL,
+    partitions_sql=_MSSQL_PARTITIONS_SQL,
+    sequences_sql=_MSSQL_SEQUENCES_SQL,
+    triggers_sql=_MSSQL_TRIGGERS_SQL,
+    types_sql=_MSSQL_TYPES_SQL,
     driver="pyodbc",
     default_port=1433,
 )

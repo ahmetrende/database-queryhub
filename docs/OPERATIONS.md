@@ -2646,6 +2646,41 @@ SELECT created_at, actor_name, details
  LIMIT 50;
 ```
 
+### 33.1 Top queries (PostgreSQL only)
+
+The same admin screen has a "Top queries" tab. It lists the top statements of
+one database from `pg_stat_statements`. The route is
+`GET /api/admin/connections/{conn}/top-queries?database=<name>&order=<key>&limit=<n>`.
+Code: `src/queryhub/top_queries.py`.
+
+- Only a super-admin can call it. It reads with the RO login, read-only, with
+  a 5-second statement timeout.
+- `order` is `total`, `mean`, `calls`, `rows` or `read` (shared blocks read).
+  `limit` is 50 by default and 200 at most.
+- It reads only the statements of the picked database (`dbid`).
+- It checks `pg_extension` in the picked database first. The extension view
+  lives only in the database where `CREATE EXTENSION` ran. If it is missing,
+  the screen says `pg_stat_statements is not installed in <db>`. QueryHub
+  never creates the extension.
+- If the extension is installed but not in `shared_preload_libraries`, the
+  screen says so.
+- Extension 1.8 (PostgreSQL 13) renamed `total_time` to `total_exec_time`.
+  The module picks the columns from the installed extension version, and
+  from `server_version_num` when the version does not parse.
+- On PostgreSQL 14 and later with extension 1.9 or later, it also returns
+  `stats_reset` from `pg_stat_statements_info`.
+- Query text is cut to 2000 characters and masked like the session viewer.
+  "Open in editor" puts the masked text in a new tab. Nothing runs.
+- SQL Server gets 501. Query Store support waits for a decision about
+  `VIEW DATABASE STATE` on the RO login.
+- Each view writes one `audit_log` row with the action `top_queries_viewed`.
+  The details hold the target id, the database, the order, the limit, the
+  extension state and the row count.
+
+Other users' query text needs `pg_read_all_stats` on the RO login, the same
+grant as the session viewer. SEC-GRANTS in `docs/SECURITY_BACKLOG.md` plans to
+narrow that grant. If it goes, both views show "hidden" for other roles' text.
+
 ## 34. Freeze watchdog
 
 A frozen process restarts by itself within a minute, and the admins get a DM.

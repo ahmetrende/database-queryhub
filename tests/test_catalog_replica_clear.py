@@ -60,10 +60,12 @@ def test_only_a_replica_that_holds_rows_is_listed(monkeypatch):
 class _Cur:
     """Answers the clean-up's statements in the order it asks them."""
 
-    def __init__(self, columns=12, databases=("app", "ledger"), tables=3, functions=1):
+    def __init__(self, columns=12, databases=("app", "ledger"), tables=3, functions=1,
+                 partitions=4, objects=2):
         self.sql, self.rowcount = [], 0
         self._columns, self._databases = columns, databases
-        self._deleted = {"schema_tables": tables, "schema_functions": functions}
+        self._deleted = {"schema_tables": tables, "schema_functions": functions,
+                         "schema_partitions": partitions, "schema_objects": objects}
 
     def execute(self, sql, args=None):
         text = " ".join(sql.split())
@@ -95,11 +97,12 @@ def one_transaction(monkeypatch):
 
 def test_a_replica_loses_its_rows_in_one_transaction_with_one_audit_row(one_transaction):
     out = sc._clear_replica(REPLICA)
-    assert out == {"tables": 3, "columns": 12, "functions": 1}
+    assert out == {"tables": 3, "columns": 12, "functions": 1, "partitions": 4, "objects": 2}
     cur = one_transaction["cur"]
     assert one_transaction["transactions"] == 1
     deletes = [s for s, _ in cur.sql if s.startswith("DELETE")]
-    assert [d.split()[2] for d in deletes] == ["schema_tables", "schema_functions"]
+    assert [d.split()[2] for d in deletes] == ["schema_tables", "schema_functions",
+                                                "schema_partitions", "schema_objects"]
     assert len(one_transaction["audits"]) == 1
     assert one_transaction["audits"][0][0] is cur        # same transaction
     action, details = one_transaction["audits"][0][1][3:5]
@@ -107,19 +110,27 @@ def test_a_replica_loses_its_rows_in_one_transaction_with_one_audit_row(one_tran
     assert details.pop("why").startswith("read replica")
     assert details == {"target": "example-replica", "targetId": 9,
                        "replicaOf": "example-rds", "databases": ["app", "ledger"],
-                       "tables": 3, "columns": 12, "functions": 1}
+                       "tables": 3, "columns": 12, "functions": 1,
+                       "partitions": 4, "objects": 2}
 
 
-def test_both_deletes_name_the_replica_condition(one_transaction):
+def test_every_delete_names_the_replica_condition(one_transaction):
     """A wrong id must never remove the rows of a target that people can pick."""
     sc._clear_replica(REPLICA)
     deletes = [s for s, _ in one_transaction["cur"].sql if s.startswith("DELETE")]
-    assert len(deletes) == 2
+    assert len(deletes) == 4
     assert all("t.replica_of IS NOT NULL" in d for d in deletes)
 
 
+def test_a_replica_with_only_tree_objects_left_is_still_cleared(one_transaction):
+    one_transaction["cur"] = _Cur(tables=0, functions=0, partitions=0, objects=5)
+    out = sc._clear_replica(REPLICA)
+    assert out is not None and out["objects"] == 5
+    assert len(one_transaction["audits"]) == 1
+
+
 def test_a_replica_with_nothing_left_to_remove_writes_no_audit_row(one_transaction):
-    one_transaction["cur"] = _Cur(tables=0, functions=0)
+    one_transaction["cur"] = _Cur(tables=0, functions=0, partitions=0, objects=0)
     assert sc._clear_replica(REPLICA) is None
     assert one_transaction["audits"] == []
 

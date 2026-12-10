@@ -9,6 +9,7 @@
 //     rules live in the Format options popup (qh.alias.v1).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -220,23 +221,20 @@ function mountEditor(initial, store) {
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   React.act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
-  const setValue = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set;
+  const drv = editorDriver(win);
   return {
-    win, ta,
-    caret(i) { ta.focus(); ta.setSelectionRange(i, i); },
+    win, drv,
+    caret(i) { drv.caret(i); },
     type(s) {
       for (const ch of s) {
-        const a = ta.selectionStart, b = ta.selectionEnd, v = ta.value;
+        const [a, b] = drv.sel, v = drv.text;
         React.act(() => {
-          ta.dispatchEvent(new win.InputEvent('beforeinput', { inputType: 'insertText', data: ch, bubbles: true, cancelable: true }));
-          setValue.call(ta, v.slice(0, a) + ch + v.slice(b));
-          ta.setSelectionRange(a + 1, a + 1);
-          ta.dispatchEvent(new win.InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true }));
+          drv.beforeInput('insertText', ch);
+          drv.input(v.slice(0, a) + ch + v.slice(b), a + 1, 'insertText', ch);
         });
       }
     },
-    press(key) { React.act(() => ta.dispatchEvent(new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))); },
+    press(key) { React.act(() => { drv.key(key); }); },
     first() { const o = win.document.querySelector('.qh-ac-ed-opt .qh-ac-ed-name'); return o ? o.textContent : null; },
   };
 }
@@ -249,7 +247,7 @@ test('Tab on a table after FROM writes the table and its alias', dom, () => {
   ed.type('ord');
   assert.equal(ed.first(), 'orders');
   ed.press('Tab');
-  assert.equal(ed.ta.value, 'SELECT * FROM orders o');
+  assert.equal(ed.drv.text, 'SELECT * FROM orders o');
 });
 
 test('with the switch off, a picked table gets no alias', dom, () => {
@@ -257,7 +255,7 @@ test('with the switch off, a picked table gets no alias', dom, () => {
   ed.caret(14);
   ed.type('ord');
   ed.press('Tab');
-  assert.equal(ed.ta.value, 'SELECT * FROM orders');
+  assert.equal(ed.drv.text, 'SELECT * FROM orders');
 });
 
 test('a stored rule names the alias', dom, () => {
@@ -265,7 +263,7 @@ test('a stored rule names the alias', dom, () => {
   ed.caret(14);
   ed.type('aud');
   ed.press('Tab');
-  assert.equal(ed.ta.value, 'SELECT * FROM audit_log ad');
+  assert.equal(ed.drv.text, 'SELECT * FROM audit_log ad');
 });
 
 test('Enter on a fully typed table name adds no alias', dom, () => {
@@ -273,7 +271,11 @@ test('Enter on a fully typed table name adds no alias', dom, () => {
   ed.caret(14);
   ed.type('users');
   ed.press('Enter');
-  assert.equal(ed.ta.value, 'SELECT * FROM users', 'Enter is not a pick when the name is complete');
+  // The key goes on to the normal Enter. jsdom runs no default action for a
+  // textarea, so the text stays. CodeMirror's Enter is a key handler, so it
+  // adds the line break. Either way no alias and no pick.
+  const want = 'SELECT * FROM users' + (ed.drv.engine === 'cm6' ? '\n' : '');
+  assert.equal(ed.drv.text, want, 'Enter is not a pick when the name is complete');
 });
 
 function mountOptions(store) {

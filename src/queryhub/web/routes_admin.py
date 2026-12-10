@@ -58,6 +58,7 @@ from .. import (
     session_viewer,
     targets,
     teams,
+    top_queries,
 )
 from .. import config as cfg
 from .. import teams as teams_mod
@@ -2865,6 +2866,47 @@ def admin_connection_sessions(conn: str, database: str | None = None,
                      {"target_id": target.id, "database": dbname,
                       "sessions": len(out["sessions"]),
                       "locks": len(out["locks"])})
+    return out
+
+
+@router.get("/connections/{conn}/top-queries")
+def admin_connection_top_queries(conn: str, database: str | None = None,
+                                 order: str = "total",
+                                 limit: int = top_queries.DEFAULT_LIMIT,
+                                 claims: dict = Depends(deps.current_user)) -> dict:
+    """Top statements from pg_stat_statements in one database on one connection.
+
+    Super-admin only: the list shows other people's SQL text on any server.
+    It reads with the RO login and a 5 s timeout. It never creates the
+    extension. Each view writes one audit row, so a reader can see who looked.
+    PostgreSQL only: another engine gets 501."""
+    uid = admin.require_admin(claims, "access")
+    _require_super(uid, "view the top queries of a connection")
+    row = _require_target_row(conn)
+    target = targets.get(int(row["id"]))
+    if target is None:                     # deleted between the two reads
+        raise deps._error(404, "not_found", f"Unknown connection '{conn}'.")
+    dbname = (database or "").strip() or target.default_database
+    if not dbname:
+        raise deps._error(400, "bad_request", "Pick a database.")
+
+    try:
+        out = top_queries.read_top_queries(target, dbname, order, limit)
+    except top_queries.NotSupported as e:
+        raise deps._error(501, "not_supported", str(e))
+    except ValueError as e:
+        raise deps._error(400, "bad_request", str(e))
+    except LookupError as e:
+        raise deps._error(400, "bad_request", errors.scrub(str(e)))
+    except Exception as e:  # noqa: BLE001 - an unreachable target is a 502
+        log.warning("top queries failed on target %s: %s", target.id, e)
+        raise deps._error(502, "upstream", errors.scrub(str(e)))
+
+    with db.transaction() as cur:
+        audit.log_in(cur, None, uid, claims.get("name"), "top_queries_viewed",
+                     {"target_id": target.id, "database": dbname,
+                      "order": out["orderBy"], "limit": out["limit"],
+                      "installed": out["installed"], "rows": len(out["rows"])})
     return out
 
 

@@ -332,12 +332,25 @@ def create_app() -> FastAPI:
             "message": (f"{loc}: {msg}" if loc else msg),
         }})
 
+    def can_import_hint(uid: str) -> bool:
+        """Import is on, Slack is on (approval runs there) and the person may
+        import. A failed read answers False."""
+        try:
+            from .. import csv_import
+            return bool(cfg.ENV.slack_enabled and csv_import.is_enabled()
+                        and csv_import.can_import(uid))
+        except Exception:
+            log.exception("canImport hint failed for %s", uid)
+            return False
+
     # ---- routers ------------------------------------------------------
     # Auth (login, OAuth round-trip, refresh, sign-out) is routes_auth;
     # it is a router like the rest rather than a block inside this factory.
-    from . import (routes_admin, routes_ai, routes_data, routes_mcp, routes_queries,
-                   routes_requests, routes_service, routes_workspace)
+    from . import (routes_admin, routes_ai, routes_data, routes_imports, routes_mcp,
+                   routes_queries, routes_requests, routes_service, routes_workspace)
     app.include_router(routes_auth.router)
+    # CSV and XLSX import into the dba schema, the web door of `/sql import`.
+    app.include_router(routes_imports.router)
 
     # Avatar bytes come from our own origin so the CSP can stay at
     # `img-src 'self'` and no third party sees the viewer. See
@@ -496,6 +509,9 @@ def create_app() -> FastAPI:
         # frontend because this is the same value the backend gates every Slack
         # code path on, so the copy cannot drift from the behaviour.
         out["slackEnabled"] = bool(cfg.ENV.slack_enabled)
+        # The UI shows "Import data" only when this is true. It is a hint: the
+        # import routes check the same three things again on every call.
+        out["user"]["canImport"] = can_import_hint(claims["sub"])
         # How to connect Claude Code: `{"mode": "idp"}`, through the portal.
         # Present only while that way works, so the Welcome page never shows
         # one that does not. See routes_mcp.connect_info.

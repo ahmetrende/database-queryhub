@@ -46,6 +46,61 @@ const mockDelay = (v, ms) => new Promise(res => setTimeout(() => res(typeof v ==
 // for the confirm prompt and re-sent with confirmed:true.
 const mockFail = (message, status, code, extra) => { const e = new Error(message); e.status = status || 400; e.code = code || 'bad_request'; if (extra) Object.assign(e, extra); return Promise.reject(e); };
 const MOCK_KILL_APPROVE_SAY = 'Kill switch is on. Resume queries first.';
+
+// Roles and grants of one database (2026-12-10). Invented names only. The
+// sets cover each branch the page draws: a superuser or owner, a role with no
+// login, an admin option, a DENY, a grant option and a column grant.
+function mockRolesDetail(engine, database) {
+  const at = new Date().toISOString();
+  const pg = engine === 'postgres';
+  const p = (name, kind, login, sup, note, type, attributes) => ({ name, kind, login, sup, note, type, attributes });
+  const principals = pg ? [
+    p('app_rw', 'user', true, false, 'login', 'login role', ['login', 'connection limit 50']),
+    p('app_ro', 'user', true, false, 'login', 'login role', ['login']),
+    p('dba_admin', 'user', true, true, 'superuser', 'login role', ['superuser', 'login', 'create role', 'create database']),
+    p('readers', 'role', false, false, 'group', 'group role', []),
+    p('writers', 'role', false, false, 'group', 'group role', ['no inherit']),
+    p('repl_user', 'user', true, false, 'replication', 'login role', ['login', 'replication']),
+  ] : [
+    p('app_user', 'user', true, false, 'sql user', 'sql user', ['default schema dbo']),
+    p('db_datareader', 'role', false, false, 'role', 'database role', ['fixed role']),
+    p('db_owner', 'role', false, false, 'role', 'database role', ['fixed role']),
+    p('dbo', 'user', true, true, 'owner', 'sql user', ['default schema dbo']),
+    p('ops_user', 'user', true, true, 'owner', 'windows user', ['default schema dbo', 'db_owner member']),
+    p('reporting', 'role', false, false, 'role', 'database role', []),
+  ];
+  const memberships = pg ? [
+    { role: 'readers', member: 'app_ro', grantor: 'dba_admin', admin: false },
+    { role: 'readers', member: 'app_rw', grantor: 'dba_admin', admin: false },
+    { role: 'writers', member: 'app_rw', grantor: 'dba_admin', admin: true },
+  ] : [
+    { role: 'db_datareader', member: 'reporting', grantor: null, admin: false },
+    { role: 'db_owner', member: 'ops_user', grantor: null, admin: false },
+    { role: 'reporting', member: 'app_user', grantor: null, admin: false },
+  ];
+  const v = (grantee, objectType, schema, object, column, privilege, state, grantable, grantor) =>
+    ({ grantee, objectType, schema, object, column, privilege, state, grantable, grantor });
+  const privileges = pg ? [
+    v('PUBLIC', 'schema', 'sales', null, null, 'USAGE', 'GRANT', false, 'dba_admin'),
+    v('readers', 'table', 'sales', 'orders', null, 'SELECT', 'GRANT', false, 'dba_admin'),
+    v('readers', 'view', 'sales', 'order_totals', null, 'SELECT', 'GRANT', false, 'dba_admin'),
+    v('writers', 'table', 'sales', 'orders', null, 'INSERT', 'GRANT', true, 'dba_admin'),
+    v('writers', 'table', 'sales', 'orders', null, 'UPDATE', 'GRANT', false, 'dba_admin'),
+    v('writers', 'sequence', 'sales', 'orders_id_seq', null, 'USAGE', 'GRANT', false, 'dba_admin'),
+  ] : [
+    v('app_user', 'database', null, null, null, 'CONNECT', 'GRANT', false, 'dbo'),
+    v('app_user', 'schema', 'Sales', null, null, 'UPDATE', 'DENY', false, 'dbo'),
+    v('reporting', 'user table', 'Sales', 'Order Lines', null, 'SELECT', 'GRANT', true, 'dbo'),
+    v('reporting', 'user table', 'Sales', 'Customers', 'Email', 'SELECT', 'DENY', false, 'dbo'),
+    v('reporting', 'view', 'Sales', 'vOrderTotals', null, 'SELECT', 'GRANT', false, 'dbo'),
+  ];
+  const notes = pg ? ['An object with default privileges is not in the list. Its owner holds every privilege on it.'] : [];
+  return {
+    engine, database, fetchedAt: at, principals, memberships, privileges, notes,
+    truncated: { principals: false, memberships: false, privileges: false },
+    roles: principals.map(x => ({ name: x.name, kind: x.login ? 'user' : 'group', login: x.login, sup: x.sup, note: x.note })),
+  };
+}
 const isoNow = () => new Date().toISOString();
 const isoAgo = (ms) => new Date(Date.now() - ms).toISOString();
 const isoIn = (ms) => new Date(Date.now() + ms).toISOString();
@@ -92,7 +147,36 @@ function mockUser() {
     initials: base.initials, role: s.role || base.role, team: brand.org,
     avatar: window.qhMockAvatar ? window.qhMockAvatar(base.initials) : null,
     mustChangePassword: false,
+    // Data import (2026-12-10). The server sends true only when import is on,
+    // Slack is on and the person may import. The mock lets everyone import.
+    canImport: true,
   };
+}
+
+// MOCK of the data import routes (POST /imports/upload, GET .../preview,
+// POST /imports). The real server parses CSV and XLSX. The mock reads a CSV
+// text file with a plain split, and shows a fixed sheet for an .xlsx file.
+const MOCK_IMPORTS = { uploads: {}, seq: 300 };
+const MOCK_IMPORT_DELIMS = { comma: ',', semicolon: ';', tab: '\t' };
+function mockImportPreview(id) {
+  const u = MOCK_IMPORTS.uploads[id];
+  if (!u) return mockFail('The upload is gone. It expires after one hour. Upload the file again.', 404, 'not_found');
+  const sep = u.kind === 'xlsx' ? ',' : (MOCK_IMPORT_DELIMS[u.delimiter] || ',');
+  const lines = String(u.text).split(/\r?\n/).filter(l => l.trim());
+  if (lines.length < 2) return mockFail('CSV has a header but no data rows.', 422, 'import_invalid');
+  const seen = {};
+  const header = lines[0].split(sep);
+  const columns = header.map((h, i) => {
+    let n = h.trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || ('col_' + (i + 1));
+    if (/^\d/.test(n)) n = 'c_' + n;
+    while (seen[n]) n = n + '_1';
+    seen[n] = 1;
+    return { name: n, header: h };
+  });
+  return { uploadId: id, kind: u.kind, filename: u.filename, sheets: u.kind === 'xlsx' ? ['Sheet1', 'Sheet2'] : [],
+    sheet: u.kind === 'xlsx' ? (u.sheet || 'Sheet1') : null, delimiter: u.kind === 'xlsx' ? 'comma' : u.delimiter,
+    columns, rowCount: lines.length - 1, byteSize: String(u.text).length,
+    rows: lines.slice(1, 51).map(l => l.split(sep)) };
 }
 
 // ---------- Developer-side mock state ----------
@@ -2316,11 +2400,73 @@ function schemaPayload(connId, dbId) {
     const columns = (t.columns || []).map((c, j) => (j === 0 ? { ...c, comment: 'Mock column comment: the row id.' } : c));
     return { ...t, columns, comment: 'Mock table comment: one row per record.' };
   };
+  // MOCK: a table with partitions in MOCK_OBJECTS carries the count and the
+  // key, as the real route sends them for a partitioned table only.
+  const objs = MOCK_OBJECTS[connId + '/' + dbId];
+  const withParts = (t) => {
+    const info = objs && objs.parents && objs.parents[t.name];
+    return info ? { ...t, partitionCount: info.count, partitionKey: info.key } : t;
+  };
   return {
-    tables: (db.tables || []).map(tbl).map(withComment),
+    tables: (db.tables || []).map(tbl).map(withComment).map(withParts),
     views: (window.qhViewsFor ? window.qhViewsFor(db.id) : []).map(v => ({ name: v, schema, columns: window.qhColumnsFor(v), indexes: [], approxRows: window.qhApproxRows(v) })),
     ...mockSchemaStamp(db),
   };
+}
+
+// MOCK: GET .../objects (2026-12-10). Sequences, triggers, types and
+// partitions for three databases, so every folder state renders: payments has
+// all three folders, analytics has partitions (one nested level) and a type,
+// ReportingDW has SQL Server partitions, a table trigger and a database
+// trigger. Every other database answers empty lists, so its folders hide.
+const MOCK_OBJECTS = {
+  'prod-main/payments': {
+    sequences: [
+      { s: 'public', n: 'transactions_id_seq', type: 'bigint', start: '1', inc: '1', min: '1', max: '9223372036854775807', cycle: false },
+      { s: 'billing', n: 'invoice_no_seq', type: 'integer', start: '1000', inc: '1', min: '1000', max: '2147483647', cycle: false },
+    ],
+    triggers: [
+      { s: 'public', n: 'trg_transactions_audit', table: 'transactions', timing: 'AFTER', events: 'INSERT OR UPDATE OR DELETE', enabled: true, level: 'row', fn: 'audit.log_change' },
+      { s: 'billing', n: 'trg_invoices_touch', table: 'invoices', timing: 'BEFORE', events: 'UPDATE', enabled: false, level: 'row', fn: 'billing.touch_updated_at' },
+    ],
+    types: [
+      { s: 'public', n: 'payment_status', kind: 'enum', summary: "'pending', 'settled', 'failed', 'refunded'" },
+      { s: 'billing', n: 'money_amount', kind: 'domain', summary: 'numeric(18,2) NOT NULL' },
+    ],
+    partitions: [],
+  },
+  'prod-main/analytics': {
+    parents: { events: { count: 2, key: 'RANGE (created_at)' } },
+    sequences: [],
+    triggers: [],
+    types: [{ s: 'public', n: 'event_window', kind: 'range', summary: 'timestamp with time zone' }],
+    partitions: [
+      { ps: 'public', pt: 'events', s: 'public', n: 'events_2026', num: null, bound: "FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')", rows: 1840000, bytes: 412000000, sub: true },
+      { ps: 'public', pt: 'events', s: 'public', n: 'events_default', num: null, bound: 'DEFAULT', rows: 120, bytes: 65536, sub: false },
+      { ps: 'public', pt: 'events_2026', s: 'public', n: 'events_2026_h1', num: null, bound: "FOR VALUES FROM ('2026-01-01') TO ('2026-07-01')", rows: 910000, bytes: 205000000, sub: false },
+      { ps: 'public', pt: 'events_2026', s: 'public', n: 'events_2026_h2', num: null, bound: "FOR VALUES FROM ('2026-07-01') TO ('2027-01-01')", rows: 930000, bytes: 207000000, sub: false },
+    ],
+  },
+  'reporting-mssql/ReportingDW': {
+    parents: { FactTrades: { count: 3, key: null } },
+    sequences: [{ s: 'dbo', n: 'TradeNo', type: 'bigint', start: '1', inc: '1', min: '1', max: '9223372036854775807', cycle: false }],
+    triggers: [
+      { s: 'dbo', n: 'trg_AuditLog_NoDelete', table: 'AuditLog', timing: 'INSTEAD OF', events: 'DELETE', enabled: true, level: 'statement', fn: null },
+      { s: '', n: 'ddl_BlockDrop', table: null, timing: 'AFTER', events: 'DROP_TABLE', enabled: true, level: 'database', fn: null },
+    ],
+    types: [{ s: 'dbo', n: 'TradeList', kind: 'table', summary: 'TradeId bigint, Qty decimal' }],
+    partitions: [
+      { ps: 'dbo', pt: 'FactTrades', s: 'dbo', n: '1', num: 1, bound: "<= 2025-12-31", rows: 5200000, bytes: 880000000, sub: false },
+      { ps: 'dbo', pt: 'FactTrades', s: 'dbo', n: '2', num: 2, bound: "<= 2026-06-30", rows: 2600000, bytes: 440000000, sub: false },
+      { ps: 'dbo', pt: 'FactTrades', s: 'dbo', n: '3', num: 3, bound: null, rows: 2400000, bytes: 410000000, sub: false },
+    ],
+  },
+};
+function mockObjectsPayload(connId, dbId) {
+  const o = MOCK_OBJECTS[connId + '/' + dbId] || {};
+  const copy = (k) => (o[k] || []).map(x => ({ ...x }));
+  return { sequences: copy('sequences'), triggers: copy('triggers'), types: copy('types'), partitions: copy('partitions'),
+    truncated: {}, supported: { partitions: true, sequences: true, triggers: true, types: true } };
 }
 
 // MOCK: the seed never changes, so the signature is the table count and the
@@ -2328,6 +2474,42 @@ function schemaPayload(connId, dbId) {
 function mockSchemaStamp(db) {
   const at = new Date(); at.setMinutes(0, 0, 0);
   return { snapshotAt: at.toISOString(), sig: String((db && db.tables || []).length) };
+}
+
+// MOCK: the standard reports (row 9.6), built from the same seed as /schema.
+// The size of a table is its row estimate times a fixed row width, so the
+// order is stable. The shapes and the notes follow web/catalog_reports.py.
+const MOCK_REPORT_TITLES = { 'largest-tables': 'Largest tables', 'largest-indexes': 'Indexes by table size', 'schema-summary': 'Schema summary' };
+function mockCatalogReport(connId, dbId, name) {
+  const { conn, db } = targetOf(connId, dbId);
+  if (!db) return mockFail('Refused: the database is unknown, or you have no grant for it.', 404, 'not_found');
+  if (!MOCK_REPORT_TITLES[name]) return mockFail('No such report. Use largest-tables, largest-indexes, schema-summary.', 404, 'not_found');
+  const p = schemaPayload(connId, dbId);
+  const bytesOf = (rows) => (rows == null ? null : rows * 180 + 16384);
+  const desc = (a, b) => (a == null) - (b == null) || (b || 0) - (a || 0);
+  const tables = (p.tables || []).map(t => ({ schema: t.schema, name: t.name, kind: 'table', rows: t.approxRows,
+    bytes: bytesOf(t.approxRows), indexes: (t.indexes || []).length, partitions: null, ix: t.indexes || [] }));
+  let rows;
+  if (name === 'largest-tables') {
+    rows = tables.map(({ ix, ...t }) => t).sort((a, b) => desc(a.bytes, b.bytes) || a.name.localeCompare(b.name));
+  } else if (name === 'largest-indexes') {
+    rows = [];
+    tables.forEach(t => t.ix.forEach(i => rows.push({ schema: t.schema, table: t.name, name: i.name,
+      definition: 'CREATE ' + (i.unique ? 'UNIQUE ' : '') + 'INDEX ' + i.name + ' ON ' + t.schema + '.' + t.name + ' USING btree (' + (i.cols || []).join(', ') + ')',
+      unique: !!i.unique, primary: !!i.pk, columns: i.cols || [], tableBytes: t.bytes })));
+    rows.sort((a, b) => desc(a.tableBytes, b.tableBytes) || a.table.localeCompare(b.table) || a.name.localeCompare(b.name));
+  } else {
+    const by = {};
+    const row = (s) => (by[s] = by[s] || { schema: s, tables: 0, views: 0, functions: 0, bytes: null, rows: null });
+    tables.forEach(t => { const s = row(t.schema); s.tables++; s.bytes = (s.bytes || 0) + t.bytes; s.rows = (s.rows || 0) + t.rows; });
+    (p.views || []).forEach(v => { row(v.schema).views++; });
+    (db.functions || []).forEach(f => { row(f.s || (p.tables[0] || {}).schema || 'public').functions++; });
+    rows = Object.values(by).sort((a, b) => desc(a.bytes, b.bytes) || a.schema.localeCompare(b.schema));
+  }
+  return { report: name, title: MOCK_REPORT_TITLES[name], engine: (conn && conn.engineId) || 'postgres',
+    snapshotAt: p.snapshotAt || null, sizes: tables.length > 0, total: rows.length, truncated: rows.length > 500,
+    rows: rows.slice(0, 500),
+    notes: name === 'largest-indexes' ? ['The snapshot does not hold the size of an index. The list shows each index with the size of its table, largest table first.'] : [] };
 }
 
 // The approver has to see WHERE the statement will run, not only against which
@@ -2507,8 +2689,14 @@ const qhApi = {
     // THIS payload (`tableRefs`, falling back to bare `tables`) — the schema
     // endpoint only fills in columns/indexes when a node is opened. The real
     // GET /connections must carry it too, or the tree renders empty databases.
-    databases: c.databases.map(d => ({ ...d, tables: ((targetOf(c.id, d.id).db || {}).tables) || [],
-      autoApproveRO: d.tier === 'RO' && c.env !== 'production' ? true : undefined })),
+    // `functions` + `functionRefs` as the server sends them: the bare names for
+    // autocomplete, and schema, kind, arguments and return type for the tree.
+    databases: c.databases.map(d => {
+      const seed = targetOf(c.id, d.id).db || {};
+      const fns = seed.functionRefs || [];
+      return { ...d, tables: seed.tables || [], functions: fns.map(f => f.n), functionRefs: fns.map(f => ({ ...f })),
+        autoApproveRO: d.tier === 'RO' && c.env !== 'production' ? true : undefined };
+    }),
     // Runs on (CODE 2026-09-28 §1): super-admins only, Postgres only, only
     // replicas in rotation — absent for everyone and everything else.
     ...(() => { const reps = superView ? mockReplicasOf(c.id) : [];
@@ -2522,6 +2710,10 @@ const qhApi = {
     return { replicas: mockReplicasOf(connId).map(r => ({ id: r.id, name: r.name, ...mockReplicaHealth(r.id) })) };
   }, 420),
   schema: (conn, dbn) => mockDelay(() => schemaPayload(conn, dbn), 260),
+  objects: (conn, dbn) => mockDelay(() => {
+    const { db } = targetOf(conn, dbn);
+    return db ? mockObjectsPayload(conn, dbn) : mockFail('Refused: the database is unknown, or you have no grant for it.', 404, 'not_found');
+  }, 200),
   schemaStamp: (conn, dbn) => mockDelay(() => {
     const { db } = targetOf(conn, dbn);
     return db ? mockSchemaStamp(db) : mockFail('Refused: the database is unknown, or you have no grant for it.', 404, 'not_found');
@@ -2540,10 +2732,48 @@ const qhApi = {
     if (!mockUser() || mockUser().role !== 'super') return mockFail('Super-admin only.', 403, 'forbidden');
     return { roles: window.qhServerRoles ? window.qhServerRoles(conn) : [] };
   }, 240),
+  // Roles and grants page (2026-12-10). A ClickHouse or Athena connection gets
+  // the 501 of the server. Every other connection reads one fixed set per engine.
+  rolesDetail: (conn, db) => mockDelay(() => {
+    if (!mockUser() || mockUser().role !== 'super') return mockFail('Super-admin only.', 403, 'forbidden');
+    const c = connRegistry().find(x => x.id === conn);
+    if (!c) return mockFail('Unknown connection.', 404, 'not_found');
+    if (c.engineId !== 'postgres' && c.engineId !== 'mssql') {
+      return mockFail('Roles and grants are not available for this engine.', 501, 'unsupported');
+    }
+    return mockRolesDetail(c.engineId, db || c.defaultDatabase || 'app');
+  }, 260),
 
   // POST /queries/draft — reserves the id a new tab will submit under, so the
   // number is quotable before there is anything to submit. Same auth gates as
   // submitting; an unclaimed draft is reaped server-side.
+  importUpload: (file, o) => {
+    if (!mockUser()) return mockFail('Not signed in.', 401, 'unauthenticated');
+    const name = (file && file.name) || 'data.csv';
+    const xlsx = /\.xlsx$/i.test(name);
+    const read = xlsx ? Promise.resolve('id,name,joined\n1,Ann Example,2025-01-02\n2,Bob Example,2025-02-03\n')
+      : (file && file.text ? file.text() : Promise.resolve(String(file || '')));
+    return read.then(text => mockDelay(() => {
+      const id = 'upl_mock_' + (++MOCK_IMPORTS.seq) + '_abcdefgh';
+      MOCK_IMPORTS.uploads[id] = { text, filename: name, kind: xlsx ? 'xlsx' : 'csv',
+        delimiter: (o && o.delimiter) || 'comma', sheet: o && o.sheet };
+      return mockImportPreview(id);
+    }));
+  },
+  importPreview: (uploadId, delimiter) => mockDelay(() => {
+    const u = MOCK_IMPORTS.uploads[uploadId];
+    if (u) u.delimiter = delimiter || 'comma';
+    return mockImportPreview(uploadId);
+  }),
+  importDrop: (uploadId) => mockDelay(() => { delete MOCK_IMPORTS.uploads[uploadId]; return null; }),
+  importSubmit: (body) => mockDelay(() => {
+    if (!MOCK_IMPORTS.uploads[body.uploadId]) return mockFail('The upload is gone. It expires after one hour. Upload the file again.', 404, 'not_found');
+    if (/\./.test(body.table || '')) return mockFail('Refused: give one table name with letters, digits and underscores. The schema is always dba.', 422, 'import_invalid');
+    const p = mockImportPreview(body.uploadId);
+    delete MOCK_IMPORTS.uploads[body.uploadId];
+    return { id: ++MOCK_IMPORTS.seq, status: 'pending', table: 'dba.' + body.table, rowCount: p.rowCount, adminsNotified: true };
+  }),
+  importStatus: (id) => mockDelay({ id: Number(id), status: 'pending', table: 'dba.imported', database: 'app', rowCount: 0, insertedRows: null, error: null }),
   reserveDraft: () => mockDelay(() => {
     if (!mockUser()) return mockFail('Not signed in.', 401, 'unauthenticated');
     const id = nextQid();
@@ -2616,6 +2846,7 @@ const qhApi = {
   objectDdl: (conn, dbn, name) => mockDelay(() => (String(name || '').trim()
     ? { name, kind: 'table', built: true, ddl: 'CREATE TABLE ' + name + ' (\n    id bigint NOT NULL,\n    CONSTRAINT pk PRIMARY KEY (id)\n);' }
     : mockFail('Enter an object name.', 422, 'invalid'))),
+  catalogReport: (conn, dbn, name) => mockDelay(() => mockCatalogReport(conn, dbn, name), 220),
   createEditorSnippet: (b) => mockDelay(() => {
     if (MOCK.editorSnippets.some(x => x.mine && x.key === b.key)) return mockFail('You have a snippet with the key ' + b.key + '. Use a different key.', 409, 'duplicate_key');
     const row = { id: mockId('snp'), key: b.key, description: b.description || null, body: b.body, engine: b.engine || null,
@@ -2841,6 +3072,9 @@ const qhApi = {
   result: (id, statement) => mockDelay(() => {
     const rec = MOCK.requests[id];
     if (!rec) return mockFail('Unknown request.', 404, 'not_found');
+    // MOCK of the result time to live (results_ttl_hours): a purged result
+    // answers 404, as the server does. A pin to it shows "no longer on the server".
+    if (rec.resultPurged) return mockFail('The result of this request is no longer stored.', 404, 'not_found');
     return resultFor(rec, statement);
   }, 180),
   rows: (id, o, l, statement) => mockDelay(() => {
@@ -4362,7 +4596,8 @@ const qhApi = {
       } };
   }, 380),
   // Sessions and locks (2026-11-20). Four sessions: 4211 waits on 4187, and the
-  // query of 4350 is hidden from the monitoring role. Three locks, one not granted.
+  // query of 4350 is hidden from the monitoring role. PostgreSQL adds a fifth,
+  // another session view (4399). Three locks, one not granted.
   // An engine other than Postgres or SQL Server gets the server's 400.
   adminSessions: (conn, db) => {
     const c = connRegistry().find(x => x.id === conn);
@@ -4385,6 +4620,10 @@ const qhApi = {
         { id: pg ? 4350 : 80, user: 'rds_monitor', app: '', client: null, state: 'idle',
           wait: null, started: isoAgo(86400000), queryStarted: null,
           blockedBy: [], blocking: [], database: d, query: null, queryHidden: true },
+        // A second open session view (2026-12-10). It gets no Cancel or End action.
+        ...(pg ? [{ id: 4399, user: 'queryhub_ro', app: 'queryhub-session-viewer', client: '10.0.1.5', state: 'idle',
+          wait: null, started: isoAgo(4000), queryStarted: isoAgo(4000), blockedBy: [], blocking: [], database: d,
+          query: 'SELECT pid, usename, application_name FROM pg_stat_activity', queryHidden: false }] : []),
       ],
       locks: [
         { id: pg ? 4187 : 58, type: 'relation', mode: pg ? 'RowExclusiveLock' : 'IX', granted: true, relation: 'public.orders' },
@@ -4393,6 +4632,44 @@ const qhApi = {
       ],
       notes: ['The query text of another role is hidden. The monitoring role cannot read it.'],
     }), 260);
+  },
+  // Top queries (2026-12-10). PostgreSQL only: another engine gets the
+  // server's 501. Set `window.QH_MOCK_TOPQ_MISSING = true` for a database
+  // without pg_stat_statements. Mock statements only, no real names.
+  adminTopQueries: (conn, db, order, limit) => {
+    const c = connRegistry().find(x => x.id === conn);
+    if (!c) return mockFail('Unknown connection.', 404, 'not_found');
+    if (c.engineId !== 'postgres') return mockFail('Top queries work on PostgreSQL only. SQL Server is not supported yet.', 501, 'not_supported');
+    const d = db || c.defaultDatabase;
+    const o = order || 'total', n = Math.max(1, Math.min(200, Number(limit) || 50));
+    const base = { engine: 'postgres', database: d, fetchedAt: isoNow(), orderBy: o, limit: n,
+      serverVersionNum: 160004, extensionVersion: '1.10' };
+    if (window.QH_MOCK_TOPQ_MISSING) {
+      return mockDelay(() => ({ ...base, extensionVersion: null, installed: false, statsReset: null, rows: [],
+        notes: ['pg_stat_statements is not installed in ' + d + '.'] }), 220);
+    }
+    const st = (queryid, calls, totalMs, maxMs, rows, hit, read, temp, query) => ({
+      queryid, calls, totalMs, meanMs: Math.round((totalMs / calls) * 1000) / 1000, maxMs, rows,
+      sharedBlksHit: hit, sharedBlksRead: read, tempBlksWritten: temp,
+      hitPct: hit + read ? Math.round((1000 * hit) / (hit + read)) / 10 : null,
+      query, queryHidden: false, queryTruncated: false });
+    const all = [
+      st('-6158342275816190721', 182400, 912345.6, 2210.4, 182400, 9120000, 48000, 0,
+        'SELECT o.id, o.status, o.total FROM orders o WHERE o.customer_id = $1 ORDER BY o.created_at DESC LIMIT $2'),
+      st('4404529081129003212', 96, 403120.8, 18840.2, 1440000, 210000, 3900000, 81200,
+        'SELECT region, date_trunc($1, created_at) AS day, sum(total) FROM orders GROUP BY region, day ORDER BY day'),
+      st('8812001922410457733', 4120, 88410.2, 950.1, 4120, 820000, 1200, 0,
+        "UPDATE orders SET status = $1, updated_at = now() WHERE id = $2"),
+      st('1250048816102939977', 2, 61200.0, 31800.5, 2400000, 40000, 2600000, 240000,
+        'CREATE INDEX CONCURRENTLY orders_created_at_idx ON orders (created_at)'),
+      st('-912004781230456789', 1480000, 22100.3, 41.2, 1480000, 4440000, 0, 0,
+        'SELECT 1'),
+      st('7300112908812345001', 3600, 15020.9, 220.7, 3600, 120000, 9000, 0,
+        "INSERT INTO audit_events (kind, payload, created_at) VALUES ($1, $2, now())"),
+    ];
+    const key = { total: 'totalMs', mean: 'meanMs', calls: 'calls', rows: 'rows', read: 'sharedBlksRead' }[o] || 'totalMs';
+    const rows = all.sort((a, b) => b[key] - a[key]).slice(0, n);
+    return mockDelay(() => ({ ...base, installed: true, statsReset: isoAgo(14 * 86400000), rows, notes: [] }), 300);
   },
   adminPeopleSync: () => mockDelay(() => JSON.parse(JSON.stringify(MOCK_PSYNC)), 160),
   adminPeopleSyncSetEnabled: (enabled) => mockDelay(() => {

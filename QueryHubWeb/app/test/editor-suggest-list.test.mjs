@@ -11,6 +11,7 @@
 // Every engine. ClickHouse aggregates (uniqExact) count as aggregates too.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -132,25 +133,22 @@ function mount(initial, eng = 'postgres', schema = SCH) {
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   React.act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
-  const setValue = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set;
+  const drv = editorDriver(win);
   return {
-    win, ta, ctl,
-    caret(i, j = i) { React.act(() => { ta.focus(); ta.setSelectionRange(i, j); }); },
+    win, drv, ctl,
+    caret(i, j = i) { React.act(() => { drv.caret(i, j); }); },
     type(s) {
       for (const ch of s) {
-        const a = ta.selectionStart, b = ta.selectionEnd, v = ta.value;
+        const [a, b] = drv.sel, v = drv.text;
         React.act(() => {
-          ta.dispatchEvent(new win.InputEvent('beforeinput', { inputType: 'insertText', data: ch, bubbles: true, cancelable: true }));
-          setValue.call(ta, v.slice(0, a) + ch + v.slice(b));
-          ta.setSelectionRange(a + 1, a + 1);
-          ta.dispatchEvent(new win.InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true }));
+          drv.beforeInput('insertText', ch);
+          drv.input(v.slice(0, a) + ch + v.slice(b), a + 1, 'insertText', ch);
         });
       }
     },
     press(key, mods = {}) {
-      const ev = new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
-      React.act(() => ta.dispatchEvent(ev));
+      let ev;
+      React.act(() => { ev = drv.key(key, mods); });
       return ev;
     },
     mouse(el, type, init = {}) { React.act(() => el.dispatchEvent(new win.MouseEvent(type, { bubbles: true, cancelable: true, ...init }))); },
@@ -216,7 +214,7 @@ test('the corner grip sizes the list and the browser keeps the size', dom, async
   assert.ok(saved && saved.w >= 190 && saved.h >= 120, JSON.stringify(saved));
   const list = ed.win.document.querySelector('.qh-ac-ed');
   assert.equal(list.style.maxHeight, saved.h + 'px');
-  assert.equal(document.activeElement, ed.ta, 'the editor keeps the focus');
+  assert.equal(ed.drv.focused, true, 'the editor keeps the focus');
 });
 
 test('the grip CSS and the shortcut rows', () => {

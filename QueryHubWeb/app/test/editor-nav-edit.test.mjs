@@ -13,6 +13,7 @@
 // ClickHouse).
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -304,18 +305,18 @@ function mount(initial, eng = 'postgres') {
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   React.act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
+  const drv = editorDriver(win);
   return {
-    win, ta, ctl,
-    get sel() { return [ta.selectionStart, ta.selectionEnd]; },
-    caret(i, j = i) { React.act(() => { ta.focus(); ta.setSelectionRange(i, j); }); },
+    win, drv, ctl,
+    get sel() { return drv.sel; },
+    caret(i, j = i) { React.act(() => { drv.caret(i, j); }); },
     press(key, mods = {}) {
-      const ev = new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
-      React.act(() => ta.dispatchEvent(ev));
+      let ev;
+      React.act(() => { ev = drv.key(key, mods); });
       return ev;
     },
     wait(ms) { return React.act(() => new Promise(r => setTimeout(r, ms))); },
-    up(key = 'ArrowRight') { React.act(() => ta.dispatchEvent(new win.KeyboardEvent('keyup', { key, bubbles: true }))); },
+    up(key = 'ArrowRight') { React.act(() => drv.fire(new win.KeyboardEvent('keyup', { key, bubbles: true }))); },
   };
 }
 const dom = JSDOM ? {} : { skip: 'jsdom not installed' };
@@ -409,10 +410,15 @@ test('the caret layer marks the name and the pair, and clears on a selection', d
   ed.caret(10);
   ed.up();
   await ed.wait(160);
-  const marks = () => Array.from(ed.win.document.querySelectorAll('.qh-marks mark')).map(m => m.className + ':' + m.textContent);
+  const marks = () => ed.drv.caretMarks().map(m => m.className + ':' + m.textContent);
   assert.deepEqual(marks(), ['qh-pair:(', 'qh-occ:a', 'qh-pair:)', 'qh-occ:a']);
-  const layers = Array.from(ed.win.document.querySelectorAll('.qh-code-wrap > pre')).map(p => p.className);
-  assert.equal(layers[0], 'qh-pre qh-marks', 'the layer is under the text');
+  if (ed.drv.engine === 'cm6') {
+    // CodeMirror draws the marks in the text itself: no layer to order.
+    assert.ok(ed.drv.caretMarks().every(m => m.closest('.cm-line')), 'the marks are in the text lines');
+  } else {
+    const layers = Array.from(ed.win.document.querySelectorAll('.qh-code-wrap > pre')).map(p => p.className);
+    assert.equal(layers[0], 'qh-pre qh-marks', 'the layer is under the text');
+  }
   ed.caret(0, 6);
   ed.up();
   await ed.wait(160);

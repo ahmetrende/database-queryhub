@@ -151,7 +151,7 @@ function mount(props, api) {
   win.React = React;
   win.ReactDOM = require_('react-dom');
   win.qhApi = api;
-  loadInto(win, 'qh-data.jsx', 'qh-table.jsx', 'qh-admin-sessions.jsx');
+  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-table.jsx', 'qh-admin-sessions.jsx');
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   React.act(() => root.render(React.createElement(win.AdminSessions, props)));
   const doc = win.document;
@@ -203,10 +203,14 @@ test('PostgreSQL: four rows, blocked tint, blocker chip, hidden query, lock orde
   assert.equal(locks[0].getAttribute('data-lock-session'), '4211');
   assert.equal(locks[0].querySelector('.qh-asess-no').textContent, 'No');
 
+  // Two actions per row (2026-12-10). A click asks first: nothing opens yet.
+  // session-kill.test.mjs covers the confirmation.
   const terms = m.all('.qh-asess-term');
-  assert.equal(terms.length, 4);
-  assert.equal(terms[0].textContent, 'Terminate in editor');
-  m.click(m.doc.querySelector('tr[data-session="4211"] .qh-asess-term'));
+  assert.equal(terms.length, 8);
+  assert.deepEqual(terms.slice(0, 2).map(b => b.textContent), ['Cancel query', 'End session']);
+  m.click(m.doc.querySelector('tr[data-session="4211"] .qh-asess-term[data-action="end"]'));
+  assert.deepEqual(opened, []);
+  m.click(m.doc.querySelector('.qh-asess-go'));
   assert.deepEqual(opened, [{ conn: 'pg-main', db: 'orders', sql: 'SELECT pg_terminate_backend(4211);' }]);
 
   m.type('input[aria-label="Filter sessions"]', 'etl');
@@ -253,13 +257,18 @@ test('SQL Server: no terminate button', opts, async () => {
   await m.pick('ms-main');
   assert.equal(m.all('tr.qh-asess-row').length, 4);
   assert.equal(m.all('.qh-asess-term').length, 0);
-  assert.doesNotMatch(m.doc.body.textContent, /Terminate in editor/);
+  assert.doesNotMatch(m.doc.body.textContent, /Cancel query|End session/);
 });
 
-test('without an editor hook the button copies the statement', opts, async () => {
+test('without an editor hook Confirm copies the statement', opts, async () => {
   const m = mount({ st: { connections: CONNS } }, apiFor([]));
   await m.pick('pg-main');
-  assert.equal(m.all('.qh-asess-term')[0].textContent, 'Copy terminate SQL');
+  const copied = [];
+  m.win.qhCopyText = (t) => { copied.push(t); return Promise.resolve(true); };
+  m.click(m.doc.querySelector('tr[data-session="4302"] .qh-asess-term[data-action="cancel"]'));
+  m.click(m.doc.querySelector('.qh-asess-go'));
+  await m.flush();
+  assert.deepEqual(copied, ['SELECT pg_cancel_backend(4302);']);
 });
 
 test('a 400 says the connection has no session view', opts, async () => {

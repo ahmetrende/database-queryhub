@@ -10,6 +10,7 @@
 //     field ends them.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { editorDriver } from './_editor.mjs';
 import { createRequire } from 'node:module';
 
 import { bareWindow, loadInto } from './_load.mjs';
@@ -218,31 +219,28 @@ function mount(initial, engineId = 'postgres', extra = {}) {
   }
   const root = ReactDOM.createRoot(win.document.getElementById('root'));
   React.act(() => root.render(React.createElement(Host)));
-  const ta = win.document.querySelector('textarea');
-  const setValue = Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, 'value').set;
+  const drv = editorDriver(win);
   const frame = () => new Promise(r => win.requestAnimationFrame(r));
   const ed = {
-    win, ta, ctl, frame,
-    caret(pos) { ta.focus(); ta.setSelectionRange(pos, pos); },
-    sel() { return ta.value.slice(ta.selectionStart, ta.selectionEnd); },
+    win, drv, ctl, frame,
+    caret(pos) { drv.caret(pos); },
+    sel() { return drv.selText; },
     type(s) {
       for (const ch of s) {
-        const a = ta.selectionStart, b = ta.selectionEnd, v = ta.value;
+        const [a, b] = drv.sel, v = drv.text;
         React.act(() => {
-          ta.dispatchEvent(new win.InputEvent('beforeinput', { inputType: 'insertText', data: ch, bubbles: true, cancelable: true }));
-          setValue.call(ta, v.slice(0, a) + ch + v.slice(b));
-          ta.setSelectionRange(a + 1, a + 1);
-          ta.dispatchEvent(new win.InputEvent('input', { inputType: 'insertText', data: ch, bubbles: true }));
+          drv.beforeInput('insertText', ch);
+          drv.input(v.slice(0, a) + ch + v.slice(b), a + 1, 'insertText', ch);
         });
       }
     },
     press(key, mods = {}) {
-      const ev = new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...mods });
-      React.act(() => ta.dispatchEvent(ev));
+      let ev;
+      React.act(() => { ev = drv.key(key, mods); });
       return ev;
     },
-    click() { React.act(() => ta.dispatchEvent(new win.MouseEvent('click', { bubbles: true }))); },
-    marks() { return Array.from(win.document.querySelectorAll('.qh-stops .qh-stop')).map(m => m.textContent + (m.classList.contains('is-cur') ? '*' : '')); },
+    click() { React.act(() => { drv.fire(new win.MouseEvent('click', { bubbles: true })); }); },
+    marks() { return drv.stopMarks().map(m => m.textContent + (m.classList.contains('is-cur') ? '*' : '')); },
     popup() { return win.document.querySelector('.qh-ac-ed'); },
   };
   return ed;
@@ -270,7 +268,7 @@ test('Tab writes the template and Tab goes from field to field', dom, async () =
   ed.press('Tab');
   assert.equal(ed.sel(), '<note>');
   ed.press('Tab');
-  assert.equal(ed.ta.selectionStart, ed.ctl.v.length, 'Tab on the last field puts the caret at the end');
+  assert.equal(ed.drv.sel[0], ed.ctl.v.length, 'Tab on the last field puts the caret at the end');
   assert.deepEqual(ed.marks(), [], 'and ends the fields');
   ed.press('Tab');
   assert.ok(ed.ctl.v.endsWith(')  '), 'after that, Tab indents again');
@@ -364,13 +362,13 @@ test('a selected field is no selection: Run, F8 and the verdicts take the whole 
   await ed.frame();
   assert.equal(ed.sel(), '<total>');
   assert.equal(getter.current(), '', 'the Run button gets no selection');
-  ed.ta.dispatchEvent(new ed.win.Event('select', { bubbles: true }));
+  ed.drv.selectEvent();
   assert.equal(seen[seen.length - 1], null, 'the parent hears of no selection');
   ed.press('F8');
   assert.equal(ran.length, 1);
   assert.ok(ran[0].startsWith('update orders\nSET total = <total>'), 'F8 runs the statement, not the field');
   ed.press('Escape');
-  ed.ta.setSelectionRange(0, 6);
+  ed.drv.setSel(0, 6);
   assert.equal(getter.current(), 'update', 'a plain selection still counts');
 });
 
@@ -385,8 +383,7 @@ test('a quote typed over a field replaces it, it does not wrap it', dom, async (
   ed.type("'x'");
   assert.ok(ed.ctl.v.includes("  'x',     -- int4"), ed.ctl.v);
   const p = mount('select 1');
-  p.ta.focus();
-  p.ta.setSelectionRange(7, 8);
+  p.drv.caret(7, 8);
   assert.equal(p.press("'").defaultPrevented, true, 'a plain selection still wraps');
 });
 

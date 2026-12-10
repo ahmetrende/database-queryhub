@@ -943,15 +943,45 @@ def classify_query(body: ClassifyIn, claims: dict = Depends(deps.current_user)):
     }
 
 
-def _explain_nodes(root: dict) -> list[dict]:
-    """Flatten an EXPLAIN plan tree into the flat, depth-tagged node list
-    the web Plan view renders: [{d, op, detail, warn}]."""
-    seq_threshold = cfg.get_int("risk_seq_scan_rows", 100000)
-    out: list[dict] = []
+# The Plan view gets at most this many plan nodes. A plan of a query over many
+# partitions can have thousands of nodes. The cap keeps the response small.
+EXPLAIN_MAX_NODES = 300
 
-    def walk(node: dict, depth: int) -> None:
-        if not isinstance(node, dict):
-            return
+
+def _plan_num(value: Any) -> float | None:
+    """A plan number as a float, or None when the plan has no usable value."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _plan_children(node: dict) -> list[dict]:
+    plans = node.get("Plans")
+    if not isinstance(plans, list):
+        return []
+    return [child for child in plans if isinstance(child, dict)]
+
+
+def _explain_nodes(root: dict,
+                   limit: int = EXPLAIN_MAX_NODES) -> tuple[list[dict], bool]:
+    """Flatten an EXPLAIN plan tree into the node list of the web Plan view.
+
+    The list is in pre-order. Each node keeps the list fields {d, op, detail,
+    warn} and adds the fields of the graphic plan: id, parent, startupCost,
+    totalCost, planRows, planWidth, relation, index, joinType and costPct.
+    costPct is the node's own cost as a percent of the root total cost. The
+    own cost is the total cost minus the total cost of the children, never
+    below 0. Returns the nodes and True when the limit cut the list."""
+    seq_threshold = cfg.get_int("risk_seq_scan_rows", 100000)
+    root_total = _plan_num(root.get("Total Cost")) or 0.0
+    out: list[dict] = []
+    # A stack, not recursion: a deep plan cannot hit the recursion limit.
+    stack: list[tuple[dict, int, int | None]] = [(root, 0, None)]
+    while stack and len(out) < limit:
+        node, depth, parent = stack.pop()
         op = node.get("Node Type", "?")
         rows = int(node.get("Plan Rows") or 0)
         rel, idx = node.get("Relation Name"), node.get("Index Name")
@@ -961,18 +991,33 @@ def _explain_nodes(root: dict) -> list[dict]:
         if rel:
             bits.append(f"on {rel}")
         bits.append(f"rows={rows:,}")
-        cost = node.get("Total Cost")
-        if cost is not None:
-            bits.append(f"cost={float(cost):.0f}")
+        total = _plan_num(node.get("Total Cost"))
+        if total is not None:
+            bits.append(f"cost={total:.0f}")
+        children = _plan_children(node)
+        own = max(0.0, (total or 0.0)
+                  - sum(_plan_num(c.get("Total Cost")) or 0.0 for c in children))
+        pct = min(100.0, own * 100.0 / root_total) if root_total > 0 else 0.0
+        startup = _plan_num(node.get("Startup Cost"))
+        width = _plan_num(node.get("Plan Width"))
+        node_id = len(out)
         out.append({
             "d": depth, "op": op, "detail": " · ".join(bits),
             "warn": op == "Seq Scan" and rows >= seq_threshold,
+            "id": node_id,
+            "parent": parent,
+            "startupCost": round(startup, 2) if startup is not None else None,
+            "totalCost": round(total, 2) if total is not None else None,
+            "planRows": rows,
+            "planWidth": int(width) if width is not None else None,
+            "relation": rel or None,
+            "index": idx or None,
+            "joinType": node.get("Join Type") or None,
+            "costPct": round(pct, 1),
         })
-        for child in node.get("Plans", []) or []:
-            walk(child, depth + 1)
-
-    walk(root, 0)
-    return out
+        for child in reversed(children):
+            stack.append((child, depth + 1, node_id))
+    return out, bool(stack)
 
 
 def _explain_hints(query: str, analysis: dict) -> list[dict]:
@@ -1013,12 +1058,17 @@ def _explain_view(plan: list | None, query: str) -> dict | None:
         return None
     planning = plan[0].get("Planning Time")
     analysis = pre_flight.analyze_plan(plan) or {}
+    nodes, truncated = _explain_nodes(root)
+    root_total = _plan_num(root.get("Total Cost"))
     return {
         "plan": {
             "planningMs": round(float(planning), 2) if planning is not None else 0,
             "rows": int(root.get("Plan Rows") or 0),
             "scan": root.get("Node Type") or "Plan",
-            "nodes": _explain_nodes(root),
+            "nodes": nodes,
+            "totalCost": round(root_total, 2) if root_total is not None else None,
+            # True when the plan has more than EXPLAIN_MAX_NODES nodes.
+            "truncated": truncated,
         },
         "hints": _explain_hints(query, analysis),
     }

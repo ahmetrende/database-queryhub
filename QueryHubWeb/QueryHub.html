@@ -861,6 +861,77 @@
   .tk-param { color: var(--tk-num); font-weight: 600; }
   .tk-fn { color: var(--tk-fn); }
   .tk-com { color: var(--tk-com); font-style: italic; }
+  /* 2026-12-10: the SQL editor on CodeMirror 6 (.qh-editor.is-cm, qh-cm.jsx).
+     The same look as the textarea engine: the 52 px rail, 14 px and 16 px of
+     padding, the font, the caret and the selection colour. The marks are in
+     the real text now, so the overlay rule `color: transparent` must not
+     apply to them. All rules stay under .is-cm: the textarea engine keeps its
+     own rules for one release. */
+  .qh-editor.is-cm .qh-cm-host { position: absolute; inset: 0; }
+  /* 2026-12-10 (CodeMirror plan PR-4): the split editor. --qh-split is the
+     share of the first pane (0.15 to 0.85). The divider is 6 px; each pane
+     gives up 3 px of it. is-split-v: side by side. is-split-h: top and bottom. */
+  .qh-editor.is-cm .is-split-v > .qh-cm-host { right: auto; width: calc(var(--qh-split, 0.5) * 100% - 3px); }
+  .qh-editor.is-cm .is-split-v > .qh-cm-host.is-second { left: auto; right: 0; width: calc((1 - var(--qh-split, 0.5)) * 100% - 3px); }
+  .qh-editor.is-cm .is-split-h > .qh-cm-host { bottom: auto; height: calc(var(--qh-split, 0.5) * 100% - 3px); }
+  .qh-editor.is-cm .is-split-h > .qh-cm-host.is-second { top: auto; bottom: 0; height: calc((1 - var(--qh-split, 0.5)) * 100% - 3px); }
+  .qh-split-bar { position: absolute; z-index: 2; background: var(--stroke-strong); }  /* the same stroke as the results grip handle */
+  .qh-split-bar:hover, .qh-split-bar:focus-visible { background: var(--brand-green); outline: none; }
+  .is-split-v > .qh-split-bar { top: 0; bottom: 0; width: 6px; left: calc(var(--qh-split, 0.5) * 100% - 3px); cursor: col-resize; }
+  .is-split-h > .qh-split-bar { left: 0; right: 0; height: 6px; top: calc(var(--qh-split, 0.5) * 100% - 3px); cursor: row-resize; }
+  .qh-editor.is-cm .cm-editor { height: 100%; background: transparent; color: var(--fg-primary); }
+  .qh-editor.is-cm .cm-editor.cm-focused { outline: none; }
+  .qh-editor.is-cm .cm-scroller { font-family: var(--qh-mono); font-size: var(--ed-fs); line-height: var(--ed-lh); overflow: auto; }
+  .qh-editor.is-cm .cm-content { padding: 14px 0; caret-color: var(--brand-green); tab-size: 2; }
+  .qh-editor.is-cm .cm-line { padding: 0 16px; }
+  .qh-editor.is-cm .cm-content ::selection, .qh-editor.is-cm .cm-content::selection { background: var(--brand-adaptive-medium); }
+  .qh-editor.is-cm .cm-gutters { min-width: 52px; box-sizing: border-box; background: var(--qh-rail); border-right: 1px solid var(--stroke-light);
+    color: var(--fg-tertiary); user-select: none; }
+  .qh-editor.is-cm .cm-lineNumbers { flex: 1; }
+  .qh-editor.is-cm .cm-lineNumbers .cm-gutterElement { padding: 0 12px 0 0; opacity: 0.65; text-align: right; }
+  .qh-editor.is-cm .cm-placeholder { color: var(--fg-tertiary); white-space: pre-wrap; }
+  .qh-editor.is-cm .cm-lineWrapping { white-space: pre-wrap; overflow-wrap: break-word; word-break: normal; }
+  .qh-editor.is-cm .qh-issue, .qh-editor.is-cm .qh-lint, .qh-editor.is-cm .qh-occ,
+  .qh-editor.is-cm .qh-pair, .qh-editor.is-cm .qh-stop { color: inherit; }
+  /* 2026-12-10 (CodeMirror plan PR-2): find and replace, folding, bookmarks.
+     Theme tokens only, so both brands, light and dark, follow. The fold
+     gutter sits inside the 52 px rail: .cm-lineNumbers is flex: 1, so the
+     numbers give up 14 px and the text does not move. A bookmark is a class
+     on the line number (qh-bm), not a second gutter. */
+  .qh-editor.is-cm .cm-panels { background: var(--bg-white); color: var(--fg-primary); }
+  .qh-editor.is-cm .cm-panels-top { border-bottom: 1px solid var(--stroke-medium); }
+  .qh-editor.is-cm .cm-panel.cm-search { padding: 6px 30px 6px 10px; font-family: inherit; font-size: 12px; }
+  .qh-editor.is-cm .cm-search .cm-textfield { font-family: var(--qh-mono); font-size: 12px; color: var(--fg-primary);
+    background: var(--bg-regular); border: 1px solid var(--stroke-medium); border-radius: var(--r-2xs); padding: 3px 6px; }
+  .qh-editor.is-cm .cm-search .cm-textfield:focus { outline: 2px solid var(--brand-green); outline-offset: -1px; }
+  .qh-editor.is-cm .cm-search .cm-button { font-family: inherit; font-size: 12px; color: var(--fg-secondary); background: var(--bg-light);
+    background-image: none; border: 1px solid var(--stroke-medium); border-radius: var(--r-2xs); padding: 3px 8px; cursor: pointer; }
+  .qh-editor.is-cm .cm-search .cm-button:hover { color: var(--fg-primary); border-color: var(--brand-green); }
+  .qh-editor.is-cm .cm-search label { color: var(--fg-secondary); font-size: 12px; }
+  .qh-editor.is-cm .cm-search [name=close] { color: var(--fg-tertiary); font-size: 16px; cursor: pointer; }
+  .qh-editor.is-cm .cm-search input[type=checkbox] { accent-color: var(--brand-green); }
+  [data-theme='dark'] .qh-editor.is-cm .cm-panel.cm-search { color-scheme: dark; }
+  /* Matches: the warning tint, not the brand tint, so a match differs from the
+     selection and the caret marks in both brands. The selected match stacks
+     the tint twice (about 0.5) and has a 2 px outline. */
+  .qh-editor.is-cm .cm-searchMatch { background: var(--warning-adaptive-strong); outline: 1px solid var(--warning-solid-medium); outline-offset: -1px; }
+  .qh-editor.is-cm .cm-searchMatch.cm-searchMatch-selected {
+    background: linear-gradient(var(--warning-adaptive-strong), var(--warning-adaptive-strong)), var(--warning-adaptive-strong);
+    outline: 2px solid var(--warning-solid-medium); outline-offset: 0; }
+  .qh-editor.is-cm .cm-foldGutter .cm-gutterElement { width: 14px; padding: 0; text-align: center; cursor: pointer; }
+  .qh-editor.is-cm .qh-fold-mk { opacity: 0; transition: opacity 120ms; }
+  .qh-editor.is-cm .cm-gutters:hover .qh-fold-mk, .qh-editor.is-cm .qh-fold-mk.is-closed { opacity: 0.8; }
+  .qh-editor.is-cm .cm-foldPlaceholder { background: var(--brand-adaptive-light); border: 1px solid var(--stroke-medium);
+    color: var(--fg-secondary); border-radius: var(--r-2xs); padding: 0 4px; margin: 0 2px; cursor: pointer; }
+  .qh-editor.is-cm .cm-lineNumbers .cm-gutterElement.qh-bm { position: relative; color: var(--fg-accent); opacity: 1; font-weight: 700; }
+  .qh-editor.is-cm .cm-lineNumbers .cm-gutterElement.qh-bm::before { content: ''; position: absolute; left: 4px; top: 50%;
+    width: 6px; height: 6px; margin-top: -3px; border-radius: 999px; background: var(--brand-green); }
+  /* 2026-12-10 (CodeMirror plan PR-3): more than one cursor. CodeMirror
+     draws every caret and selection range (drawSelection), so they take the
+     colours of the browser caret and selection above. */
+  .qh-editor.is-cm .cm-cursor, .qh-editor.is-cm .cm-dropCursor { border-left: 1px solid var(--brand-green); }  /* 1 px, like the native textarea caret */
+  .qh-editor.is-cm .cm-selectionBackground,
+  .qh-editor.is-cm .cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: var(--brand-adaptive-medium); }
   /* query parameters dialog (W8): one row per name, then the final SQL */
   .qh-params-row { display: grid; grid-template-columns: 140px 1fr auto; gap: 8px; align-items: center; margin-bottom: 8px; }
   .qh-params-modal { width: 560px; }
@@ -2351,6 +2422,21 @@
   .qh-asess-state.is-error { color: var(--fg-danger); }
   .qh-asess-muted, .qh-asess-hidden { color: var(--fg-tertiary); }
   .qh-asess-hidden { font-style: italic; cursor: help; }
+  /* Roles and grants tab (2026-12-10). The page scrolls inside the work area.
+     Tokens only, so no dark partner is needed. */
+  .qh-rg { flex: 1; min-height: 0; overflow: auto; }
+  .qh-rg-cardhead { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .qh-rg-count { margin-left: 6px; padding: 0 7px; border-radius: 999px; background: var(--adaptive-light); font-size: 11.5px; font-weight: 600; color: var(--fg-secondary); }
+  .qh-rg-form { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+  .qh-rg-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--fg-secondary); }
+  .qh-rg-privs { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 12px; }
+  .qh-rg-priv { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-family: var(--qh-mono); color: var(--fg-primary); cursor: pointer; }
+  .qh-rg-sql { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--stroke-medium); border-radius: var(--r-sm); font-family: var(--qh-mono); font-size: 12px; line-height: 1.5; color: var(--fg-primary); background: var(--adaptive-medium); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .qh-rg-acts { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+  .qh-rg-hint { font-size: 12px; color: var(--fg-tertiary); }
+  .qh-rg-sup, .qh-rg-deny { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; color: var(--fg-warning); background: var(--warning-adaptive-light); }
+  .qh-rg-deny { color: var(--fg-danger); background: var(--danger-adaptive-light); }
+  .qh-rg-principals, .qh-rg-privileges { min-width: 860px; }
   .qh-asess-table tr.is-blocked td { background: var(--warning-adaptive-light); }
   .qh-asess-chip { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; font-family: inherit; font-size: 11px; font-weight: 600;
     color: var(--fg-warning); background: var(--warning-adaptive-light); box-shadow: inset 0 0 0 1px var(--warning-solid-light); white-space: nowrap; }
@@ -3015,6 +3101,35 @@
   .qh-plan-arrow { color: var(--fg-tertiary); }
   .qh-plan-op { font-weight: 600; color: var(--tk-kw); }
   .qh-plan-detail { color: var(--fg-tertiary); }
+  /* Graphic plan (2026-12-10): boxes top-down, lines drawn by the CSS. */
+  .qh-plan-viewseg { margin-bottom: 10px; }
+  .qh-plan-viewseg .qh-seg-opt { flex: none; height: 26px; padding: 0 12px; font-size: 12px; }
+  .qh-plan-graph { border: 1px solid var(--stroke-light); border-radius: var(--r-md); overflow: hidden; }
+  .qh-plan-cut { padding: 6px 12px; font-size: 11.5px; color: var(--fg-warning); background: var(--warning-adaptive-light); border-bottom: 1px solid var(--stroke-light); }
+  .qh-pg-scroll { overflow-x: auto; padding: 16px; }
+  .qh-pg-tree, .qh-pg-tree ul { list-style: none; margin: 0; padding: 0; }
+  .qh-pg-tree { display: flex; justify-content: center; width: max-content; min-width: 100%; }
+  .qh-pg-tree li { position: relative; display: flex; flex-direction: column; align-items: center; padding: 16px 6px 0; }
+  .qh-pg-tree > li { padding-top: 0; }
+  .qh-pg-tree ul { position: relative; display: flex; justify-content: center; padding-top: 16px; }
+  .qh-pg-tree ul::before { content: ''; position: absolute; top: 0; left: 50%; height: 16px; border-left: 1px solid var(--stroke-strong); }
+  .qh-pg-tree ul > li::before, .qh-pg-tree ul > li::after { content: ''; position: absolute; top: 0; width: 50%; height: 16px; border-top: 1px solid var(--stroke-strong); }
+  .qh-pg-tree ul > li::before { right: 50%; }
+  .qh-pg-tree ul > li::after { left: 50%; border-left: 1px solid var(--stroke-strong); }
+  .qh-pg-tree ul > li:first-child::before, .qh-pg-tree ul > li:last-child::after { border-top: 0; }
+  .qh-pg-tree ul > li:only-child::before { display: none; }
+  .qh-pg-box { min-width: 140px; max-width: 240px; padding: 8px 10px; background: var(--bg-white); border: 1px solid var(--stroke-medium); border-radius: var(--r-sm); font-family: var(--qh-mono); font-size: 12px; color: var(--fg-primary); text-align: left; }
+  .qh-pg-box.is-warn { background: var(--warning-adaptive-light); border-color: var(--stroke-warning); }
+  .qh-pg-op { font-weight: 600; color: var(--tk-kw); white-space: nowrap; }
+  .qh-pg-rel { color: var(--fg-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .qh-pg-rows { color: var(--fg-tertiary); font-size: 11.5px; }
+  .qh-pg-cost { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+  .qh-pg-bar { flex: 1; height: 6px; border-radius: 999px; background: var(--adaptive-medium); overflow: hidden; }
+  .qh-pg-fill { display: block; height: 100%; border-radius: inherit; background: var(--brand-green); }
+  .qh-pg-fill[data-cost="med"] { background: var(--warning-solid-light); }
+  .qh-pg-fill[data-cost="high"] { background: var(--danger-solid-light); }
+  .qh-pg-pct { min-width: 38px; text-align: right; font-size: 11px; color: var(--fg-tertiary); }
+  .qh-pg-warn { display: inline-block; margin-top: 6px; font-family: var(--font-sans); font-size: 10px; font-weight: 700; text-transform: uppercase; color: var(--fg-warning); background: var(--warning-adaptive-medium); padding: 1px 6px; border-radius: var(--r-2xs); }
   .qh-plan-warn { margin-left: auto; font-family: var(--font-sans); font-size: 10px; font-weight: 700; text-transform: uppercase; color: var(--fg-warning); background: var(--warning-adaptive-medium); padding: 1px 6px; border-radius: var(--r-2xs); }
 
   /* batch modal */
@@ -3654,6 +3769,17 @@
   .qh-res-opt.is-on { border-color: var(--stroke-accent); background: var(--brand-adaptive-light); color: var(--fg-accent); }
   .qh-res-hitnav .qh-res-tools-note { margin-left: 4px; }
   .qh-res-hit { background: var(--warning-adaptive-medium); color: inherit; border-radius: 2px; padding: 0; }
+  /* Colour rules of the result grid (2026-12-10). The cell gets its colour
+     token in --qh-cr. A selected cell keeps the selection colour (!important). */
+  .qh-table-grid td.qh-td-cr { background: var(--qh-cr); }
+  .qh-cr-help { color: var(--fg-tertiary); line-height: 1.4; }
+  .qh-cr-rule { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; border-bottom: 1px solid var(--stroke-medium); }
+  .qh-cr-line { display: flex; align-items: center; gap: 4px; }
+  .qh-cr-line select, .qh-cr-line input { flex: 1; min-width: 0; height: 24px; padding: 0 4px; background: var(--bg-white); border: 1px solid var(--stroke-medium); border-radius: var(--r-xs); color: var(--fg-primary); font-size: 12px; font-family: inherit; }
+  .qh-cr-line input.is-err { border-color: var(--stroke-danger); box-shadow: 0 0 0 2px var(--danger-adaptive-light); }
+  .qh-cr-swatch { width: 22px; height: 20px; padding: 0; border: 1px solid var(--stroke-medium); border-radius: var(--r-xs); cursor: pointer; }
+  .qh-cr-swatch.is-on { box-shadow: 0 0 0 2px var(--stroke-accent); }
+  .qh-cr-err { color: var(--fg-danger); font-size: 11.5px; line-height: 1.4; }
   .qh-res-sum-text { overflow: hidden; text-overflow: ellipsis; }
   /* The Copy as row of the grid menu (Devart J3). */
   .qh-ctx-row { display: flex; gap: 4px; padding: 2px 6px 4px 18px; }
@@ -3752,6 +3878,21 @@
      row with a place in the text selects it in the editor on click. */
   .qh-res-count.is-err { background: var(--danger-adaptive-light); color: var(--fg-danger); }
   .qh-res-count.is-warn { background: var(--warning-adaptive-light); color: var(--fg-warning); }
+  /* 2026-12-10 pinned results: chips right after the Results tab, a bar over a pinned grid */
+  .qh-res-pins { display: inline-flex; align-items: center; gap: 4px; margin: 0 6px; min-width: 0; overflow-x: auto; }
+  .qh-res-pin { display: inline-flex; align-items: center; border: 1px solid var(--stroke-medium); border-radius: 999px;
+    background: var(--bg-regular); font-size: 11px; white-space: nowrap; flex-shrink: 0; }
+  .qh-res-pin.is-on { background: var(--brand-adaptive-medium); border-color: var(--fg-accent); color: var(--fg-accent); }
+  .qh-res-pin-b { display: inline-flex; align-items: center; gap: 4px; background: none; border: 0; color: inherit;
+    font: inherit; padding: 2px 4px 2px 8px; cursor: pointer; }
+  .qh-res-pin-x { background: none; border: 0; color: var(--fg-tertiary); font-size: 13px; line-height: 1;
+    padding: 2px 7px 2px 2px; cursor: pointer; }
+  .qh-res-pin-x:hover { color: var(--fg-danger); }
+  .qh-res-pinbar { display: flex; align-items: center; gap: 8px; padding: 4px 10px; font-size: 12px;
+    background: var(--bg-regular); border-bottom: 1px solid var(--stroke-light); }
+  .qh-res-pinbar-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .qh-res-pinmsg { display: flex; align-items: center; gap: 10px; padding: 14px 12px; font-size: 12.5px; color: var(--fg-secondary); }
+  .qh-res-pinmsg.is-err { color: var(--fg-danger); }
   .qh-probs { padding: 6px 0; font-size: 12.5px; }
   .qh-probs-t { width: 100%; border-collapse: collapse; }
   .qh-probs-t th { text-align: left; font-weight: 600; font-size: 11px; color: var(--fg-tertiary); padding: 4px 10px;
@@ -3859,6 +4000,9 @@
 <script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
 <script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
 <script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+<!-- CodeMirror 6 for the SQL editor, prebuilt by app/scripts/build-cm-vendor.mjs.
+     It sets window.__qhCM before the Babel scripts run. -->
+<script src="vendor/qh-cm6.iife.js"></script>
 
 <!-- This file is the design prototype, i.e. the design tool IS the host, so
      the Tweaks panel and its postMessage protocol belong here. The built app
@@ -3876,6 +4020,7 @@
 <script type="text/babel" src="qh-sqlformat.jsx"></script>
 <script type="text/babel" src="qh-result-download.jsx"></script>
 <script type="text/babel" src="qh-results-tools.jsx"></script>
+<script type="text/babel" src="qh-cm.jsx"></script>
 <script type="text/babel" src="qh-editor.jsx"></script>
 <script type="text/babel" src="qh-panels.jsx"></script>
 <script type="text/babel" src="qh-admin-data.jsx"></script>
@@ -3890,11 +4035,14 @@
 <script type="text/babel" src="qh-admin-config.jsx"></script>
 <script type="text/babel" src="qh-ai.jsx"></script>
 <script type="text/babel" src="qh-admin-sessions.jsx"></script>
+<script type="text/babel" src="qh-reports.jsx"></script>
+<script type="text/babel" src="qh-roles-grants.jsx"></script>
 <script type="text/babel" src="qh-admin-peoplesync.jsx"></script>
 <script type="text/babel" src="qh-admin.jsx"></script>
 <script type="text/babel" src="qh-admin-inbox.jsx"></script>
 <script type="text/babel" src="qh-whatsnew.jsx"></script>
 <script type="text/babel" src="qh-home.jsx"></script>
+<script type="text/babel" src="qh-import.jsx"></script>
 <script type="text/babel" src="qh-app.jsx"></script>
 </body>
 </html>

@@ -17,10 +17,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .. import (admins, auto_approve, db, engines, errors, favorites, people, query_safety,
-               replicas, schema_catalog, targets, teams)
+               replicas, role_viewer, schema_catalog, targets, teams)
+from .. import audit
 from .. import config as cfg
 from .. import db_scope
-from . import deps, mapping
+from . import catalog_reports, deps, mapping
 
 log = logging.getLogger(__name__)
 
@@ -809,9 +810,18 @@ def db_schema(conn: str, dbname: str, claims: dict = Depends(deps.current_user))
     stamp = schema_catalog.catalog_stamp(t.id, dbname)
     trows = db.fetch_all(
         "SELECT id, schema_name, table_name, relkind, row_estimate, indexes, "
-        "       foreign_keys, comment "
+        "       foreign_keys, comment, partition_count, partition_key "
         "FROM schema_tables WHERE target_server_id = %s AND database_name = %s "
         "ORDER BY schema_name, table_name", (t.id, dbname))
+    # SQL Server keeps no partition count in schema_tables. Its partitions are
+    # counted from schema_partitions (migration 232). PostgreSQL has the count.
+    part_n: dict = {}
+    if (getattr(t, "engine", None) or "").strip().lower() == "mssql":
+        try:
+            part_n = schema_catalog.partition_counts(t.id, dbname)
+        except Exception:                          # noqa: BLE001
+            log.warning("partition counts unavailable for %s/%s", t.id, dbname,
+                        exc_info=True)
     crows = db.fetch_all(
         "SELECT c.table_id, c.column_name, c.data_type, c.not_null, c.is_pk, "
         "       c.comment "
@@ -873,6 +883,14 @@ def db_schema(conn: str, dbname: str, claims: dict = Depends(deps.current_user))
                 "columns": columns,
                 "indexes": [mapping.parse_index(i) for i in (tr.get("indexes") or [])],
             }
+            # Sent only for a partitioned table, like `comment`. The children
+            # stay out of `tables`. GET .../objects lists them.
+            pcount = tr.get("partition_count") or part_n.get(
+                (tr["schema_name"], tr["table_name"]))
+            if pcount:
+                rel["partitionCount"] = pcount
+                if tr.get("partition_key"):
+                    rel["partitionKey"] = tr["partition_key"]
             tables.append(rel)
         if tr.get("comment"):
             rel["comment"] = tr["comment"]
@@ -890,6 +908,63 @@ def db_schema_stamp(conn: str, dbname: str, claims: dict = Depends(deps.current_
         raise deps._error(404, "not_found",
                           "Refused: the database is unknown, or you have no grant for it.")
     return schema_catalog.catalog_stamp(t.id, dbname)
+
+
+# ---- tree objects: partitions, sequences, triggers, types (migration 232) ----
+#
+# A separate lazy route, not a field of GET /connections. /connections carries
+# every database a reader can see (hundreds for an admin) and the app cannot
+# draw anything before it arrives, so each new list there would grow the first
+# load for databases nobody opens. This route answers for ONE database, when the
+# browser opens it, beside /schema. It reads the bot DB only and never the
+# target. Each list has a cap, and `truncated` names the lists that it cut.
+# The grant check is the one /schema uses.
+
+OBJECTS_CAP = 2000
+PARTITIONS_CAP = 5000
+
+
+@router.get("/connections/{conn}/databases/{dbname}/objects")
+def db_objects(conn: str, dbname: str, claims: dict = Depends(deps.current_user)):
+    deps.require_whitelisted(claims)
+    t, _grant = _granted_db(claims["sub"], conn, dbname)
+    if t is None:
+        raise deps._error(404, "not_found",
+                          "Refused: the database is unknown, or you have no grant for it.")
+    spec = engines.spec(getattr(t, "engine", None))
+    out = schema_catalog.catalog_objects(t.id, dbname, cap=OBJECTS_CAP,
+                                         partition_cap=PARTITIONS_CAP)
+    # What this engine scans at all, so the tree can tell "none" from
+    # "not supported". The folders are hidden in both cases.
+    out["supported"] = {"partitions": bool(spec.partitions_sql),
+                        "sequences": bool(spec.sequences_sql),
+                        "triggers": bool(spec.triggers_sql),
+                        "types": bool(spec.types_sql)}
+    return out
+
+
+# ---- standard reports from the catalog snapshot ------------------------------
+#
+# Largest tables, indexes and a per-schema summary (row 9.6). They read the
+# hourly snapshot in the bot DB and never the target. The grant check is the
+# one /schema uses: a caller who can open the database in the tree can read
+# its reports. catalog_reports.py holds the rules and the shapes.
+
+@router.get("/connections/{conn}/databases/{dbname}/reports/{name}")
+def db_report(conn: str, dbname: str, name: str,
+              claims: dict = Depends(deps.current_user)):
+    deps.require_whitelisted(claims)
+    t, _grant = _granted_db(claims["sub"], conn, dbname)
+    if t is None:
+        raise deps._error(404, "not_found",
+                          "Refused: the database is unknown, or you have no grant for it.")
+    if name not in catalog_reports.REPORTS:
+        raise deps._error(404, "not_found",
+                          "No such report. Use " + ", ".join(catalog_reports.REPORTS) + ".")
+    stamp = schema_catalog.catalog_stamp(t.id, dbname)
+    return catalog_reports.load(t.id, dbname, name,
+                                engine=getattr(t, "engine", None) or "postgres",
+                                snapshot_at=stamp.get("snapshotAt"))
 
 
 # ---- columns of one relation, read live -------------------------------------
@@ -1149,50 +1224,55 @@ def _read_object_ddl(t, conn: str, dbname: str, raw: str):
 
 # ---- server roles (SUPER-ONLY, live) ----------------------------------------
 #
-# Exposes a target's DB role names + attributes — sensitive, so it is
-# super-admin only, ENFORCED here (the client's isSuper flag is a UI hint,
-# never authority). Roles aren't in the schema-catalog snapshot, so we read
-# pg_roles live over a short-lived RO, READ ONLY, TLS connection (passwords
-# are never exposed — pg_roles redacts rolpassword). Lazy + client-cached,
-# so it costs one tiny query only when a super opens the Roles branch.
-# The live column lookup above uses the same connection recipe.
+# Exposes a target's principals, role memberships and object privileges. This
+# is sensitive, so it is super-admin only, ENFORCED here (the client's isSuper
+# flag is a UI hint, never authority). Roles are not in the schema-catalog
+# snapshot, so role_viewer reads the engine catalog live with the RO login
+# (passwords are never read: pg_roles redacts rolpassword).
+#
+# Without `detail` the answer is the tree's Roles folder: `roles` only, one
+# small query. With `detail` it adds memberships and privileges of
+# `database` (default: the connection's default database) for the "Roles and
+# grants" page. Each read writes one audit row, so a reader can see who looked.
+# The engine check comes first: an engine without this view gets 501, not a
+# connection error.
 
 @router.get("/connections/{conn}/roles")
-def connection_roles(conn: str, claims: dict = Depends(deps.current_user)):
+def connection_roles(conn: str, database: str | None = None, detail: bool = False,
+                     claims: dict = Depends(deps.current_user)):
     deps.require_whitelisted(claims)
     if not admins.is_super_admin(claims["sub"]):
         raise deps._error(403, "forbidden", "Refused: you need super-admin access.")
     t = _target_by_alias(conn)
     if t is None:
         raise deps._error(404, "not_found", f"Unknown connection '{conn}'.")
+    if role_viewer.engine_of(t) not in role_viewer.ENGINES:
+        raise deps._error(501, "unsupported", role_viewer.UNSUPPORTED)
+    dbname = (database or "").strip() or t.default_database
+    if not dbname:
+        raise deps._error(400, "bad_request", "Pick a database.")
     try:
-        db_user, password = targets.get_credentials(t.id, "ro")
+        out = role_viewer.fetch(t, dbname, detail=bool(detail))
+    except ValueError:
+        raise deps._error(501, "unsupported", role_viewer.UNSUPPORTED)
     except LookupError:
         raise deps._error(503, "server_error",
                           "This connection has no read credential. "
                           "Ask an admin to configure one.")
-    try:
-        with psycopg.connect(
-            host=t.host, port=t.port, dbname=t.default_database,
-            user=db_user, password=password, connect_timeout=3,
-            **cfg.target_ssl_kwargs(t.host), application_name="dba-slack-bot:web-roles",
-            options="-c statement_timeout=3000",
-        ) as cn, cn.cursor() as cur:
-            cur.execute("SET TRANSACTION READ ONLY")
-            cur.execute(
-                "SELECT rolname, rolsuper, rolcanlogin, rolreplication "
-                "FROM pg_catalog.pg_roles ORDER BY rolname")
-            rows = cur.fetchall()
-    except psycopg.Error as e:
-        raise deps._error(503, "server_error", errors.scrub(e))
+    except Exception as e:                          # noqa: BLE001
+        # The driver's own text can name a host or a login: scrub it.
+        log.info("roles: read of %s/%s failed: %s", conn, dbname, type(e).__name__)
+        raise deps._error(503, "server_error", errors.scrub(str(e)))
 
-    roles = []
-    for rolname, sup, login, repl in rows:
-        note = ("superuser" if sup else "replication" if repl
-                else "login" if login else "group")
-        roles.append({"name": rolname, "kind": "user" if login else "group",
-                      "login": bool(login), "sup": bool(sup), "note": note})
-    return {"roles": roles}
+    with db.transaction() as cur:
+        audit.log_in(cur, None, claims["sub"], claims.get("name"), "target_roles_viewed",
+                     {"target_id": t.id, "database": dbname, "detail": bool(detail),
+                      "principals": len(out["principals"]),
+                      "memberships": len(out["memberships"]),
+                      "privileges": len(out["privileges"])})
+    if not detail:
+        return {"roles": out["roles"]}
+    return out
 
 
 # ---- read replicas of a connection (SUPER-ONLY, cached health) ---------------
