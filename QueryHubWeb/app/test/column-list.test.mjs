@@ -311,3 +311,66 @@ test('the list that opens while typing works as before', dom, () => {
   assert.ok(ed.popup() && !ed.popup().classList.contains('is-cols'));
   assert.ok(ed.opts().some(o => o.textContent.startsWith('orders')));
 });
+
+// ---------------------------------------------------------------------------
+// The typing list in a column position (Devart A2 and A12, 2026-12-10)
+// ---------------------------------------------------------------------------
+
+const typed = (sql, engine = 'postgres', schema = SCHEMA) => {
+  const caret = sql.indexOf('|');
+  const t = sql.replace('|', '');
+  const tok = t.slice(0, caret).match(/[A-Za-z_][A-Za-z0-9_]*$/);
+  return W.qhMergeFromColumns(W.qhBuildSuggest(t, caret, schema, engine),
+    W.qhColumnList(t, caret, schema, engine, null, true), tok ? tok[0] : '');
+};
+
+test('typing in a select list gives the FROM table column first, with its type', () => {
+  const r = typed('select em| from users');
+  assert.equal(r.items[0].label, 'email');
+  assert.equal(r.items[0].text, 'email');
+  assert.equal(r.items[0].desc, 'text');
+});
+
+test('a primary key row says PK, the type and NOT NULL', () => {
+  const r = typed('select i| from orders');
+  assert.equal(r.items[0].label, 'id');
+  assert.equal(r.items[0].desc, 'PK int4 NOT NULL');
+});
+
+test('a fully known FROM list drops the columns of other tables', () => {
+  const r = typed('select st| from orders');
+  assert.ok(!r || !r.items.some(i => i.label === 'stray_pool_column'));
+});
+
+test('without a FROM list the database pool stays', () => {
+  const r = typed('select st|');
+  assert.ok(r.items.some(i => i.label === 'stray_pool_column'));
+});
+
+test('an unknown FROM table keeps the database pool', () => {
+  const r = typed('select st| from mystery');
+  assert.ok(r.items.some(i => i.label === 'stray_pool_column'));
+});
+
+test('two FROM tables give qualified rows that name the alias', () => {
+  const r = typed('select i| from orders o join users u on u.id = o.id');
+  const ids = r.items.filter(i => i.type === 'column' && i.label === 'id');
+  assert.deepEqual(ids.map(i => i.text), ['o.id', 'u.id']);
+  assert.ok(ids[0].desc.startsWith('o PK int4'), ids[0].desc);
+});
+
+test('a FROM column goes before a table and a function with the same start', () => {
+  const schema = { ...SCHEMA, tables: [...SCHEMA.tables, 'note_archive'], functions: ['note_fn'] };
+  const r = typed('select no| from orders', 'postgres', schema);
+  assert.equal(r.items[0].label, 'note');
+});
+
+test('typing in a select list shows the FROM column first in the editor', dom, () => {
+  const ed = mount('select  from users');
+  ed.typeAt(7, 'e');
+  ed.typeAt(8, 'm');
+  const first = ed.opts()[0].textContent;
+  assert.ok(first.startsWith('email') && first.includes('text'), first);
+  ed.press('Enter');
+  assert.equal(ed.ctl.v, 'select email from users');
+});

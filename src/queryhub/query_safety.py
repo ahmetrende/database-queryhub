@@ -239,6 +239,41 @@ _EXEC_AT_MSG = "EXEC ... AT (a linked server) is not allowed."
 _EXEC_SYSTEM_MSG = ("`{name}` is not allowed. A super-admin can EXEC only the "
                     "read-only system procedures, such as sp_help.")
 
+# ---------------------------------------------------------------------------
+# SQL Server: a super-admin's KILL
+# ---------------------------------------------------------------------------
+# The SQL Server form of pg_terminate_backend. Only one form is accepted:
+# `KILL <session id>`, with an optional semicolon, as the only statement of the
+# request. The other forms (KILL 'uow', KILL ... WITH STATUSONLY, KILL STATS
+# JOB, KILL QUERY NOTIFICATION SUBSCRIPTION) stay refused. The executor builds
+# the statement again from the number, so the text that runs is exactly
+# `KILL <n>`.
+_MSSQL_KILL_RE = re.compile(r"^\s*KILL\s+([0-9]{1,5})\s*;?\s*$", re.IGNORECASE)
+
+#: The highest session id that SQL Server gives out (a smallint).
+_MSSQL_MAX_SPID = 32767
+
+_KILL_FORM_MSG = ("Only `KILL <session id>` is allowed, for example `KILL 53;`. "
+                  "Other KILL forms are not allowed.")
+_KILL_ALONE_MSG = ("Send KILL as the only statement of the request. Send the "
+                   "other statements in a different request.")
+
+
+def mssql_kill_spid(sql: str) -> int | None:
+    """The session id of `KILL <n>` (one statement, comments ignored), or
+    None for any other text. 0 and values above a smallint are None."""
+    m = _MSSQL_KILL_RE.match(_strip_sql_comments(sql or ""))
+    if not m:
+        return None
+    spid = int(m.group(1))
+    return spid if 0 < spid <= _MSSQL_MAX_SPID else None
+
+
+def _kill_cost(spid: int) -> str:
+    """The confirmation a super-admin reads before a KILL."""
+    return (f"This runs KILL {spid}. SQL Server ends session {spid} and rolls "
+            f"back its open transaction. The uncommitted data is lost.")
+
 
 def _exec_tokens(sql: str, dialect: str) -> list:
     """The tokens of `sql` as SQL Server reads them: comments are dropped, and
@@ -674,14 +709,28 @@ def analyze(sql: str, engine: str = "postgres",
             )
             return report
 
+        # A super-admin's KILL on SQL Server. Everyone else gets the banned
+        # reason below. A super-admin gets one exact form, alone in the request.
+        kill_spid: int | None = None
+        if unrestricted and spec.name == "mssql" and upper == "KILL":
+            kill_spid = mssql_kill_spid(stmt.value)
+            if kill_spid is None:
+                report.blockers.append(_KILL_FORM_MSG)
+                return report
+            if sum(1 for s in statements
+                   if _first_word_from_statement(s) is not None) != 1:
+                report.blockers.append(_KILL_ALONE_MSG)
+                return report
+            report.confirmations.append(_kill_cost(kill_spid))
+
         super_leading = spec.super_admin_leading
-        if upper in banned_leading and not (unrestricted
-                                            and upper in super_leading):
+        if (upper in banned_leading and kill_spid is None
+                and not (unrestricted and upper in super_leading)):
             report.blockers.append(banned_leading[upper])
             return report
 
-        if upper not in allowed_leading and not (unrestricted
-                                                 and upper in super_leading):
+        if (upper not in allowed_leading and kill_spid is None
+                and not (unrestricted and upper in super_leading)):
             report.blockers.append(
                 f"Unrecognized SQL: the leading word '{leading}' is not allowed. "
                 f"Check for a mistyped keyword, such as UPDATE, DELETE or SELECT."
@@ -883,6 +932,11 @@ def analyze(sql: str, engine: str = "postgres",
                 else [])
         if ends:
             report.confirmations.append(_session_control_cost(ends))
+            tier = "ddl"
+        elif kill_spid is not None:
+            # The SQL Server form of the same thing. The ddl login cannot KILL
+            # (error 6102). The executor enters the super-admin login first
+            # (EXECUTE AS LOGIN, see executor._run_mssql), which can.
             tier = "ddl"
         elif upper in spec.super_admin_leading:
             # Only reachable in unrestricted mode (the gate above refuses it

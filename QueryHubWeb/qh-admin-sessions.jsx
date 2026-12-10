@@ -4,10 +4,12 @@
 // The server reads pg_stat_activity / pg_locks on PostgreSQL and the dm_exec_*
 // views on SQL Server. This screen kills nothing. On PostgreSQL a row has two
 // actions, "Cancel query" (pg_cancel_backend) and "End session"
-// (pg_terminate_backend). Each one shows a confirmation, then opens a new
-// editor tab with the statement (2026-12-10). The normal Run path then asks
-// for confirmation and runs it at the ddl tier. SQL Server gets no action,
-// because QueryHub refuses KILL. The viewer's own connection gets no action.
+// (pg_terminate_backend). On SQL Server a row has "End session" (KILL <id>).
+// SQL Server has no cancel that leaves the session connected. Each action
+// shows a confirmation, then opens a new editor tab with the statement
+// (2026-12-10). The normal Run path then asks for confirmation and runs it at
+// the ddl tier. Only a super-admin may run KILL. The viewer's own connection
+// gets no action.
 const { useState: useSess } = React;
 
 // The engines that have a session view on the server.
@@ -78,29 +80,52 @@ function qhSessCancelSql(id) {
   return 'SELECT pg_cancel_backend(' + n + ');';
 }
 
+// The statement that ends one SQL Server session. The server accepts only this
+// form from a super-admin. Null for an id that is not a whole number from 1 to
+// 32767 (a SQL Server session id is a smallint).
+function qhSessKillSql(id) {
+  const n = Number(id);
+  if (!Number.isSafeInteger(n) || n <= 0 || n > 32767) return null;
+  return 'KILL ' + n + ';';
+}
+
 // The application_name of the session viewer's own connection
 // (session_viewer.APP_NAME). The server leaves out the connection that reads,
-// but a second open view of another super-admin can show here.
+// but a second open view of another super-admin can show here. On SQL Server
+// the viewer uses the same name as program_name.
 const QH_SESS_OWN_APP = 'queryhub-session-viewer';
 function qhSessIsOwn(s) {
   return !!s && String(s.app || '').trim().toLowerCase() === QH_SESS_OWN_APP;
 }
 
-// The two actions of a PostgreSQL row. Each one only puts a statement in a new
-// editor tab. The normal Run path then asks for confirmation and runs it at
-// the ddl tier.
+// The actions of a row. Each one only puts a statement in a new editor tab.
+// The normal Run path then asks for confirmation and runs it at the ddl tier.
 const QH_SESS_ACTIONS = {
   cancel: { label: 'Cancel query', title: 'Cancel the query of session', sql: qhSessCancelSql,
             say: 'The query stops. The session stays connected.' },
   end: { label: 'End session', title: 'End session', sql: qhSessTerminateSql,
          say: 'The session disconnects. Its open transaction rolls back.' },
+  kill: { label: 'End session', title: 'End session', sql: qhSessKillSql,
+          say: 'SQL Server ends the session. Its open transaction rolls back.' },
 };
 
-// The actions that a row gets: none on SQL Server, none on the viewer's own
-// connection, and none for an id that is not a whole number.
-function qhSessActionsFor(s, isPg) {
-  if (!isPg || !s || qhSessIsOwn(s)) return [];
-  return Object.keys(QH_SESS_ACTIONS).filter(k => QH_SESS_ACTIONS[k].sql(s.id));
+// The actions of each engine.
+const QH_SESS_ENGINE_ACTIONS = { postgres: ['cancel', 'end'], mssql: ['kill'] };
+
+// The engine id for qhSessActionsFor: an engine id, or true for PostgreSQL and
+// false for none (the older call form).
+function qhSessActionEngine(engine) {
+  if (engine === true) return 'postgres';
+  if (!engine) return '';
+  return String(engine).toLowerCase();
+}
+
+// The actions that a row gets: none on the viewer's own connection, and none
+// for an id that is not a whole number.
+function qhSessActionsFor(s, engine) {
+  const kinds = QH_SESS_ENGINE_ACTIONS[qhSessActionEngine(engine)] || [];
+  if (!kinds.length || !s || qhSessIsOwn(s)) return [];
+  return kinds.filter(k => QH_SESS_ACTIONS[k].sql(s.id));
 }
 
 // The start of the query as the list shows it: masked by the server, cut to
@@ -116,6 +141,7 @@ function QhSessConfirm({ ask, conn, db, onCancel, onConfirm }) {
   const a = QH_SESS_ACTIONS[ask.kind];
   const s = ask.s;
   const sql = a.sql(s.id);
+  const idLabel = ask.kind === 'kill' ? 'Session ID' : 'PID';
   const head = qhSessQueryHead(s);
   const fact = (k, label, v) => (
     <div className="qh-owner-row" data-fact={k}><span className="qh-muted">{label}</span>{' '}
@@ -128,7 +154,7 @@ function QhSessConfirm({ ask, conn, db, onCancel, onConfirm }) {
         <div className="qh-modal-sub">{a.say} Confirm opens a new editor tab with this SQL. Nothing runs until you run it.</div>
       </div></div>
       <div className="qh-modal-body">
-        {fact('pid', 'PID', String(s.id))}
+        {fact('pid', idLabel, String(s.id))}
         {fact('user', 'User', s.user)}
         {fact('database', 'Database', s.database || db)}
         {fact('state', 'State', s.state)}
@@ -166,7 +192,8 @@ function QhSessQuery({ s, notes, open, onToggle }) {
 // The columns of the two lists (the standard table, 2026-12-02). Running for
 // sorts by its length, Blocked by by how many sessions block the row. Query
 // filters but does not sort: it is a long text.
-function qhSessCols(at, isPg) {
+// `withActions` adds the column of the row actions.
+function qhSessCols(at, withActions) {
   const ms = (s) => { const f = Date.parse(s.queryStarted || ''); return isFinite(f) ? Math.max(0, at - f) : null; };
   const cols = [
     { key: 'id', label: 'ID', filter: 'text', sort: 'number', value: s => s.id },
@@ -179,7 +206,7 @@ function qhSessCols(at, isPg) {
       value: s => (s.blockedBy || []).length || null, text: s => (s.blockedBy || []).map(String) },
     { key: 'query', label: 'Query', filter: 'text', text: s => (s.queryHidden ? '' : s.query) },
   ];
-  if (isPg) cols.push({ key: 'actions', label: '' });
+  if (withActions) cols.push({ key: 'actions', label: '' });
   return cols;
 }
 
@@ -226,13 +253,16 @@ function AdminSessionsList({ st, onOpenSql, onToast, tabs }) {
   const shown = qhSessFilter(sessions, filter);
   const locks = qhSessLocksSorted((data && data.locks) || []);
   const notes = (data && data.notes) || [];
-  const isPg = !!data && String(data.engine || '').toLowerCase() === 'postgres';
+  // The engine of the answer decides the actions: PostgreSQL gets Cancel and
+  // End, SQL Server gets End (KILL).
+  const engine = data ? String(data.engine || '').toLowerCase() : '';
+  const hasActs = !!QH_SESS_ENGINE_ACTIONS[engine];
   const at = data ? (Date.parse(data.fetchedAt || '') || Date.now()) : Date.now();
   const blocked = sessions.filter(s => (s.blockedBy || []).length).length;
   const waiting = locks.filter(l => !l.granted).length;
   // The standard table (2026-12-02): column filters and sort on both lists.
   // The search box above stays. The column filters narrow what it keeps.
-  const sesT = useQhTable(qhSessCols(at, isPg));
+  const sesT = useQhTable(qhSessCols(at, hasActs));
   const lockT = useQhTable(QH_SESS_LOCK_COLS);
   const rows = sesT.apply(shown);
   const lockRows = lockT.apply(locks);
@@ -316,7 +346,7 @@ function AdminSessionsList({ st, onOpenSql, onToast, tabs }) {
                     <td className="qh-mono">{by.length ? by.join(', ') : <span className="qh-asess-muted">—</span>}</td>
                     <td className="qh-asess-qcell"><QhSessQuery s={s} notes={notes} open={!!open[s.id]}
                       onToggle={() => setOpen(o => ({ ...o, [s.id]: !o[s.id] }))} /></td>
-                    {isPg && <td className="qh-asess-acts">{qhSessActionsFor(s, isPg).map(k => (
+                    {hasActs && <td className="qh-asess-acts">{qhSessActionsFor(s, engine).map(k => (
                       <button key={k} type="button" data-action={k} className="qh-btn qh-btn-ghost qh-btn-sm qh-asess-term"
                               onClick={() => setAsk({ kind: k, s })}
                               title={'Shows ' + QH_SESS_ACTIONS[k].sql(s.id) + ' first. Nothing runs until you run it in the editor.'}>
@@ -355,7 +385,7 @@ function AdminSessionsList({ st, onOpenSql, onToast, tabs }) {
 
   return (
     <div className="qh-apad qh-asess">{head}{pickers}{body}
-      {ask && isPg && <QhSessConfirm ask={ask} conn={conn} db={readDb} onCancel={() => setAsk(null)} onConfirm={confirmAsk} />}
+      {ask && hasActs && <QhSessConfirm ask={ask} conn={conn} db={readDb} onCancel={() => setAsk(null)} onConfirm={confirmAsk} />}
     </div>
   );
 }
@@ -566,5 +596,5 @@ function AdminSessions(props) {
 }
 
 Object.assign(window, { QH_SESS_ENGINES, QH_SESS_LOCK_COLS, QH_SESS_OWN_APP, QH_SESS_ACTIONS, qhSessCols, qhSessEngine, qhSessConns, qhSessDefaultDb, qhSessRunning, qhSessFilter,
-  qhSessLocksSorted, qhSessTerminateSql, qhSessCancelSql, qhSessIsOwn, qhSessActionsFor, qhSessQueryHead, QhSessConfirm, qhSessErrorText, QhSessQuery, AdminSessionsList, AdminSessions,
+  qhSessLocksSorted, qhSessTerminateSql, qhSessCancelSql, qhSessKillSql, QH_SESS_ENGINE_ACTIONS, qhSessIsOwn, qhSessActionsFor, qhSessQueryHead, QhSessConfirm, qhSessErrorText, QhSessQuery, AdminSessionsList, AdminSessions,
   QH_TOPQ_ORDERS, QH_TOPQ_LIMITS, qhTopqConns, qhTopqFmt, qhTopqErrorText, qhTopqHover, qhTopqCols, AdminTopQueries });

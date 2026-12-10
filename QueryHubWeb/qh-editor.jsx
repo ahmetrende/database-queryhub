@@ -5,6 +5,9 @@ const QH_KEYWORDS = ('SELECT INSERT UPDATE DELETE FROM WHERE JOIN INNER LEFT RIG
   'TRUNCATE RENAME ADD COLUMN PRIMARY KEY FOREIGN REFERENCES DEFAULT CASE WHEN THEN ELSE END WITH RETURNING ' +
   'ASC DESC INTERVAL CURRENT_DATE NOW EXISTS GRANT REVOKE MERGE USING CASCADE CONSTRAINT').split(/\s+/);
 const QH_KW_SET = new Set(QH_KEYWORDS);
+// Keywords that are function calls only. The suggestion list gives the
+// built-in function (`now(`) in place of the bare word.
+const QH_KW_CALL_ONLY = new Set(['NOW']);
 
 // Keywords per engine and keyword phrases (2026-11-11, Devart A5).
 // Each engine adds its own words to QH_KEYWORDS and drops the common words that
@@ -20,6 +23,7 @@ const QH_KW_ENGINE = {
   clickhouse: ['PREWHERE', 'FINAL', 'SAMPLE', 'SETTINGS', 'FORMAT', 'GLOBAL', 'QUALIFY', 'ARRAY', 'OVER', 'PARTITION'],
   athena: ['UNNEST', 'ORDINALITY', 'TABLESAMPLE', 'BERNOULLI', 'FETCH', 'FIRST', 'ROWS', 'ONLY', 'OVER', 'PARTITION'],
 };
+const QH_KW_ENGINE_ALL = new Set(Object.values(QH_KW_ENGINE).flat());
 const QH_KW_DROP = {
   mssql: ['LIMIT', 'ILIKE', 'RETURNING', 'INTERVAL', 'NOW'],
   clickhouse: ['RETURNING'],
@@ -80,6 +84,87 @@ function qhKeywordsFor(engineId) {
   (QH_KW_ENGINE[eng] || []).forEach(w => { if (!out.includes(w)) out.push(w); });
   qhKwCache[eng] = out;
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// Keywords by place (Devart A5, 2026-12-10)
+//
+// The typing list offers a keyword only where it can stand. qhKwSlot reads the
+// words before the typed one (qhSuggestTokens) and names the place:
+//   'first'    the start of a statement: statement keywords only.
+//   'operand'  a value must come next (after SELECT, WHERE, AND, `=`, `(`, `,`):
+//              no word that needs a value on its left (AND, IS, FROM, ASC).
+//   'after'    a value just ended (a name, a number, a string, `)`): no word
+//              that starts a value (CASE, EXISTS, DISTINCT, NULL).
+//   null       anything else, and every statement that is not a plain
+//              SELECT, INSERT, UPDATE or DELETE: all keywords, as before.
+// ---------------------------------------------------------------------------
+const QH_KW_STMT = new Set(['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'WITH', 'CREATE', 'ALTER', 'DROP', 'TRUNCATE',
+  'RENAME', 'GRANT', 'REVOKE', 'MERGE', 'DECLARE', 'BEGIN', 'COMMIT', 'ROLLBACK', 'SET', 'VALUES', 'TABLE']);
+const QH_KW_DML = new Set(['SELECT', 'WITH', 'INSERT', 'UPDATE', 'DELETE']);
+// Words after which a value comes.
+const QH_KW_LEADS_VALUE = new Set(['SELECT', 'DISTINCT', 'ALL', 'WHERE', 'AND', 'OR', 'NOT', 'ON', 'BY', 'HAVING',
+  'WHEN', 'THEN', 'ELSE', 'CASE', 'LIKE', 'ILIKE', 'BETWEEN', 'IN', 'IS', 'RETURNING', 'QUALIFY', 'PREWHERE',
+  'TOP', 'LIMIT', 'OFFSET', 'ANY', 'SOME']);
+// Words that need a value on their left, and clause words.
+const QH_KW_NEEDS_LEFT = new Set(['AND', 'OR', 'IS', 'IN', 'LIKE', 'ILIKE', 'BETWEEN', 'AS', 'ASC', 'DESC', 'ON',
+  'USING', 'FROM', 'WHERE', 'GROUP', 'ORDER', 'HAVING', 'LIMIT', 'OFFSET', 'UNION', 'INTERSECT', 'EXCEPT',
+  'INTO', 'SET', 'RETURNING', 'END', 'JOIN', 'INNER', 'LEFT', 'RIGHT', 'FULL', 'OUTER', 'CROSS', 'APPLY',
+  'PREWHERE', 'FINAL', 'SAMPLE', 'SETTINGS', 'FORMAT', 'QUALIFY', 'GLOBAL', 'ARRAY', 'OVER', 'FILTER',
+  'FETCH', 'NEXT', 'ROWS', 'ONLY', 'FIRST', 'LAST', 'OUTPUT', 'PIVOT', 'UNPIVOT', 'NOLOCK', 'TABLESAMPLE',
+  'BERNOULLI', 'ORDINALITY', 'CONFLICT', 'WINDOW', 'PARTITION', 'LATERAL', 'UNNEST', 'BY']);
+// Statement and object words: they never stand inside a DML expression.
+const QH_KW_OBJECT = new Set(['INSERT', 'UPDATE', 'DELETE', 'CREATE', 'ALTER', 'DROP', 'TRUNCATE', 'RENAME',
+  'GRANT', 'REVOKE', 'MERGE', 'TABLE', 'INDEX', 'VIEW', 'COLUMN', 'PRIMARY', 'KEY', 'FOREIGN', 'REFERENCES',
+  'CONSTRAINT', 'CASCADE', 'ADD', 'DECLARE', 'BEGIN', 'COMMIT', 'ROLLBACK', 'TRAN']);
+// Words that start a value.
+const QH_KW_STARTS_VALUE = new Set(['CASE', 'EXISTS', 'DISTINCT', 'NULL', 'INTERVAL', 'CURRENT_DATE', 'NOT', 'TOP']);
+
+function qhKwSlot(words) {
+  const W = words || [];
+  const n = W.length;
+  if (!n) return 'first';
+  if (!QH_KW_DML.has(W[0])) return null;
+  const last = W[n - 1];
+  if (last === ',' || last === '(' || last === '=' || last === '<' || last === '>' || last === '+'
+      || last === '-' || last === '/' || last === '%' || last === '|' || last === '!') return 'operand';
+  if (last === '*') {
+    // A select-list star is a value. A product needs one.
+    const b = W[n - 2];
+    return (b === 'SELECT' || b === ',' || b === '.' || b === 'DISTINCT' || b === '(') ? 'after' : 'operand';
+  }
+  if (QH_KW_LEADS_VALUE.has(last)) return 'operand';
+  if (last === ')' || last === 'S' || last === '0' || last === '"' || last === '@') return 'after';
+  if (/^[A-Z_#][A-Z0-9_$#@]*$/.test(last) && !QH_KW_SET.has(last) && !QH_KW_ENGINE_ALL.has(last)) return 'after';
+  return null;
+}
+
+// True when keyword `w` can stand at place `slot` (qhKwSlot).
+function qhKwFitsSlot(w, slot, words) {
+  if (!slot) return true;
+  if (slot === 'first') return QH_KW_STMT.has(w);
+  const W = words || [];
+  const last = W[W.length - 1];
+  // The statement after a WITH list: `WITH a AS (...) SELECT`.
+  if (slot === 'after' && last === ')' && W[0] === 'WITH' && QH_KW_DML.has(w)) return true;
+  if (QH_KW_OBJECT.has(w)) return false;
+  if (slot === 'operand') {
+    if (w === 'SELECT' || w === 'WITH') return last === '(' || last === 'UNION' || last === 'ALL'
+      || last === 'INTERSECT' || last === 'EXCEPT';
+    // CASE x WHEN, BETWEEN a AND b, IS NOT, NOT IN: the words that may follow.
+    if (w === 'WHEN') return last === 'CASE';
+    if (w === 'IN' || w === 'LIKE' || w === 'ILIKE' || w === 'BETWEEN' || w === 'EXISTS') return true;
+    // OVER (PARTITION BY, WITHIN GROUP (ORDER BY, FILTER (WHERE.
+    if (last === '(' && (w === 'PARTITION' || w === 'ORDER' || w === 'WHERE')) return true;
+    if (w === 'DISTINCT') return last === 'SELECT' || last === '(' || last === 'UNION' || last === 'IS' || last === 'NOT';
+    if (w === 'ALL') return last === 'SELECT' || last === '(' || last === 'UNION';
+    if (w === 'TOP') return last === 'SELECT' || last === 'DISTINCT';
+    return !QH_KW_NEEDS_LEFT.has(w);
+  }
+  // 'after': SELECT still follows `INSERT INTO t` and `INSERT INTO t (a)`.
+  if (w === 'SELECT') return W[0] === 'INSERT';
+  if (w === 'NOT') return true;
+  return !QH_KW_STARTS_VALUE.has(w);
 }
 
 // The phrases of an engine, as { t, need }.
@@ -768,6 +853,136 @@ function qhNameInitials(name) {
 }
 
 const QH_KW_AFTER_TABLE = new Set(['from', 'join', 'into', 'update', 'table', 'truncate', 'describe']);
+
+// ---------------------------------------------------------------------------
+// Positions where the person types a NEW name (2026-12-10)
+//
+// SQL Complete does not select a row where "user input is expected": it only
+// frames the best match, so Enter starts a new line and the typed name stays.
+// qhNameSlot finds these positions from the words of the statement before the
+// typed word (qhSuggestTokens). It returns null or { kind }:
+//   alias       right after a table of a FROM list: `FROM dba.table_size t|`,
+//               `JOIN users u|`, `FROM (SELECT 1) x|`. The word is an alias or
+//               a keyword that can follow the table. The list holds only such
+//               keywords (qhKeywordsAfterRef), and it is framed.
+//   afterAlias  after the table and its alias: `FROM orders o wh|`. Only a
+//               keyword fits. The same keyword list, selected as usual.
+//   as          right after AS in a statement that reads or writes rows: a
+//               column alias, a table alias or a type of CAST. Framed.
+//               `CREATE VIEW v AS |` and `WITH c AS |` are not such a place.
+//   newName     the name of a new object: `CREATE TABLE |`,
+//               `CREATE INDEX IF NOT EXISTS |`. Framed.
+// `dot` says that the typed word has a qualifier (`x.|`). Only a new object
+// name can have one.
+// ---------------------------------------------------------------------------
+const QH_KW_AFTER_REF = new Set(('WHERE JOIN INNER LEFT RIGHT FULL OUTER CROSS NATURAL ON USING GROUP ORDER HAVING ' +
+  'LIMIT OFFSET FETCH UNION INTERSECT EXCEPT AS WINDOW FOR RETURNING TABLESAMPLE WITH APPLY PIVOT UNPIVOT OPTION ' +
+  'PREWHERE FINAL SAMPLE ARRAY GLOBAL ASOF SETTINGS FORMAT QUALIFY').split(' '));
+const QH_SLOT_MAIN = new Set(['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'MERGE']);
+// Words that start another clause: a comma after one of them is no FROM comma.
+const QH_SLOT_CLAUSE = new Set(['SELECT', 'WHERE', 'GROUP', 'ORDER', 'BY', 'HAVING', 'ON', 'SET', 'VALUES', 'LIMIT',
+  'OFFSET', 'WINDOW', 'USING', 'RETURNING', 'INTO', 'JOIN', 'UNION', 'INTERSECT', 'EXCEPT', 'WHEN', 'THEN', 'ELSE',
+  'AND', 'OR']);
+const QH_SLOT_NEW = new Set(['TABLE', 'VIEW', 'INDEX', 'FUNCTION', 'PROCEDURE', 'PROC', 'SCHEMA', 'SEQUENCE',
+  'TRIGGER', 'TYPE', 'DATABASE', 'ROLE', 'USER', 'SYNONYM']);
+const QH_SLOT_NEW_LEAD = ['UNIQUE', 'CLUSTERED', 'NONCLUSTERED', 'TEMP', 'TEMPORARY', 'UNLOGGED', 'MATERIALIZED',
+  'GLOBAL', 'LOCAL', 'RECURSIVE'];
+
+// The keywords of an engine that can follow a table of a FROM list.
+function qhKeywordsAfterRef(engineId) {
+  const out = qhKeywordsFor(engineId).filter(w => QH_KW_AFTER_REF.has(w));
+  ['INTERSECT', 'EXCEPT'].forEach(w => { if (!out.includes(w)) out.push(w); });
+  return out;
+}
+
+// Every word that is a keyword for qhNameSlot, so not a table name or an alias.
+const qhKwSetCache = {};
+function qhKwSetFor(engineId) {
+  const eng = String(engineId || 'postgres');
+  if (!qhKwSetCache[eng]) qhKwSetCache[eng] = new Set([...QH_KEYWORDS, ...qhKeywordsFor(eng), ...QH_NOT_NAME]);
+  return qhKwSetCache[eng];
+}
+
+function qhNameSlot(words, dot, engineId) {
+  const W = words || [];
+  const n = W.length;
+  if (!n) return null;
+  const first = W[0];
+  if (first === 'CREATE') {
+    let a = W.slice(1);
+    if (a[0] === 'OR' && (a[1] === 'REPLACE' || a[1] === 'ALTER')) a = a.slice(2);
+    while (QH_SLOT_NEW_LEAD.indexOf(a[0]) >= 0) a = a.slice(1);
+    if (QH_SLOT_NEW.has(a[0])) {
+      a = a.slice(1);
+      if (a[0] === 'CONCURRENTLY') a = a.slice(1);
+      if (a[0] === 'IF' && a[1] === 'NOT' && a[2] === 'EXISTS') a = a.slice(3);
+      if (!a.length) return { kind: 'newName' };
+    }
+  }
+  if (dot || first === 'GRANT' || first === 'REVOKE') return null;
+  const last = W[n - 1];
+  if (last === 'AS') {
+    // The paren depth of each word. A row statement must start at the depth
+    // of this AS or outside it: the SELECT inside `WITH a AS (SELECT 1), b AS`
+    // does not count.
+    const depth = [];
+    let d = 0;
+    for (const t of W) { if (t === ')') d = Math.max(0, d - 1); depth.push(d); if (t === '(') d++; }
+    return W.some((t, i) => depth[i] <= depth[n - 1] && QH_SLOT_MAIN.has(t)) ? { kind: 'as' } : null;
+  }
+  const kw = qhKwSetFor(engineId);
+  // A name: a word that is no keyword, a quoted name or a variable. 'S' is
+  // both a string and the name `s` in qhSuggestTokens. A string cannot stand
+  // where a table stands, so it reads as a name here.
+  const isName = (t) => typeof t === 'string' && (t === '"' || t === '@' || (/^[A-Z_#][A-Z0-9_$#@]*$/.test(t) && !kw.has(t)));
+  // Where the table reference that ends at word `i` starts, or -1: a name
+  // with its qualifiers, a function call or a subquery in parentheses.
+  const refStart = (i) => {
+    if (i < 0) return -1;
+    let k = i;
+    if (W[i] === ')') {
+      let dd = 0, j = i;
+      for (; j >= 0; j--) {
+        if (W[j] === ')') dd++;
+        else if (W[j] === '(') { dd--; if (!dd) break; }
+      }
+      if (j < 0) return -1;
+      k = j;
+      if (!(k > 0 && isName(W[k - 1]))) return k;            // a subquery
+      k--;                                                    // a function call
+    } else if (!isName(W[i])) return -1;
+    while (k >= 2 && W[k - 1] === '.' && isName(W[k - 2])) k -= 2;
+    return k;
+  };
+  // True when the reference that starts at word `k` is an entry of a FROM
+  // list: right after FROM, JOIN or APPLY, or after a comma of a FROM list.
+  // `a IS DISTINCT FROM b` is no FROM list.
+  const inFrom = (k) => {
+    let b = k - 1;
+    while (b >= 0 && (W[b] === 'LATERAL' || W[b] === 'ONLY')) b--;
+    if (b < 0) return false;
+    if (W[b] === 'JOIN' || W[b] === 'APPLY') return true;
+    if (W[b] === 'FROM') return W[b - 1] !== 'DISTINCT';
+    if (W[b] !== ',') return false;
+    let dd = 0;
+    for (let i = b - 1; i >= 0; i--) {
+      const x = W[i];
+      if (x === ')') { dd++; continue; }
+      if (x === '(') { if (!dd) return false; dd--; continue; }
+      if (dd) continue;
+      if (x === 'FROM') return W[i - 1] !== 'DISTINCT';
+      if (QH_SLOT_CLAUSE.has(x)) return false;
+    }
+    return false;
+  };
+  const r1 = refStart(n - 1);
+  if (r1 >= 0 && inFrom(r1)) return { kind: 'alias' };
+  if (isName(last)) {
+    const r2 = refStart(W[n - 2] === 'AS' ? n - 3 : n - 2);
+    if (r2 >= 0 && inFrom(r2)) return { kind: 'afterAlias' };
+  }
+  return null;
+}
 // `opts.force` (Ctrl+Space) also answers with nothing typed: every name matches.
 // The typing list at the caret. Inside a PostgreSQL routine body it is the
 // list for the body text alone (qhCodeView), with offsets in the full text.
@@ -837,6 +1052,13 @@ function qhSuggestInView(value, caret, schema, engineId, opts, varsOf) {
   // A slot of its own beats the old keyword rule: `REVOKE ... FROM |` wants a
   // role, so FROM must not switch on table mode there.
   const tableMode = ctxTable || (!ctxOwn && QH_KW_AFTER_TABLE.has(dot ? gov : prev));
+  // A position for a new name (qhNameSlot). After a table of a FROM list the
+  // list holds keywords only (`refSlot`). Where the person types a new name
+  // the list is framed, not selected (`soft`). Ctrl+Space selects as usual.
+  const twSlot = qhSuggestTokens(before);
+  const nameSlot = (twSlot && !ctxOwn) ? qhNameSlot(twSlot.words, dot || twSlot.dot, engineId) : null;
+  const refSlot = !!(nameSlot && (nameSlot.kind === 'alias' || nameSlot.kind === 'afterAlias'));
+  const soft = !!nameSlot && nameSlot.kind !== 'afterAlias' && !(opts && opts.force);
   const lc = token.toLowerCase();
   const items = [];
   const quote = (n) => (typeof qhQuoteIdentFor === 'function' ? qhQuoteIdentFor(n, engineId) : qhQuoteIdent(n));
@@ -962,6 +1184,19 @@ function qhSuggestInView(value, caret, schema, engineId, opts, varsOf) {
       add(ctx.words, 'keyword', 0);
     }
   }
+  else if (refSlot) {
+    // After a table of a FROM list the word is an alias or a keyword that can
+    // follow the table. No table, column or function fits here, so the list
+    // holds those keywords and their phrases only.
+    add(qhKeywordsAfterRef(engineId), 'keyword', 4);
+    qhKwPhrasesFor(engineId).forEach(ph => {
+      const head = ph.t.split(' ')[0];
+      if (!QH_KW_AFTER_REF.has(head) || !qhKwPhraseFits(ph.need, twSlot.words)) return;
+      const hl = head.toLowerCase();
+      const rank = hl === lc ? 0 : hl.startsWith(lc) ? 1 : -1;
+      if (rank >= 0) items.push({ text: ph.t, label: ph.t, type: 'keyword', rank, typeRank: 3.9 });
+    });
+  }
   else if (dot && tableMode) {
     // `schema.tbl|` inside FROM/JOIN/UPDATE...: a column cannot appear here at
     // all, so offering them is what made the popup look broken.
@@ -987,7 +1222,30 @@ function qhSuggestInView(value, caret, schema, engineId, opts, varsOf) {
   }
   else {
     add(schema.tables, 'table', 0); add(schema.columns, 'column', 1); add(schema.functions, 'function', 2); add(schema.systemTables, 'system', 3);
-    add(qhKeywordsFor(engineId), 'keyword', 4);
+    // The built-in functions of the engine (QH_FUNC_SIGS), after the catalog's
+    // own routines (Devart A9). A name goes in as the engine writes it, called:
+    // `sum(` on PostgreSQL, `SUM(` on SQL Server, `countIf(` on ClickHouse.
+    // An overloaded name shows once. A name that the catalog also has shows
+    // once, as the catalog's routine.
+    const own = new Set((schema.functions || []).map(n => String(n).toLowerCase()));
+    const builtin = new Set();
+    // A match inside the name needs three typed letters: one letter matched
+    // half of the list (`x` in max, extract, regexp_replace).
+    qhBuiltinSigs(engineId).forEach(b => {
+      if (own.has(b.lname) || builtin.has(b.lname)) return;
+      builtin.add(b.lname);
+      if (lc.length < 3 && !b.lname.startsWith(lc) && !(lc.length >= 2 && qhNameInitials(b.name).startsWith(lc))) return;
+      const n0 = items.length;
+      add([b.name], 'function', 2.5, (n) => n + '(');
+      if (items.length > n0 && b.ret) items[n0].desc = b.ret;
+    });
+    // A keyword that is only a function call (NOW) shows as the function.
+    // Only the keywords that can stand at this place show (qhKwSlot). At the
+    // start of a statement they go before the names.
+    const tws = qhSuggestTokens(before);
+    const kslot = tws ? qhKwSlot(tws.words) : null;
+    add(qhKeywordsFor(engineId).filter(w => !(QH_KW_CALL_ONLY.has(w) && builtin.has(w.toLowerCase()))
+      && qhKwFitsSlot(w, kslot, tws ? tws.words : [])), 'keyword', kslot === 'first' ? -1 : 4);
     // A PostgreSQL routine body: its variables and parameters go first, as
     // written, with the type beside them.
     const vars = (varsOf && engineId === 'postgres') ? varsOf() : [];
@@ -1014,7 +1272,7 @@ function qhSuggestInView(value, caret, schema, engineId, opts, varsOf) {
   // after a blank line. An expression snippet needs a word inside a statement.
   // An exact key goes first. A key that the token only starts goes after the
   // keywords. A string or a comment gets none (qhSuggestTokens gives null).
-  if (token.length >= 2 && !dot && !ctxOwn && !tableMode) {
+  if (token.length >= 2 && !dot && !ctxOwn && !tableMode && !refSlot) {
     const tk = qhSuggestTokens(before);
     if (tk) {
       const lineStart = before.lastIndexOf('\n', start - 1) + 1;
@@ -1041,7 +1299,11 @@ function qhSuggestInView(value, caret, schema, engineId, opts, varsOf) {
   items.sort((a, b) => (a.rank - b.rank) || (a.typeRank - b.typeRank));
   const seen = new Set(); const out = [];
   for (const it of items) { const k = it.type + ':' + it.text; if (!seen.has(k)) { seen.add(k); out.push(it); } if (out.length >= QH_AC_MAX) break; }
-  return out.length ? { items: out, start, end: start + token.length } : null;
+  if (!out.length) return null;
+  const res = { items: out, start, end: start + token.length };
+  // `soft` is set only when it is true, so every other answer keeps its shape.
+  if (soft) res.soft = true;
+  return res;
 }
 
 // ---------------------------------------------------------------------------
@@ -2700,11 +2962,63 @@ function qhLint(sql, engineId) {
 
 // True when every row of a suggestion list inserts exactly the word that is
 // already typed (case ignored), for example `NULL` after `= NULL`. A snippet
-// inserts other text, so it always counts.
-function qhListAddsNothing(items, typed) {
-  const want = String(typed || '').toUpperCase();
+// inserts other text, so it always counts. With `exact`, the case counts too:
+// `null` for the row NULL is then a row that adds something. The typing list
+// uses `exact`, so Enter on a fully typed word can still write its proper
+// case (qhListKey).
+function qhListAddsNothing(items, typed, exact) {
+  const norm = (s) => (exact ? String(s || '').trim() : String(s || '').trim().toUpperCase());
+  const want = exact ? norm(typed) : String(typed || '').toUpperCase();
   const rows = (items || []).filter(it => !it.header);
-  return !!want && rows.length > 0 && rows.every(it => it.type !== 'snippet' && String(it.text || '').trim().toUpperCase() === want);
+  return !!want && rows.length > 0 && rows.every(it => it.type !== 'snippet' && norm(it.text) === want);
+}
+
+// True when the typed text is already the whole name of row `it`: `null` for
+// NULL, `users` for `public.users`, `user` for `"user"`. Only the case, the
+// schema or the quotes are missing. A function (`count` for `count(`), a
+// snippet, a JOIN row and the star expansion are never "fully typed": their
+// pick writes more than the name.
+const QH_FULL_TYPES = new Set(['keyword', 'table', 'column', 'cte', 'database', 'schema', 'index', 'variable', 'parameter']);
+function qhFullyTyped(it, typed) {
+  const t = String(typed || '').trim().toLowerCase();
+  if (!it || !t) return false;
+  if (t === String(it.text || '').trim().toLowerCase()) return true;
+  if (!QH_FULL_TYPES.has(it.type)) return false;
+  return t.slice(t.lastIndexOf('.') + 1) === String(it.label || '').toLowerCase();
+}
+
+// What Enter or Tab does with the open list `ac` (2026-12-10). The model is
+// the completion list of SQL Complete:
+//   'pick'       insert the highlighted row.
+//   'pick-line'  insert it, then start a new line (Enter on a fully typed word).
+//   'pass'       close the list. The key does its normal work: Enter starts a
+//                new line, Tab indents, Ctrl+Enter runs.
+// `typed` is the text that the pick replaces. `key` is 'Enter' or 'Tab'.
+// `mods` is the key event, or { ctrlKey, metaKey, altKey, shiftKey }.
+// The rules, in order:
+//   1. Enter with Ctrl, Cmd, Alt or Shift never picks.
+//   2. Checked rows of the column list are picked.
+//   3. A framed list (`ac.soft` and no arrow key yet, see qhNameSlot) has no
+//      selected row. Enter and Tab pass. One exception: Enter on a fully
+//      typed keyword writes the keyword and the new line (`where` gives WHERE).
+//      A keyword is never a new name, so this cannot change an alias.
+//   4. A row whose text is the typed text, letter for letter, has nothing to
+//      insert: pass.
+//   5. Else the highlighted row is picked. Enter on a fully typed word also
+//      starts the new line.
+// An arrow or page key sets `ac.moved`. A mouse hover does not.
+function qhListKey(ac, typed, key, mods) {
+  if (!ac || !ac.items || !ac.items.length) return 'pass';
+  const enter = key === 'Enter';
+  if (enter && mods && (mods.ctrlKey || mods.metaKey || mods.altKey || mods.shiftKey)) return 'pass';
+  if (ac.checked && ac.checked.length) return 'pick';
+  const it = ac.items[ac.idx];
+  if (!it || it.header) return 'pass';
+  const same = String(typed || '') === String(it.text || '');
+  const full = enter && qhFullyTyped(it, typed);
+  if (ac.soft && !ac.moved) return (full && !same && it.type === 'keyword') ? 'pick-line' : 'pass';
+  if (same) return 'pass';
+  return full ? 'pick-line' : 'pick';
 }
 
 // The text of an overlay layer: the editor text with each range in a
@@ -3178,7 +3492,7 @@ function qhClTokOpen(t) {
   return v.length < 2 || (v.split(v[0]).length - 1) % 2 === 1;
 }
 
-function qhColumnList(sql, caret, schema, engineId, live) {
+function qhColumnList(sql, caret, schema, engineId, live, every) {
   const text = String(sql || '');
   const pm = text.slice(0, caret).match(/[A-Za-z_][A-Za-z0-9_]*$/);
   const start = pm ? caret - pm[0].length : caret;
@@ -3212,7 +3526,8 @@ function qhColumnList(sql, caret, schema, engineId, live) {
   if (p < 0) return null;
   const prev = S[p];
   const quote = (n) => (typeof qhQuoteIdentFor === 'function' ? qhQuoteIdentFor(n, engineId) : qhQuoteIdent(n));
-  const lc = pm ? pm[0].toLowerCase() : '';
+  // `every`: all the columns, whatever the typed word (qhMergeFromColumns).
+  const lc = (pm && !every) ? pm[0].toLowerCase() : '';
   const ins = qual ? null : qhInsertColsSlot(S, depth, p);
   if (ins) {
     const res = qhRelCols(S, depth, schema, live, engineId);
@@ -3281,7 +3596,50 @@ function qhColumnList(sql, caret, schema, engineId, live) {
       count++;
     });
   });
-  return { kind: 'ready', start, end: caret, slot, qual: qual || '', items, count };
+  // `full`: every FROM entry has its columns. Then no other column fits here.
+  const full = cols.every(c => Array.isArray(c));
+  return { kind: 'ready', start, end: caret, slot, qual: qual || '', items, count, full };
+}
+
+// The typing list in a column position (Devart A2 and A12, 2026-12-10).
+// `s` is the qhBuildSuggest answer, `cl` the qhColumnList answer with
+// `every` set. The columns of the FROM tables go first, with their type,
+// primary key and nullability in the row. When the FROM list is fully known,
+// the columns of other tables leave the list. A column goes in qualified when
+// the FROM list has more than one table, as in the Ctrl+Space list.
+function qhMergeFromColumns(s, cl, token) {
+  if (!cl || cl.kind !== 'ready' || cl.qual) return s;
+  const lc = String(token || '').toLowerCase();
+  const own = [];
+  const names = new Set();
+  let group = null;
+  cl.items.forEach(it => {
+    if (it.header) { group = it; return; }
+    const nl = it.label.toLowerCase();
+    names.add(nl);
+    let rank;
+    if (nl === lc) rank = 0;
+    else if (nl.startsWith(lc)) rank = 1;
+    else if (lc.length >= 2 && qhNameInitials(it.label).startsWith(lc)) rank = 1.5;
+    else if (lc && nl.indexOf(lc) > 0) rank = 2;
+    else return;
+    const desc = [it.text.indexOf('.') > 0 && group ? (group.alias || group.label) : '',
+      it.pk ? 'PK' : '', it.colType, it.nullable === false ? 'NOT NULL' : ''].filter(Boolean).join(' ');
+    const row = { text: it.text, label: it.label, type: 'column', rank, typeRank: -1, colType: it.colType,
+                  nullable: it.nullable, pk: it.pk };
+    if (desc) row.desc = desc;
+    if (it.pii) row.pii = true;
+    own.push(row);
+  });
+  if (!own.length && !cl.full) return s;
+  // A column of the database pool stays only when the FROM list is not fully
+  // known and no FROM table has that name.
+  const rest = (s ? s.items : []).filter(it => it.type !== 'column' || (!cl.full && !names.has(String(it.label).toLowerCase())));
+  const items = own.concat(rest);
+  items.sort((a, b) => (a.rank - b.rank) || (a.typeRank - b.typeRank));
+  if (!items.length) return null;
+  const out = { ...(s || {}), items: items.slice(0, QH_AC_MAX), start: s ? s.start : cl.start, end: s ? s.end : cl.end };
+  return out;
 }
 
 // One column row of the column list.
@@ -5979,7 +6337,13 @@ function SqlEditorCm({ value, onChange, fontSize, wrap, blankStop, onRun, onRunS
             && qhCmHasFocus(t)) refreshAC(t, true, force);
       }, () => {});
     }
-    const s = qhBuildSuggest(ta.value, caret, sch, engineId, force ? { force: true } : undefined);
+    // In a column position the FROM tables' columns go first (qhMergeFromColumns).
+    // Only columns the catalog or an earlier lookup knows are used: typing asks
+    // the server nothing.
+    const tw0 = vt.slice(0, vc).match(/[A-Za-z_][A-Za-z0-9_]*$/);
+    const cl0 = (atVar || (tw0 && vt[vc - tw0[0].length - 1] === '.')) ? null
+      : sh(qhColumnList(vt, vc, sch, engineId, peek, true));
+    const s = qhMergeFromColumns(qhBuildSuggest(ta.value, caret, sch, engineId, force ? { force: true } : undefined), cl0, tw0 ? tw0[0] : '');
     // JOIN suggestions (qhJoinSuggestions, qhJoinOnSuggestions) come first,
     // then the normal list. They open on a typed letter or Ctrl+Space only, so
     // Enter right after `JOIN ` or `ON ` still starts a new line.
@@ -5993,14 +6357,19 @@ function SqlEditorCm({ value, onChange, fontSize, wrap, blankStop, onRun, onRunS
               start: js.start, end: js.end });
       return;
     }
-    // A list that only repeats the typed word adds nothing, and while it is
-    // open it hides the wavy lines. Ctrl+Space still opens it.
-    if (!s || (!force && qhListAddsNothing(s.items, ta.value.slice(s.start, s.end)))) { setAc(null); return; }
+    // A list that only repeats the typed word, letter for letter, adds nothing,
+    // and while it is open it hides the wavy lines. Ctrl+Space still opens it.
+    // A word in another case (`null`) keeps the list: Enter writes NULL.
+    if (!s || (!force && qhListAddsNothing(s.items, ta.value.slice(s.start, s.end), true))) { setAc(null); return; }
     const p = posAt(ta, s.start);
-    setAc({ items: s.items, idx: 0, top: p.top, lineTop: p.lineTop, left: p.left, start: s.start, end: s.end });
+    // `soft`: a position for a new name (qhNameSlot). The first row is framed,
+    // not selected, until an arrow key moves the highlight (qhListKey).
+    setAc({ items: s.items, idx: 0, top: p.top, lineTop: p.lineTop, left: p.left, start: s.start, end: s.end, soft: !!s.soft });
   };
 
-  const accept = (item) => {
+  // Insert a row of the list. With `line`, a new line goes after it: Enter on
+  // a fully typed word (qhListKey).
+  const accept = (item, line) => {
     const ta = taRef.current;
     // Checked columns (Devart A13) go in together, in check order. After a
     // typed `t.`, each one gets the qualifier.
@@ -6027,6 +6396,7 @@ function SqlEditorCm({ value, onChange, fontSize, wrap, blankStop, onRun, onRunS
       const al = ao.auto ? qhAutoAlias(value, from, ac.end, item.label, engineId, qhAliasRules(ao.rules), q) : '';
       if (al) text += ' ' + al;
     }
+    if (line) text += '\n';
     // A template replaces past the caret too (`replaceEnd`).
     const to = typeof item.replaceEnd === 'number' ? Math.max(item.replaceEnd, ac.end) : ac.end;
     const caret = from + (typeof item.caretAt === 'number' ? item.caretAt : text.length);
@@ -6532,24 +6902,27 @@ function SqlEditorCm({ value, onChange, fontSize, wrap, blankStop, onRun, onRunS
       return;
     }
     if (ac && ac.items.length) {
-      // Group headers of the column list are skipped.
-      if (e.key === 'ArrowDown') { e.preventDefault(); setAc(a => ({ ...a, idx: qhAcStep(a.items, a.idx, 1) })); return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); setAc(a => ({ ...a, idx: qhAcStep(a.items, a.idx, -1) })); return; }
+      // Group headers of the column list are skipped. An arrow or page key
+      // sets `moved` (qhListKey). In a framed list (`soft`, see qhNameSlot)
+      // the first such key selects the framed row and does not move.
+      const framed = !!ac.soft && !ac.moved;
+      if (e.key === 'ArrowDown') { e.preventDefault(); setAc(a => ({ ...a, idx: framed ? a.idx : qhAcStep(a.items, a.idx, 1), moved: true })); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setAc(a => ({ ...a, idx: framed ? a.idx : qhAcStep(a.items, a.idx, -1), moved: true })); return; }
       if ((e.key === 'PageDown' || e.key === 'PageUp') && !e.altKey) {
         e.preventDefault();
-        setAc(a => ({ ...a, idx: qhAcPage(a.items, a.idx, e.key === 'PageDown' ? 1 : -1, QH_AC_PAGE) }));
+        setAc(a => ({ ...a, idx: framed ? a.idx : qhAcPage(a.items, a.idx, e.key === 'PageDown' ? 1 : -1, QH_AC_PAGE), moved: true }));
         return;
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
         const it = ac.items[ac.idx];
-        // Exact matches are listed so you can see the object exists, but
-        // "completing" one replaces the token with itself. Don't swallow the
-        // keystroke for a no-op: close the popup and let Enter make a newline
-        // / Tab indent, as it would with no popup open.
+        // qhListKey decides: pick the row, pick it and start a new line, or
+        // pass. The row may carry its own start (a typed qualifier).
         const itFrom = (it && typeof it.start === 'number') ? it.start : ac.start;
-        if ((ac.checked && ac.checked.length) || !(it && value.slice(itFrom, ac.end) === it.text)) {
-          e.preventDefault(); accept(it); return;
-        }
+        const act = qhListKey(ac, value.slice(itFrom, ac.end), e.key, e);
+        if (act !== 'pass') { e.preventDefault(); accept(it, act === 'pick-line'); return; }
+        // Nothing to insert, a framed list or Enter with a modifier key: the
+        // list closes and the key goes on. A plain Enter starts a new line,
+        // Tab indents, and Ctrl+Enter reaches Run below.
         setAc(null);
       }
       if (e.key === 'Escape') { e.preventDefault(); setAc(null); return; }
@@ -7025,9 +7398,9 @@ function SqlEditorCm({ value, onChange, fontSize, wrap, blankStop, onRun, onRunS
                 {it.alias ? <span className="qh-ac-ed-galias">{it.alias}</span> : null}
               </div>
             ) : (
-              <div key={it.key || (it.type + it.text)} className={'qh-ac-ed-opt' + (i === ac.idx ? ' is-hi' : '')}
+              <div key={it.key || (it.type + it.text)} className={'qh-ac-ed-opt' + (i === ac.idx ? ((ac.soft && !ac.moved) ? ' is-frame' : ' is-hi') : '')}
                 title={it.type === 'snippet' ? it.text : undefined}
-                onMouseEnter={() => setAc(a => ({ ...a, idx: i }))}
+                onMouseMove={() => { if (i !== ac.idx) setAc(a => ({ ...a, idx: i })); }}
                 onMouseDown={(e) => { e.preventDefault(); accept(it); }}>
                 {ac.cols ? (() => {
                   // The check box (Devart A13). It shows the place of the
@@ -7626,7 +7999,13 @@ function SqlEditorTextarea({ value, onChange, fontSize, wrap, blankStop, onRun, 
             && document.activeElement === t) refreshAC(t, true, force);
       }, () => {});
     }
-    const s = qhBuildSuggest(ta.value, caret, sch, engineId, force ? { force: true } : undefined);
+    // In a column position the FROM tables' columns go first (qhMergeFromColumns).
+    // Only columns the catalog or an earlier lookup knows are used: typing asks
+    // the server nothing.
+    const tw0 = vt.slice(0, vc).match(/[A-Za-z_][A-Za-z0-9_]*$/);
+    const cl0 = (atVar || (tw0 && vt[vc - tw0[0].length - 1] === '.')) ? null
+      : sh(qhColumnList(vt, vc, sch, engineId, peek, true));
+    const s = qhMergeFromColumns(qhBuildSuggest(ta.value, caret, sch, engineId, force ? { force: true } : undefined), cl0, tw0 ? tw0[0] : '');
     // JOIN suggestions (qhJoinSuggestions, qhJoinOnSuggestions) come first,
     // then the normal list. They open on a typed letter or Ctrl+Space only, so
     // Enter right after `JOIN ` or `ON ` still starts a new line.
@@ -7640,14 +8019,19 @@ function SqlEditorTextarea({ value, onChange, fontSize, wrap, blankStop, onRun, 
               start: js.start, end: js.end });
       return;
     }
-    // A list that only repeats the typed word adds nothing, and while it is
-    // open it hides the wavy lines. Ctrl+Space still opens it.
-    if (!s || (!force && qhListAddsNothing(s.items, ta.value.slice(s.start, s.end)))) { setAc(null); return; }
+    // A list that only repeats the typed word, letter for letter, adds nothing,
+    // and while it is open it hides the wavy lines. Ctrl+Space still opens it.
+    // A word in another case (`null`) keeps the list: Enter writes NULL.
+    if (!s || (!force && qhListAddsNothing(s.items, ta.value.slice(s.start, s.end), true))) { setAc(null); return; }
     const p = posAt(ta, s.start);
-    setAc({ items: s.items, idx: 0, top: p.top, lineTop: p.lineTop, left: p.left, start: s.start, end: s.end });
+    // `soft`: a position for a new name (qhNameSlot). The first row is framed,
+    // not selected, until an arrow key moves the highlight (qhListKey).
+    setAc({ items: s.items, idx: 0, top: p.top, lineTop: p.lineTop, left: p.left, start: s.start, end: s.end, soft: !!s.soft });
   };
 
-  const accept = (item) => {
+  // Insert a row of the list. With `line`, a new line goes after it: Enter on
+  // a fully typed word (qhListKey).
+  const accept = (item, line) => {
     const ta = taRef.current;
     // Checked columns (Devart A13) go in together, in check order. After a
     // typed `t.`, each one gets the qualifier.
@@ -7674,6 +8058,7 @@ function SqlEditorTextarea({ value, onChange, fontSize, wrap, blankStop, onRun, 
       const al = ao.auto ? qhAutoAlias(value, from, ac.end, item.label, engineId, qhAliasRules(ao.rules), q) : '';
       if (al) text += ' ' + al;
     }
+    if (line) text += '\n';
     // A template replaces past the caret too (`replaceEnd`).
     const to = typeof item.replaceEnd === 'number' ? Math.max(item.replaceEnd, ac.end) : ac.end;
     const caret = from + (typeof item.caretAt === 'number' ? item.caretAt : text.length);
@@ -8169,24 +8554,27 @@ function SqlEditorTextarea({ value, onChange, fontSize, wrap, blankStop, onRun, 
       return;
     }
     if (ac && ac.items.length) {
-      // Group headers of the column list are skipped.
-      if (e.key === 'ArrowDown') { e.preventDefault(); setAc(a => ({ ...a, idx: qhAcStep(a.items, a.idx, 1) })); return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); setAc(a => ({ ...a, idx: qhAcStep(a.items, a.idx, -1) })); return; }
+      // Group headers of the column list are skipped. An arrow or page key
+      // sets `moved` (qhListKey). In a framed list (`soft`, see qhNameSlot)
+      // the first such key selects the framed row and does not move.
+      const framed = !!ac.soft && !ac.moved;
+      if (e.key === 'ArrowDown') { e.preventDefault(); setAc(a => ({ ...a, idx: framed ? a.idx : qhAcStep(a.items, a.idx, 1), moved: true })); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setAc(a => ({ ...a, idx: framed ? a.idx : qhAcStep(a.items, a.idx, -1), moved: true })); return; }
       if ((e.key === 'PageDown' || e.key === 'PageUp') && !e.altKey) {
         e.preventDefault();
-        setAc(a => ({ ...a, idx: qhAcPage(a.items, a.idx, e.key === 'PageDown' ? 1 : -1, QH_AC_PAGE) }));
+        setAc(a => ({ ...a, idx: framed ? a.idx : qhAcPage(a.items, a.idx, e.key === 'PageDown' ? 1 : -1, QH_AC_PAGE), moved: true }));
         return;
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
         const it = ac.items[ac.idx];
-        // Exact matches are listed so you can see the object exists, but
-        // "completing" one replaces the token with itself. Don't swallow the
-        // keystroke for a no-op: close the popup and let Enter make a newline
-        // / Tab indent, as it would with no popup open.
+        // qhListKey decides: pick the row, pick it and start a new line, or
+        // pass. The row may carry its own start (a typed qualifier).
         const itFrom = (it && typeof it.start === 'number') ? it.start : ac.start;
-        if ((ac.checked && ac.checked.length) || !(it && value.slice(itFrom, ac.end) === it.text)) {
-          e.preventDefault(); accept(it); return;
-        }
+        const act = qhListKey(ac, value.slice(itFrom, ac.end), e.key, e);
+        if (act !== 'pass') { e.preventDefault(); accept(it, act === 'pick-line'); return; }
+        // Nothing to insert, a framed list or Enter with a modifier key: the
+        // list closes and the key goes on. A plain Enter starts a new line,
+        // Tab indents, and Ctrl+Enter reaches Run below.
         setAc(null);
       }
       if (e.key === 'Escape') { e.preventDefault(); setAc(null); return; }
@@ -8518,9 +8906,9 @@ function SqlEditorTextarea({ value, onChange, fontSize, wrap, blankStop, onRun, 
                 {it.alias ? <span className="qh-ac-ed-galias">{it.alias}</span> : null}
               </div>
             ) : (
-              <div key={it.key || (it.type + it.text)} className={'qh-ac-ed-opt' + (i === ac.idx ? ' is-hi' : '')}
+              <div key={it.key || (it.type + it.text)} className={'qh-ac-ed-opt' + (i === ac.idx ? ((ac.soft && !ac.moved) ? ' is-frame' : ' is-hi') : '')}
                 title={it.type === 'snippet' ? it.text : undefined}
-                onMouseEnter={() => setAc(a => ({ ...a, idx: i }))}
+                onMouseMove={() => { if (i !== ac.idx) setAc(a => ({ ...a, idx: i })); }}
                 onMouseDown={(e) => { e.preventDefault(); accept(it); }}>
                 {ac.cols ? (() => {
                   // The check box (Devart A13). It shows the place of the
@@ -9093,11 +9481,11 @@ function EditorTabs({ tabs, activeId, onSelect, onClose, onNew, wrap, onToggleWr
 // a wrong pool looks like "autocomplete is being unhelpful", never like a bug.
 // The undo history's pieces and the * expansion reader are exported for the
 // same reason; qhUndoForget is also what sign-out calls.
-Object.assign(window, { SqlEditor, SqlEditorTextarea, SqlEditorCm, qhTokens, EditorTabs, qhCodeView, qhVariablesAt, QH_AC_TYPE_LABEL, FormatOptions, QH_FMT_ROWS, QH_FMT_SAMPLE, QH_EDITOR_HINT, qhLint, qhListAddsNothing, QH_LINT_RULES, qhHighlight, qhBuildSuggest, qhSuggestContext, QH_REDACTED_LIT, qhRedactedAt,
+Object.assign(window, { SqlEditor, SqlEditorTextarea, SqlEditorCm, qhTokens, EditorTabs, qhCodeView, qhVariablesAt, QH_AC_TYPE_LABEL, FormatOptions, QH_FMT_ROWS, QH_FMT_SAMPLE, QH_EDITOR_HINT, qhLint, qhListAddsNothing, qhListKey, qhFullyTyped, qhNameSlot, qhKeywordsAfterRef, QH_LINT_RULES, qhHighlight, qhBuildSuggest, qhSuggestContext, QH_REDACTED_LIT, qhRedactedAt,
   QH_SNIPPETS, QH_SNIPPET_CURSOR, QH_DRAG_BLOCK, qhSnippetsFor, qhSnippetText, qhInsertBlock, QH_KEYWORDS, qhSnippetPreview, qhSnippetFormError, QH_SNIP_KEY_RE, qhAliasAt, qhRenameAlias, qhQualifyNames, qhObjectNameAt, qhDefinitionAt,
   qhTextDiff, qhEditKind, qhUndoDoc, qhUndoRecord, qhUndoSeal, qhUndoStep, qhUndoForget,
   qhSqlTokens, qhStarExpansion, qhBlockerRanges, qhFromIsName, qhFromUnquote, qhReadFromList, qhFromEndFor, qhRefLookup,
-  qhClTokOpen, qhColumnList, qhStopsAfterEdit, qhStatementTemplate, qhTemplateItem, qhTplParams, qhCteDefs, qhCteNamesAt, qhSelectOutCols, qhRelCols, qhInsertColsSlot, qhColItem, qhOutName, qhAcStep, qhStatementAt, qhBlankLineCuts, qhStatementAtBlank, qhAliasColumns, qhTabIsProd,
+  qhClTokOpen, qhColumnList, qhMergeFromColumns, qhKwSlot, qhKwFitsSlot, qhStopsAfterEdit, qhStatementTemplate, qhTemplateItem, qhTplParams, qhCteDefs, qhCteNamesAt, qhSelectOutCols, qhRelCols, qhInsertColsSlot, qhColItem, qhOutName, qhAcStep, qhStatementAt, qhBlankLineCuts, qhStatementAtBlank, qhAliasColumns, qhTabIsProd,
   qhJoinSuggestions, qhJoinOnSuggestions, qhJoinPairs, qhJoinFkTarget, qhJoinOnText, qhJoinAlias, qhJoinScript, qhEachSelectScript, qhTreeMultiPick,
   QH_KW_PHRASES, QH_KW_ENGINE, qhKeywordsFor, qhKwPhrasesFor, qhKwPhraseFits, qhEngineIdReadOnly,
   QH_ALIAS_KEY, qhAliasOptsClean, qhAliasOptsLoad, qhAliasOptsSave, qhAliasRules, qhAliasBase, qhAutoAlias,

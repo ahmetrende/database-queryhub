@@ -2,8 +2,8 @@
 //
 //   * The pure rules: the cancel statement, which rows get the actions, and the
 //     query head of the confirmation.
-//   * Mounted (jsdom): the actions show on PostgreSQL rows only, never on the
-//     viewer's own connection and never on SQL Server. The confirmation names
+//   * Mounted (jsdom): PostgreSQL rows get Cancel and End, SQL Server rows get
+//     End (KILL), and the viewer's own connection gets none. The confirmation names
 //     the pid, user, database, state, query and the exact SQL. Confirm opens one
 //     editor tab with that SQL. Nothing runs from this screen.
 //   * The app passes its tab opener to the admin panel.
@@ -66,13 +66,29 @@ test('the cancel statement takes a whole number only', () => {
   assert.equal(pure.qhSessCancelSql(1.5), null);
 });
 
-test('a row gets both actions on PostgreSQL only, and never the viewer connection', () => {
+test('the KILL statement takes a SQL Server session id only', () => {
+  assert.equal(pure.qhSessKillSql(53), 'KILL 53;');
+  assert.equal(pure.qhSessKillSql('53'), 'KILL 53;');
+  assert.equal(pure.qhSessKillSql(32767), 'KILL 32767;');
+  assert.equal(pure.qhSessKillSql(32768), null, 'above a smallint');
+  assert.equal(pure.qhSessKillSql('53; DROP TABLE t'), null);
+  assert.equal(pure.qhSessKillSql(0), null);
+  assert.equal(pure.qhSessKillSql(-3), null);
+  assert.equal(pure.qhSessKillSql(1.5), null);
+});
+
+test('a row gets the actions of its engine, and never the viewer connection', () => {
   const [busy, , , own] = fixture('postgres').sessions;
   assert.deepEqual(pure.qhSessActionsFor(busy, true), ['cancel', 'end']);
-  assert.deepEqual(pure.qhSessActionsFor(busy, false), [], 'SQL Server gets nothing');
+  assert.deepEqual(pure.qhSessActionsFor(busy, 'postgres'), ['cancel', 'end']);
+  assert.deepEqual(pure.qhSessActionsFor(busy, 'mssql'), ['kill'], 'SQL Server: End only');
+  assert.deepEqual(pure.qhSessActionsFor(busy, false), [], 'no engine, no action');
+  assert.deepEqual(pure.qhSessActionsFor(busy, 'clickhouse'), [], 'an engine without actions');
   assert.deepEqual(pure.qhSessActionsFor(own, true), [], 'the session viewer itself');
+  assert.deepEqual(pure.qhSessActionsFor(own, 'mssql'), [], 'the session viewer on SQL Server');
   assert.deepEqual(pure.qhSessActionsFor({ ...own, app: ' QueryHub-Session-Viewer ' }, true), []);
   assert.deepEqual(pure.qhSessActionsFor({ ...busy, id: 'abc' }, true), [], 'no SQL for a bad id');
+  assert.deepEqual(pure.qhSessActionsFor({ ...busy, id: 40000 }, 'mssql'), [], 'not a SQL Server id');
 });
 
 test('the query head is the masked text, cut, and empty when hidden', () => {
@@ -136,12 +152,28 @@ test('PostgreSQL: both actions on each row except the viewer connection', opts, 
   assert.equal(m.doc.querySelector('[role="dialog"]'), null, 'no dialog before a click');
 });
 
-test('SQL Server: no action and no dialog', opts, async () => {
-  const m = mount({ st: { connections: CONNS }, onOpenSql: () => {} }, apiFor([]));
+test('SQL Server: End session only, and the dialog opens KILL in one tab', opts, async () => {
+  const calls = [], opened = [];
+  const m = mount({ st: { connections: CONNS }, onOpenSql: (x) => opened.push(x) }, apiFor(calls));
   await m.pick('ms-main');
   assert.equal(m.all('tr.qh-asess-row').length, 4);
-  assert.equal(m.all('.qh-asess-term').length, 0);
-  assert.doesNotMatch(m.doc.body.textContent, /Cancel query|End session|pg_cancel_backend|pg_terminate_backend/);
+  const acts = (pid) => [...m.doc.querySelectorAll('tr[data-session="' + pid + '"] .qh-asess-term')].map(b => b.textContent);
+  assert.deepEqual(acts(4211), ['End session']);
+  assert.deepEqual(acts(4350), ['End session'], 'a hidden query can still be ended');
+  assert.deepEqual(acts(4399), [], 'the session viewer gets no action');
+  assert.doesNotMatch(m.doc.body.textContent, /Cancel query|pg_cancel_backend|pg_terminate_backend/);
+
+  m.click(m.action(4211, 'kill'));
+  const dlg = m.doc.querySelector('[role="dialog"]');
+  assert.ok(dlg, 'the dialog opens');
+  assert.equal(m.doc.querySelector('.qh-modal-title').textContent, 'End session 4211?');
+  assert.match(dlg.textContent, /Session ID/);
+  assert.equal(m.fact('pid'), '4211');
+  assert.equal(dlg.querySelector('pre.qh-asess-sql').textContent, 'KILL 4211;');
+  m.click(m.doc.querySelector('.qh-asess-go'));
+  assert.deepEqual(opened, [{ conn: 'ms-main', db: 'sales', sql: 'KILL 4211;' }]);
+  assert.equal(m.doc.querySelector('[role="dialog"]'), null, 'the dialog closes');
+  assert.deepEqual(calls, [['adminSessions', 'ms-main', 'sales']], 'no call other than the one read');
 });
 
 test('Cancel query: the dialog shows the session and the exact SQL, Confirm opens one tab', opts, async () => {

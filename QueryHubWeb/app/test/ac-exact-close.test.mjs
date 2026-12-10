@@ -65,13 +65,15 @@ function mount(initial) {
   };
 }
 
-test('typing the last letter of NULL closes the list', dom, () => {
-  const ed = mount('SELECT * FROM t WHERE a = ');
+// NULL itself keeps a list since 2026-12-10: the built-in nullif( starts
+// with it. DESC has no longer word, so it shows the rule.
+test('typing the last letter of DESC closes the list', dom, () => {
+  const ed = mount('SELECT * FROM t ORDER BY a ');
   ed.drv.caret(ed.drv.text.length);
-  ed.type('NUL');
-  assert.ok(ed.rows().includes('NULL'), 'NUL still offers NULL');
-  ed.type('L');
-  assert.deepEqual(ed.rows(), [], 'NULL is complete: no list');
+  ed.type('DES');
+  assert.ok(ed.rows().includes('DESC'), 'DES still offers DESC');
+  ed.type('C');
+  assert.deepEqual(ed.rows(), [], 'DESC is complete: no list');
 });
 
 test('Ctrl+Space still opens the list on a complete word', dom, () => {

@@ -1180,7 +1180,11 @@ def _run(request: dict, client: WebClient) -> None:
                        db_user, password, timeout_sec, max_rows, max_csv_bytes,
                        unmask=unmask, force_primary=run_on.kind == "primary",
                        app_name=app_name,
-                       is_cancelled=lambda: _cancel_requested(request_id))
+                       is_cancelled=lambda: _cancel_requested(request_id),
+                       # On SQL Server `super_ddl_role` names a disabled
+                       # sysadmin login, and the session enters it with
+                       # EXECUTE AS LOGIN. A team role is not applied here.
+                       super_login=super_role)
             return
 
         if target.engine == "clickhouse":
@@ -1924,7 +1928,8 @@ def _run_mssql(client: WebClient, request: dict, target, mode: str, report,
                db_user: str, password: str, timeout_sec: int,
                max_rows: int, max_csv_bytes: int,
                unmask: bool = False, force_primary: bool = False,
-               app_name: str = "QueryHub", is_cancelled=None) -> None:
+               app_name: str = "QueryHub", is_cancelled=None,
+               super_login: str | None = None) -> None:
     """SQL Server execution path (pyodbc). Reached only for a WIRED mssql
     target (fail-closed until then), called inside _run's try so the outer
     handler surfaces any error via _fail (the ordering guard applies). Reuses the
@@ -1952,13 +1957,39 @@ def _run_mssql(client: WebClient, request: dict, target, mode: str, report,
       (`stmt_guard.CountUnavailable` otherwise), and
     - when the session had an open transaction after a statement, it must
       still have one before the next statement runs (`MssqlTransactionLost`).
-    Any failure rolls the transaction back before the error goes up."""
+    Any failure rolls the transaction back before the error goes up.
+
+    `super_login` is the super-admin elevation (`_super_role_for`: a
+    super-admin, the ddl tier, and a target whose `super_ddl_role` names a
+    login). SQL Server has no SET ROLE. Right after the connect, the session
+    runs `EXECUTE AS LOGIN = N'<login>' WITH NO REVERT`, so every statement of
+    the request runs as that login and cannot go back to the ddl login. On the
+    server, ORIGINAL_LOGIN() still names the ddl login. The login can be
+    disabled: EXECUTE AS does not need it to be enabled. User SQL cannot run
+    its own EXECUTE AS or REVERT (query_safety refuses both).
+
+    A lone `KILL <n>` (super-admins only, see query_safety.mssql_kill_spid)
+    runs in autocommit. SQL Server refuses KILL in a transaction (error 6115).
+    Connection pooling is off (mssql_exec._pooling_off), so the elevated
+    session ends at close and does not come back from a pool."""
     from . import mssql_exec
     request_id = request["id"]
     main_stmts = [s for s in report.statements if s.kind != "set"]
     result_format = request.get("result_format") or "csv"
     db_name = request["database_name"]
     audit_tag = sql_audit_comment.for_request(request)
+    execute_as = None
+    if super_login:
+        try:
+            execute_as = mssql_exec.execute_as_login_sql(super_login)
+        except ValueError as e:
+            _fail(client, request,
+                  f"Not run: {e} Ask a DBA to correct `super_ddl_role` of "
+                  f"target `{target.alias}`.")
+            return
+    kill_spid = (query_safety.mssql_kill_spid(main_stmts[0].raw)
+                 if len(main_stmts) == 1 and main_stmts[0].leading == "KILL"
+                 else None)
     if mode == "ro" and not force_primary:
         ep = mssql_exec.resolve_ro_endpoint(
             target.host, target.port, db_name, db_user, password,
@@ -1980,22 +2011,45 @@ def _run_mssql(client: WebClient, request: dict, target, mode: str, report,
     write_run = mode in ("rw", "ddl")
     try:
         t_start = time.monotonic()
-        cur = conn.cursor()
-        stmt_results: list[_StmtResult] = []
-        with mssql_exec.RunningRequest(request_id, cur,
-                                       is_cancelled=is_cancelled) as run:
+        if kill_spid is not None:
+            # Autocommit is set before EXECUTE AS, so no statement of this
+            # session runs in a transaction.
+            conn.autocommit = True
+        if execute_as:
             try:
-                _mssql_statements(cur, run, main_stmts, request, target, mode,
-                                  write_run, stmt_results, result_format,
-                                  audit_tag, max_rows, max_csv_bytes, unmask)
-                if not run.begin_commit():
-                    raise MssqlStopped(_MSSQL_STOPPED_MESSAGE)
-            except Exception as e:
-                _mssql_rollback(conn, request_id)
-                if run.cancelled and not isinstance(e, MssqlStopped):
-                    raise MssqlStopped(_MSSQL_STOPPED_MESSAGE) from e
-                raise
-            conn.commit()
+                conn.cursor().execute(execute_as)
+            except Exception as e:  # noqa: BLE001 - reported to the requester
+                log.warning("Request %s: EXECUTE AS LOGIN failed on target %s",
+                            request_id, target.alias, exc_info=True)
+                _fail(client, request,
+                      f"Not run: QueryHub could not enter the super-admin "
+                      f"login `{super_login}` on target `{target.alias}`. "
+                      f"Ask a DBA to check that the login exists and to run "
+                      f"`{mssql_exec.impersonation_grant_hint(super_login or '', db_user)}`. "
+                      f"SQL Server said: "
+                      f"{errors.scrub(e, query=request.get('query'))}")
+                return
+        stmt_results: list[_StmtResult] = []
+        if kill_spid is not None:
+            stmt_results.append(_mssql_kill(conn.cursor(), kill_spid,
+                                            main_stmts[0], audit_tag))
+        else:
+            cur = conn.cursor()
+            with mssql_exec.RunningRequest(request_id, cur,
+                                           is_cancelled=is_cancelled) as run:
+                try:
+                    _mssql_statements(cur, run, main_stmts, request, target,
+                                      mode, write_run, stmt_results,
+                                      result_format, audit_tag, max_rows,
+                                      max_csv_bytes, unmask)
+                    if not run.begin_commit():
+                        raise MssqlStopped(_MSSQL_STOPPED_MESSAGE)
+                except Exception as e:
+                    _mssql_rollback(conn, request_id)
+                    if run.cancelled and not isinstance(e, MssqlStopped):
+                        raise MssqlStopped(_MSSQL_STOPPED_MESSAGE) from e
+                    raise
+                conn.commit()
         elapsed = time.monotonic() - t_start
     finally:
         conn.close()
@@ -2006,6 +2060,26 @@ def _run_mssql(client: WebClient, request: dict, target, mode: str, report,
     _finalize(client, request, stmt_results, csv_paths,
               max_csv_bytes=max_csv_bytes, target=target, elapsed=elapsed,
               committed_mutation=mode in ("rw", "ddl"))
+
+
+class MssqlKillRefused(RuntimeError):
+    """A KILL named the session of the request itself."""
+
+
+def _mssql_kill(cur, spid: int, stmt, audit_tag: str) -> "_StmtResult":
+    """Run `KILL <spid>` on `cur`, whose connection is in autocommit.
+
+    The text is built again from the number, so nothing but `KILL <n>` runs.
+    A KILL of the request's own session is refused: SQL Server refuses it too,
+    but this message is clearer."""
+    from . import mssql_exec
+    if mssql_exec.current_spid(cur) == spid:
+        raise MssqlKillRefused(
+            f"Not run: session {spid} is the session that QueryHub opened for "
+            f"this request. Check the session id and submit again.")
+    cur.execute(f"{audit_tag}KILL {int(spid)}")
+    return _StmtResult(index=1, leading="KILL", rowcount=0,
+                       snippet=_sql_snippet(getattr(stmt, "raw", "")))
 
 
 class MssqlStopped(RuntimeError):
