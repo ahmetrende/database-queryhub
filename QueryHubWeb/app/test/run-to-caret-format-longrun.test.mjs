@@ -260,8 +260,9 @@ test('the chevron opens the popup with every option and a preview', opts, () => 
   ui.click(btn);
   assert.equal(!!pop(ui), true);
   assert.equal(btn.getAttribute('aria-expanded'), 'true');
-  assert.equal(ui.all('.qh-fmt-row select').length, 10, 'the Profile row (M7b) and the nine options');
-  assert.equal(ui.all('.qh-fmt-check input').length, 3, 'two format boxes and the alias switch');
+  // The typing list group (PR-14) has its own rows, marked qh-acopt.
+  assert.equal(ui.all('.qh-fmt-row:not(.qh-acopt) select').length, 10, 'the Profile row (M7b) and the nine options');
+  assert.equal(ui.all('.qh-fmt-check:not(.qh-acopt) input').length, 6, 'two format boxes, the alias switch and three alias options');
   assert.equal(ui.doc.querySelector('.qh-fmt-prev').textContent.split('\n')[0], 'select');
   ui.click(btn);
   assert.equal(!!pop(ui), false, 'a second click closes it');

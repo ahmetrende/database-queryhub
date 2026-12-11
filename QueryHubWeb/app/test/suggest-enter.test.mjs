@@ -245,10 +245,17 @@ test('Ctrl+Space in an alias position selects, and still lists keywords only', (
 test('both editor engines use qhListKey, a hover sets no `moved`, and the frame has a style', () => {
   const src = readFileSync(resolve(HERE, '..', 'src', 'qh-editor.jsx'), 'utf8');
   const count = (s) => src.split(s).length - 1;
-  assert.equal(count('const act = qhListKey(ac, value.slice(itFrom, ac.end), e.key, e);'), 2, 'the CodeMirror and the textarea key handler');
-  assert.equal(count('const framed = !!ac.soft && !ac.moved;'), 2);
+  // The list keys live once, in qhAcKey. Both key handlers call it.
+  const at = src.indexOf('\nfunction qhAcKey(');
+  const shared = src.slice(at, src.indexOf('\n}\n', at));
+  assert.equal(count('const act = qhListKey(ac, value.slice(itFrom, ac.end), e.key, e);'), 1);
+  assert.ok(shared.includes('const act = qhListKey(ac, value.slice(itFrom, ac.end), e.key, e);'), 'in qhAcKey');
+  assert.equal(count('const framed = !!ac.soft && !ac.moved;'), 1);
+  assert.ok(shared.includes('const framed = !!ac.soft && !ac.moved;'), 'in qhAcKey');
+  assert.equal(count('if (qhAcKey(acEnv(), e)) return;'), 2, 'the CodeMirror and the textarea key handler');
   assert.equal(count("? ' is-frame' : ' is-hi'"), 2);
-  assert.equal(count('onMouseMove={() => { if (i !== ac.idx) setAc(a => ({ ...a, idx: i })); }}'), 2);
+  // A hover does not move the highlight (Devart A4): only a key or a click does.
+  assert.equal(count('onMouseMove={() => { if (i !== ac.idx) setAc(a => ({ ...a, idx: i })); }}'), 0);
   assert.equal(count('onMouseEnter={() => setAc('), 0, 'a list that opens under a still pointer keeps its row');
   const html = readFileSync(resolve(HERE, '..', '..', 'QueryHub.html'), 'utf8');
   assert.match(html, /\.qh-ac-ed-opt\.is-frame \{ box-shadow: inset/);
@@ -450,7 +457,8 @@ test('Tab in an alias position inserts nothing until an arrow key selects a row'
   ed2.press('ArrowDown');
   ed2.press('ArrowDown');
   ed2.press('Tab');
-  assert.equal(ed2.drv.text, sql + 'WITH', 'the second arrow key moves to the next row');
+  // WHERE, WINDOW, WITH: the keywords sort by name (qhRankCmp).
+  assert.equal(ed2.drv.text, sql + 'WINDOW', 'the second arrow key moves to the next row');
 });
 
 test('Ctrl+Space in an alias position selects a keyword, and Enter inserts it', dom, () => {
@@ -460,7 +468,8 @@ test('Ctrl+Space in an alias position selects a keyword, and Enter inserts it', 
   const sel = ed.selected();
   assert.ok(sel, 'the first row is selected');
   assert.equal(ed.framed(), null);
-  assert.ok(W.qhKeywordsAfterRef('postgres').includes(sel.split(' ')[0]), sel + ' is a keyword that can follow a table');
+  // The phrases come before the single keywords, by name: CROSS JOIN is first.
+  assert.equal(sel, 'CROSS JOIN', sel + ' is a phrase that can follow a table');
   ed.press('Enter');
   assert.equal(ed.drv.text, sql + sel);
 });

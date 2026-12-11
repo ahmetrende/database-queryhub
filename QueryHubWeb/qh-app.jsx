@@ -1332,8 +1332,12 @@ function App() {
     // people had to remember `pg_stat_activity` exactly.
     const conn = conns.find(c => c.id === tab.conn);
     const engMeta = (typeof qhEngine === 'function' && conn) ? qhEngine(conn) : null;
-    const systemTables = engMeta && engMeta.system
-      ? [].concat(...Object.values(engMeta.system)) : [];
+    // Each name carries its qualifier (qhSystemObjectNames), so `sys.`,
+    // `system.`, `information_schema.` and `pg_catalog.` list them.
+    // `systemFunctions` are the ones that need `()` (sys.dm_exec_sql_text).
+    const systemTables = (engMeta && conn && typeof qhSystemObjectNames === 'function')
+      ? qhSystemObjectNames(qhEngineId(conn.engine)) : [];
+    const systemFunctions = (engMeta && engMeta.systemFunctions) || [];
     const dbs = [...new Set(conns.flatMap(c => c.databases.map(d => d.name)))];
     // Callable routines, from the catalog. Until this arrived no function was
     // ever suggested -- not the operator's own helpers, not an extension's.
@@ -1358,14 +1362,23 @@ function App() {
     // pg_attribute, sys.columns, system.columns or the Glue table.
     const columnLookup = (tab.conn && tab.db)
       ? qhLiveColumnLookup(liveCols.current, tab.conn, tab.db) : null;
-    // The $DB$, $SERVER$ and $USER$ markers of a snippet (qhSnippetText).
+    // The $DB$, $SERVER$, $USER$ and $LOGIN$ markers of a snippet (qhSnippetText).
+    // $LOGIN$ is the sign-in email address. $USER$ is the display name.
     // `dbName` lets a 3-part name in a result script match this catalog by name.
     const context = { db: tab.db || '', dbName: db ? String(db.name || '') : '', server: conn ? String(conn.name || conn.id || '') : '',
-                      user: user ? (qhPersonName(user.name) || user.email || '') : '' };
+                      user: user ? (qhPersonName(user.name) || user.email || '') : '', login: user ? String(user.email || '') : '' };
+    // The tab's default schema (PostgreSQL only): its tables go first in the
+    // typing list and go in without the schema.
+    const defaultSchema = qhTabDefaultSchema(conn, tab.schema);
+    // The data types of the catalog (enum, domain, composite) for a type
+    // position in the typing list. They come from the tree objects. A type in
+    // a system schema is left out.
+    const types = ((sch && sch.objects && Array.isArray(sch.objects.types)) ? sch.objects.types : [])
+      .filter(r => r && r.n && !qhIsSystemSchema(conn, r.s)).map(r => ({ s: r.s || null, n: String(r.n) }));
     return { tables: refs.map(r => r.n), columns: [...cols], dbs, tableCols, tableColsQ, tableMeta, tableMetaQ,
              qualify, systemTables, functions, functionKind, functionSigs, columnLookup, piiColumns, tableInfo, tableInfoQ, schemas, context,
-             snippets: userSnippets };
-  }, [tab.conn, tab.db, schemaCache, conns, user, userSnippets]);
+             snippets: userSnippets, defaultSchema, types, systemFunctions };
+  }, [tab.conn, tab.db, tab.schema, schemaCache, conns, user, userSnippets]);
   const dbTier = db ? db.tier : 'RO';
   // Prefer the server's answer on both of these. The local fallback is only in
   // play before the first response (or if /classify is unreachable), and the
@@ -2599,6 +2612,16 @@ function App() {
     if (!db) { pushToast('Pick a database for this tab first.', 'err'); return; }
     scriptCreate(c, db, name);
   };
+  // The definition of one object on the tab's own database, for the editor's
+  // ALTER template (Devart C3) and Convert EXEC to script (Devart C4). The
+  // same route as Script as CREATE. A failure rejects with the server's
+  // sentence, and the editor shows it.
+  const fetchDdlHere = (name) => {
+    const c = conns.find(x => x.id === tab.conn);
+    const db = c && (c.databases || []).find(d => d.id === tab.db);
+    if (!db) return Promise.reject(new Error('Pick a database for this tab first.'));
+    return qhApi.objectDdl(c.id, db.id, name);
+  };
   const openTable = (c, db, table, opts) => {
     const o = opts || {};
     const nm = o.mode === 'count' ? table + ' · count' : table;
@@ -2886,7 +2909,7 @@ function App() {
                 onRequest={() => setReqOpen(true)} onDismiss={() => patch(activeId, { expired: null })} />
 
               <div className="qh-ed-host">
-                <SqlEditor value={tab.sql} onChange={onCode} docId={tab.id} fontSize={t.editorFont} wrap={wrap} blankStop={blankStop} onRun={primary} onRunSelection={runSelection} selectionGetter={selGet} onSelectionChange={setSel} revealRange={reveal} schema={editorSchema} engineId={editorEngine} focusSignal={edFocus} formatSignal={fmtSig} insertSignal={insSig} issues={blockerRanges} revealSignal={issueSig} lints={lintRanges} onNotice={pushToast} onScriptCreate={scriptCreateHere} split={splitTab && splitIds.has(splitTab) ? splitDir : null} onRevealObject={revealObjectHere} />
+                <SqlEditor value={tab.sql} onChange={onCode} docId={tab.id} fontSize={t.editorFont} wrap={wrap} blankStop={blankStop} onRun={primary} onRunSelection={runSelection} selectionGetter={selGet} onSelectionChange={setSel} revealRange={reveal} schema={editorSchema} engineId={editorEngine} focusSignal={edFocus} formatSignal={fmtSig} insertSignal={insSig} issues={blockerRanges} revealSignal={issueSig} lints={lintRanges} onNotice={pushToast} onScriptCreate={scriptCreateHere} onFetchDdl={fetchDdlHere} split={splitTab && splitIds.has(splitTab) ? splitDir : null} onRevealObject={revealObjectHere} />
               </div>
 
               <div className="qh-res-grip" onMouseDown={onDragStart} onDoubleClick={() => setResH(QH_RES_H_DEFAULT)} onKeyDown={onGripKey}

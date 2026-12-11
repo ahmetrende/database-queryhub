@@ -1154,6 +1154,11 @@ def object_ddl(conn: str, dbname: str, name: str = "",
     if got is None:
         raise deps._error(404, "not_found", "No such object.")
     kind, script, built = got
+    if script is None:
+        # SQL Server: the login sees the object but cannot read its text.
+        raise deps._error(403, "forbidden",
+                          f"QueryHub cannot read the text of this {kind}. "
+                          "The read login needs VIEW DEFINITION on it.")
     from .. import audit
     audit.log(None, claims["sub"], claims.get("name"), "object_ddl_read",
               {"target_id": t.id, "database": dbname, "object": raw, "kind": kind})

@@ -906,10 +906,12 @@ def _mssql_type(name: str, max_length: int, precision: int, scale: int) -> str:
 
 
 def object_ddl(host, port, database, user, password, schema: str | None,
-               name: str, *, timeout_sec: int = 5) -> tuple[str, str, bool] | None:
+               name: str, *, timeout_sec: int = 5) -> tuple[str, str | None, bool] | None:
     """(kind, script, built) for `schema.name` (or `name`) in `database`, or
     None when there is no such object. `built` is True when the script comes
-    from the catalog and not from the object's own text."""
+    from the catalog and not from the object's own text. The script is None
+    for a view, function, procedure or trigger whose text the login cannot
+    read (no VIEW DEFINITION)."""
     ref = ".".join(_bracket(p) for p in ([schema] if schema else []) + [name])
     conn = connect(host, port, database, user, password,
                    timeout_sec=timeout_sec, read_only=False)
@@ -924,7 +926,10 @@ def object_ddl(host, port, database, user, password, schema: str | None,
         if kind is None:
             return None
         if kind != "table":
-            return (kind, (text or "").strip(), False) if text else None
+            # OBJECT_DEFINITION is NULL when the login sees the object but
+            # has no VIEW DEFINITION on it. The script is None then, so the
+            # caller can say why and does not report a missing object.
+            return (kind, text.strip() if text else None, False)
         cur.execute(_OBJECT_COLUMNS_SQL, ref)
         cols = cur.fetchall()
         cur.execute(_OBJECT_PK_SQL, ref)

@@ -162,6 +162,20 @@ def test_sql_server_builds_a_table_and_returns_a_view_text(monkeypatch):
     monkeypatch.setattr(mssql_exec, "connect", lambda *a, **k: SimpleNamespace(cursor=lambda: cur4, close=lambda: None))
     assert mssql_exec.object_ddl("h", 1, "shop", "u", "p", None, "ck_total") is None, \
         "a check constraint has a text, but it is no object to script"
+    cur5 = _Cur([[("P ", None, "dbo", "secret_p")]])
+    monkeypatch.setattr(mssql_exec, "connect", lambda *a, **k: SimpleNamespace(cursor=lambda: cur5, close=lambda: None))
+    assert mssql_exec.object_ddl("h", 1, "shop", "u", "p", None, "secret_p") == ("procedure", None, False), \
+        "no VIEW DEFINITION: the object is there, its text is not"
+
+
+def test_a_text_the_login_cannot_read_is_a_403_with_the_reason(api, monkeypatch):
+    calls, _ = api
+    monkeypatch.setattr(mssql_exec, "object_ddl", lambda *a, **k: ("procedure", None, False))
+    status, code, msg = _get("dbo.secret_p")
+    assert (status, code) == (403, "forbidden")
+    assert msg == ("QueryHub cannot read the text of this procedure. "
+                   "The read login needs VIEW DEFINITION on it.")
+    assert calls["audit"] == [], "nothing read, nothing audited"
 
 
 def test_clickhouse_returns_the_server_text(monkeypatch):

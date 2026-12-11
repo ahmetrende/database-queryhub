@@ -191,8 +191,9 @@ test('a rule names the alias of a picked table and of a JOIN item', () => {
 // ---------- the stored switch ----------
 
 test('the alias options default to on with no rules', () => {
-  assert.deepEqual(W.qhAliasOptsClean(null), { auto: true, rules: '' });
-  assert.deepEqual(W.qhAliasOptsClean({ auto: false, rules: 'a = b' }), { auto: false, rules: 'a = b' });
+  // The AS, upper case and prefix options (alias-options.test.mjs) are off.
+  assert.deepEqual(W.qhAliasOptsClean(null), { auto: true, rules: '', as: false, upper: false, skip: false });
+  assert.deepEqual(W.qhAliasOptsClean({ auto: false, rules: 'a = b' }), { auto: false, rules: 'a = b', as: false, upper: false, skip: false });
   assert.equal(W.qhAliasOptsClean({ rules: 'x'.repeat(5000) }).rules.length, 2000);
   assert.equal(W.QH_ALIAS_KEY, 'qh.alias.v1');
 });
@@ -245,7 +246,9 @@ test('Tab on a table after FROM writes the table and its alias', dom, () => {
   const ed = mountEditor('SELECT * FROM ');
   ed.caret(14);
   ed.type('ord');
-  assert.equal(ed.first(), 'orders');
+  // order_items sorts before orders (qhRankCmp): one ArrowDown picks orders.
+  assert.equal(ed.first(), 'order_items');
+  ed.press('ArrowDown');
   ed.press('Tab');
   assert.equal(ed.drv.text, 'SELECT * FROM orders o');
 });
@@ -254,6 +257,7 @@ test('with the switch off, a picked table gets no alias', dom, () => {
   const ed = mountEditor('SELECT * FROM ', { auto: false });
   ed.caret(14);
   ed.type('ord');
+  ed.press('ArrowDown');
   ed.press('Tab');
   assert.equal(ed.drv.text, 'SELECT * FROM orders');
 });
@@ -317,7 +321,7 @@ test('the Format options popup holds the alias switch and the rules', dom, () =>
 
 test('the source wires the alias into a pick and the CSS styles the rules box', () => {
   const src = web('qh-editor.jsx');
-  assert.match(src, /if \(item\.type === 'table'\) \{\n\s+const ao = qhAliasOptsLoad\(\);/);
-  assert.match(src, /qhAutoAlias\(value, from, ac\.end, item\.label, engineId, qhAliasRules\(ao\.rules\), q\)/);
+  assert.match(src, /if \(item\.type === 'table'( && tail !== '\.')?\) \{\n\s+const ao = qhAliasOptsLoad\(\);/);
+  assert.match(src, /qhAutoAlias\(value, from, A\.end, item\.label, engineId, qhAliasRules\(ao\.rules\), q, ao\)/);
   assert.match(web('QueryHub.html'), /\.qh-fmt-rules textarea \{/);
 });
