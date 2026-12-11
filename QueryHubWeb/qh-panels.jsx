@@ -872,7 +872,9 @@ function SchemaTree({ onImportData, onOpenRoles, onScriptCreate, onOpenReports, 
                   <React.Fragment key={grp}>
                     <TreeRow depth={base + 2} expandable open={isOpen(did + '/sys/' + grp)} onToggle={() => tog(did + '/sys/' + grp)} muted icon={TICN.folder(isOpen(did + '/sys/' + grp))} label={grp} right={<span className="qh-tr-count">{objs.length}</span>} />
                     {isOpen(did + '/sys/' + grp) && objs.map(o => (
-                      <TreeRow key={o} depth={base + 3} muted drag={qi(o)} icon={TICN.view()} label={o} />
+                      // Quote each part: `sys.objects` is a schema and a name,
+                      // not one identifier with a dot in it.
+                      <TreeRow key={o} depth={base + 3} muted drag={String(o).split('.').map(qi).join('.')} icon={TICN.view()} label={o} />
                     ))}
                   </React.Fragment>
                 ))}
@@ -1423,7 +1425,7 @@ function SnippetsPanel({ snippets, canDeleteShared, onSave, onDelete }) {
         <label className="qh-snip-f qh-snip-sql"><span>SQL</span>
           <textarea rows={8} value={form.body} onChange={(e) => put('body', e.target.value)} spellCheck={false}
             placeholder={'SELECT * FROM $table$\nORDER BY $column$ DESC\nLIMIT 10'} /></label>
-        <div className="qh-snip-hint"><code>$CURSOR$</code> is where the caret goes. <code>$name$</code> is a field: Tab goes to the next one. <code>$DATE$</code> <code>$TIME$</code> <code>$DB$</code> <code>$SERVER$</code> <code>$USER$</code> get their values.</div>
+        <div className="qh-snip-hint"><code>$CURSOR$</code> is where the caret goes. <code>$name$</code> is a field: Tab goes to the next one. <code>$name=text$</code> is a field with the default text. <code>$DATE$</code> <code>$TIME$</code> <code>$DB$</code> <code>$SERVER$</code> <code>$USER$</code> <code>$LOGIN$</code> get their values.</div>
         <label className="qh-fmt-check qh-snip-share">
           <input type="checkbox" checked={form.shared} onChange={(e) => put('shared', e.target.checked)} />
           <span>Share with everyone. Every QueryHub user sees it and can copy it.</span>

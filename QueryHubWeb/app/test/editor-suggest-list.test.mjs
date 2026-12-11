@@ -38,7 +38,8 @@ test('the initials of the words of a name', () => {
 test('initials rank after a prefix and before a substring', () => {
   const schema = { tables: ['orders', 'JobCandidate', 'job_candidate', 'jcx_table', 'xjc'], columns: [], dbs: [] };
   const r = W.qhBuildSuggest('SELECT * FROM jc', 16, schema, 'postgres');
-  assert.deepEqual(r.items.map(i => i.label), ['jcx_table', 'JobCandidate', 'job_candidate', 'xjc']);
+  // Inside one match class the names sort by name (qhRankCmp).
+  assert.deepEqual(r.items.map(i => i.label), ['jcx_table', 'job_candidate', 'JobCandidate', 'xjc']);
   const one = W.qhBuildSuggest('SELECT j', 8, schema, 'postgres');
   assert.ok(!one.items.some(i => i.label === 'JobCandidate' && i.rank === 1.5), 'one letter: no initials match');
 });

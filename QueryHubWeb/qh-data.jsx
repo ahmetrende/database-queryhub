@@ -536,20 +536,59 @@ function qhQuoteList(arr) { return (arr || []).map(qhQuoteIdent).join(', '); }
 // `routines: true` marks an engine whose catalog scan lists functions and
 // procedures (engines.py `routines_sql`). Only PostgreSQL and SQL Server have
 // one. The tree draws no routine folders for any other engine.
+//
+// `system` (group label -> names) feeds the System catalog node of the tree
+// and the typing list (qhSystemObjectNames). These are the system views that
+// a DBA queries most (Devart A8, 2026-12-11). A name with a qualifier is
+// written in full (`sys.objects`, `information_schema.tables`). A PostgreSQL
+// pg_* name is written bare: pg_catalog is always on the search_path.
+// `systemFunctions` names the entries that need `()`: the typing list offers
+// them as functions and inserts `name(`.
 const QH_ENGINES = {
   postgres: { label: 'PostgreSQL', badge: 'PG', q: ['"', '"'], foldsLower: true, routines: true, rolesLabel: 'Roles & users', catalogLabel: 'System catalog',
-    system: { 'System views': ['pg_stat_activity', 'pg_stat_user_tables', 'pg_locks', 'pg_settings'], 'Catalogs': ['pg_class', 'pg_namespace', 'pg_roles', 'pg_database'], 'information_schema': ['tables', 'columns', 'table_privileges', 'role_table_grants'] } },
+    system: {
+      // pg_stat_io needs PostgreSQL 16 or later.
+      'Statistics views': ['pg_stat_activity', 'pg_stat_database', 'pg_stat_user_tables', 'pg_stat_user_indexes', 'pg_statio_user_tables',
+        'pg_stat_replication', 'pg_stat_wal_receiver', 'pg_stat_bgwriter', 'pg_stat_io', 'pg_stat_progress_vacuum', 'pg_stat_progress_create_index'],
+      'System views': ['pg_locks', 'pg_settings', 'pg_roles', 'pg_tables', 'pg_views', 'pg_matviews', 'pg_indexes', 'pg_sequences',
+        'pg_available_extensions', 'pg_prepared_xacts', 'pg_replication_slots'],
+      'Catalogs': ['pg_class', 'pg_namespace', 'pg_database', 'pg_index', 'pg_attribute', 'pg_constraint', 'pg_proc', 'pg_extension',
+        'pg_publication', 'pg_subscription'],
+      // An extension view: it exists only when the pg_stat_statements extension
+      // is installed, and it lives in the schema of the extension, not in
+      // pg_catalog. QH_PG_EXTENSION_GROUP keeps the pg_catalog qualifier off it.
+      'Extension views': ['pg_stat_statements'],
+      'information_schema': ['information_schema.tables', 'information_schema.columns', 'information_schema.views', 'information_schema.routines',
+        'information_schema.schemata', 'information_schema.table_constraints', 'information_schema.key_column_usage',
+        'information_schema.referential_constraints', 'information_schema.table_privileges', 'information_schema.role_table_grants'] } },
   mssql: { label: 'SQL Server', badge: 'MSSQL', q: ['[', ']'], foldsLower: false, routines: true, rolesLabel:'Logins & users', catalogLabel: 'System catalog',
-    system: { 'Dynamic mgmt views': ['sys.dm_exec_sessions', 'sys.dm_exec_requests', 'sys.dm_tran_locks'], 'Catalog views': ['sys.objects', 'sys.columns', 'sys.schemas', 'sys.server_principals'], 'INFORMATION_SCHEMA': ['TABLES', 'COLUMNS', 'TABLE_PRIVILEGES'] } },
+    system: {
+      'Dynamic mgmt views': ['sys.dm_exec_sessions', 'sys.dm_exec_requests', 'sys.dm_exec_connections', 'sys.dm_exec_query_stats',
+        'sys.dm_tran_locks', 'sys.dm_os_wait_stats', 'sys.dm_db_index_usage_stats', 'sys.dm_db_partition_stats'],
+      'Dynamic mgmt functions': ['sys.dm_exec_sql_text', 'sys.dm_db_index_physical_stats'],
+      'Catalog views': ['sys.objects', 'sys.tables', 'sys.views', 'sys.columns', 'sys.indexes', 'sys.index_columns', 'sys.schemas', 'sys.types',
+        'sys.procedures', 'sys.sql_modules', 'sys.foreign_keys', 'sys.foreign_key_columns', 'sys.partitions', 'sys.allocation_units',
+        'sys.databases', 'sys.master_files', 'sys.configurations'],
+      'Security views': ['sys.database_principals', 'sys.server_principals', 'sys.database_permissions'],
+      'INFORMATION_SCHEMA': ['INFORMATION_SCHEMA.TABLES', 'INFORMATION_SCHEMA.COLUMNS', 'INFORMATION_SCHEMA.VIEWS', 'INFORMATION_SCHEMA.ROUTINES',
+        'INFORMATION_SCHEMA.TABLE_CONSTRAINTS', 'INFORMATION_SCHEMA.KEY_COLUMN_USAGE', 'INFORMATION_SCHEMA.TABLE_PRIVILEGES'] },
+    systemFunctions: ['sys.dm_exec_sql_text', 'sys.dm_db_index_physical_stats'] },
   oracle: { label: 'Oracle', badge: 'ORA', q: ['"', '"'], foldsLower: false, rolesLabel: 'Users & roles', catalogLabel: 'Data dictionary',
     system: { 'Dynamic views': ['V$SESSION', 'V$SQL', 'V$LOCK'], 'Dictionary': ['ALL_TABLES', 'ALL_TAB_COLUMNS', 'DBA_USERS', 'DBA_ROLES'] } },
   mysql: { label: 'MySQL', badge: 'MYSQL', q: ['`', '`'], foldsLower: false, rolesLabel: 'Users & grants', catalogLabel: 'System schema',
     system: { 'performance_schema': ['threads', 'events_statements_current'], 'information_schema': ['TABLES', 'COLUMNS', 'USER_PRIVILEGES'], 'mysql': ['user', 'db', 'tables_priv'] } },
-  // No system node: QueryHub refuses `system.*` and `information_schema` here
-  // (other users' queries, server internals), so the tree does not offer tables
-  // a query cannot read (2026-09-23 (d)). `catalogLabel: null` hides it.
-  clickhouse: { label: 'ClickHouse', badge: 'CH', q: ['`', '`'], foldsLower: false, rolesLabel: 'Users & roles', catalogLabel: null, readOnly: true,
-    system: {} },
+  // The server allows `system.*` and `information_schema` on ClickHouse: the
+  // ClickHouse engine in engines.py has an empty `blocked_schemas` (operator
+  // decision 2026-09-26). So the tree and the typing list offer them. Note:
+  // system.query_log and system.processes show the SQL of other sessions.
+  clickhouse: { label: 'ClickHouse', badge: 'CH', q: ['`', '`'], foldsLower: false, rolesLabel: 'Users & roles', catalogLabel: 'System tables', readOnly: true,
+    system: {
+      'Tables and parts': ['system.databases', 'system.tables', 'system.columns', 'system.parts', 'system.parts_columns', 'system.detached_parts',
+        'system.data_skipping_indices', 'system.dictionaries', 'system.disks'],
+      'Activity': ['system.processes', 'system.query_log', 'system.merges', 'system.mutations', 'system.replicas', 'system.clusters'],
+      'Server state': ['system.settings', 'system.metrics', 'system.events', 'system.asynchronous_metrics', 'system.functions',
+        'system.users', 'system.grants'],
+      'information_schema': ['information_schema.tables', 'information_schema.columns', 'information_schema.schemata'] } },
   // An S3 archive read through Athena (Trino SQL: double quotes, unquoted names
   // fold to lower case). No system node for the same reason as ClickHouse:
   // `information_schema` is refused on this engine. Access is the IAM role the
@@ -623,6 +662,23 @@ function qhEngineId(engineStr) {
   return 'postgres';
 }
 function qhEngine(conn) { return QH_ENGINES[qhEngineId(conn && conn.engine)] || QH_ENGINES.postgres; }
+// The PostgreSQL group whose views live in the schema of their extension.
+const QH_PG_EXTENSION_GROUP = 'Extension views';
+// The system objects of an engine for the typing list (editorSchema
+// `systemTables`), with their qualifier. A bare PostgreSQL pg_* name gets
+// `pg_catalog.`, so `pg_catalog.` lists it. The editor still inserts it bare.
+// A name with a qualifier keeps it. An unknown engine gives an empty list.
+function qhSystemObjectNames(engineId) {
+  const e = QH_ENGINES[engineId];
+  if (!e || !e.system) return [];
+  const out = [];
+  Object.entries(e.system).forEach(([grp, list]) => (list || []).forEach((n) => {
+    const s = String(n);
+    const pgCatalog = engineId === 'postgres' && grp !== QH_PG_EXTENSION_GROUP && s.indexOf('.') < 0;
+    out.push(pgCatalog ? 'pg_catalog.' + s : s);
+  }));
+  return [...new Set(out)];
+}
 // 2026-11-20 · Default schema of a tab. The server takes it for PostgreSQL
 // only, and only as one plain identifier. The test reads the engine string
 // itself: qhEngineId falls back to postgres for an engine it does not know.
@@ -3343,7 +3399,7 @@ Object.assign(window, { qhFoldText, qhHistoryRunTab, qhPollDelay, QH_POLL_FAST_M
   QH_SHOW_ENV_TAGS, qhEnvChipWord,
   qhThemeFor, qhApplyTheme, QH_TIER_PROSE, qhTierProse, QH_TIER_RUN_WORD, qhTierVerdict, QH_TIER_BLURB, qhTierLockWhy,
   qhAskWaiting, qhAskAt, qhAskWindowLabel, qhAskFor, qhAskWindowEnds,
-  QH_ENGINES, qhEngineId, qhEngine, QH_SCHEMA_NAME_RE, qhIsPostgresConn, qhIsSchemaName, qhSchemaChoices, qhTabDefaultSchema, qhIsReservedWord, qhEngineReadOnly, qhEngineBadge, qhEngineLogo, qhQuoteIdentFor, qhServerRoles,
+  QH_ENGINES, qhEngineId, qhEngine, qhSystemObjectNames, QH_SCHEMA_NAME_RE, qhIsPostgresConn, qhIsSchemaName, qhSchemaChoices, qhTabDefaultSchema, qhIsReservedWord, qhEngineReadOnly, qhEngineBadge, qhEngineLogo, qhQuoteIdentFor, qhServerRoles,
   QH_PROVIDERS, QH_TAG_KEYS, QH_TAG_RESERVED, qhProviderLogo, qhProvider, qhTags, qhHosting, qhHostingFull, qhEndpointHover,
   qhCustomTags, qhParseTagQuery, qhTagMatch, qhProviderGroups, qhTagVocab, qhTokenSuggest, qhApplyToken,
   qhAutoApproveRO, qhSchemaFor, qhSchemaOf, qhQualify, qhSelectSql,

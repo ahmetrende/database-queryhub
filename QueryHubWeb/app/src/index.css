@@ -941,6 +941,8 @@
   /* editor autocomplete */
   .qh-meas { position: absolute; visibility: hidden; white-space: pre; font-family: var(--qh-mono); font-size: var(--ed-fs); pointer-events: none; top: -9999px; }
   .qh-ac-ed { position: fixed; z-index: 95; min-width: 190px; max-width: 300px; background: var(--bg-white); border: 1px solid var(--stroke-medium); border-radius: var(--r-sm); box-shadow: var(--shadow-medium); padding: 4px; max-height: 244px; overflow-y: auto; }
+  /* 2026-12-11: Ctrl held over the open typing list shows the text under it (Devart A26). */
+  .qh-ac-ed.is-peek { opacity: .25; }
   /* 2026-11-11: the corner grip of the typing list (Devart A4). It stays at
      the bottom right while the list scrolls. */
   .qh-ac-grip { position: sticky; bottom: 0; width: 9px; height: 9px; margin: -9px 0 0 auto; cursor: nwse-resize;
@@ -948,6 +950,7 @@
   .qh-ac-grip:hover { border-color: var(--fg-secondary); }
   .qh-ac-ed-opt { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: var(--r-xs); cursor: pointer; font-family: var(--qh-mono); font-size: 12.5px; color: var(--fg-primary); }
   .qh-ac-ed-opt.is-hi { background: var(--brand-adaptive-light); }
+  .qh-ac-ed-opt:not(.is-hi):hover { background: var(--adaptive-medium); }
   /* The best match where a new name is expected: framed, not selected. */
   .qh-ac-ed-opt.is-frame { box-shadow: inset 0 0 0 1px var(--stroke-strong); }
   .qh-ac-ed-name { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
