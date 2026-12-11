@@ -282,6 +282,96 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Added
 
+- **Functions and procedures in the tree.** You can now browse the functions and procedures of each database in the tree.
+
+  | Before | After |
+  |---|---|
+  | ![The payments database has Tables, Views and System catalog](docs/whatsnew/tree-routines-before.png) | ![Functions and Procedures folders under payments list four routines](docs/whatsnew/tree-routines-after.png) |
+
+- **The query plan as a tree.** The Plan tab now draws the PostgreSQL plan as a tree with a cost bar on each step.
+
+  | Before | After |
+  |---|---|
+  | ![The Plan tab shows the plan as an indented list](docs/whatsnew/plan-tree-before.png) | ![The Plan tab shows a tree with a cost bar on each step](docs/whatsnew/plan-tree-after.png) |
+
+- **Pin a result to keep it.** You can now pin a result, and the next run keeps it next to the new one.
+
+  | Before | After |
+  |---|---|
+  | ![The results toolbar has no Pin button](docs/whatsnew/pin-results-before.png) | ![A pinned result shows as a chip next to the Results tab](docs/whatsnew/pin-results-after.png) |
+
+- **Cancel or end a session from its row.** Super-admins can now cancel a PostgreSQL query or end its session from the Sessions screen.
+
+  | Before | After |
+  |---|---|
+  | ![Each PostgreSQL session row has Copy terminate SQL](docs/whatsnew/session-cancel-end-admin-before.png) | ![Each PostgreSQL session row has Cancel query and End session](docs/whatsnew/session-cancel-end-admin-after.png) |
+
+- **Super-admin work on SQL Server.** Super-admins can now end a SQL Server session and run admin work on SQL Server through QueryHub.
+
+  | Before | After |
+  |---|---|
+  | ![SQL Server session rows have no action](docs/whatsnew/mssql-super-admin-admin-before.png) | ![Each SQL Server session row has End session](docs/whatsnew/mssql-super-admin-admin-after.png) |
+
+- **A shorter, cleaner navigator tree.** The search box now filters the tree, and system tables stay out of the way.
+
+  | Before | After |
+  |---|---|
+  | ![Searching invoice opens a list, and the tree stays the same](docs/whatsnew/tree-filter-grouping-before.png) | ![Searching invoice narrows the tree to the matching servers and tables](docs/whatsnew/tree-filter-grouping-after.png) |
+
+- **Partitions, sequences, triggers and types in the tree.** The tree now shows partitions under their table and more object folders under each database.
+
+  | Before | After |
+  |---|---|
+  | ![public.events has Columns and Indexes only](docs/whatsnew/tree-partitions-objects-before.png) | ![public.events has a Partitions folder, and analytics has a Types folder](docs/whatsnew/tree-partitions-objects-after.png) |
+
+- **Reports for a database.** Right-click a database and pick Reports to see its largest tables, indexes and schemas.
+
+  | After |
+  |---|
+  | ![Largest tables of prod-main/payments with rows, size and indexes](docs/whatsnew/db-reports-after.png) |
+
+- **Colour the rows that matter.** You can now colour grid cells or whole rows that match your rules.
+
+  | After |
+  |---|
+  | ![A rule colours the rows where status is failed in red](docs/whatsnew/grid-colour-rules-after.png) |
+
+- **Roles and grants of a database.** Super-admins can now see the roles, members and grants of a database and build GRANT SQL.
+
+  | After |
+  |---|
+  | ![Roles and grants of payments: the GRANT builder and the principals](docs/whatsnew/roles-grants-admin-after.png) |
+
+- **Find, fold and bookmark in the editor.** The SQL editor now has find and replace, code folding and bookmarks.
+
+  | After |
+  |---|
+  | ![The find panel above the editor marks every status](docs/whatsnew/editor-find-fold-bookmarks-after.png) |
+
+- **Top queries for a PostgreSQL database.** Super-admins can now see the most expensive queries of a PostgreSQL database.
+
+  | After |
+  |---|
+  | ![Top queries of prod-main/users by total time](docs/whatsnew/top-queries-admin-after.png) |
+
+- **CSV and XLSX import from the web.** The web UI can now import a CSV or XLSX file into the dba schema.
+
+  | After |
+  |---|
+  | ![Import data shows the CSV preview, the table name and the column types](docs/whatsnew/web-import-admin-after.png) |
+
+- **Type on many lines at once.** The SQL editor now supports multiple cursors and column selection.
+
+  | After |
+  |---|
+  | ![Ctrl+D selects each status in the script at once](docs/whatsnew/editor-multi-cursor-after.png) |
+
+- **Split the editor in two.** You can now see two parts of one query side by side.
+
+  | After |
+  |---|
+  | ![The editor shows one query in two panes side by side](docs/whatsnew/editor-split-after.png) |
+
 - **Set how the typing list opens and picks.** Format options now has a Typing list group. Set the delay, the pick keys and the keyword case.
 
   | Before | After |
