@@ -282,6 +282,84 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Added
 
+- **Set how the typing list opens and picks.** Format options now has a Typing list group. Set the delay, the pick keys and the keyword case.
+
+  | Before | After |
+  |---|---|
+  | ![Format options has no Typing list group](docs/whatsnew/editor-typing-list-options-before.png) | ![The Typing list group: delay, pick characters, keyword case](docs/whatsnew/editor-typing-list-options-after.png) |
+
+- **Tab after ALTER opens the current definition.** Type ALTER VIEW and a name, then press Tab. The current definition opens in place, ready to edit.
+
+  | Before | After |
+  |---|---|
+  | ![Tab after alter table events adds spaces](docs/whatsnew/editor-alter-template-before.png) | ![Tab writes ADD COLUMN with a column and a type field](docs/whatsnew/editor-alter-template-after.png) |
+
+- **The list offers system views on every engine.** Type pg_sta, sys. or system. and the list shows the system views and functions that DBAs query most.
+
+  | Before | After |
+  |---|---|
+  | ![pg_sta lists two system views](docs/whatsnew/editor-system-views-before.png) | ![pg_sta lists every pg_stat view](docs/whatsnew/editor-system-views-after.png) |
+
+- **The list knows the tables your script creates.** A temp table or a table variable that your script creates now shows in the list, with its columns.
+
+  | Before | After |
+  |---|---|
+  | ![After FROM, tmp opens no list](docs/whatsnew/editor-script-tables-before.png) | ![The list shows tmp_orders from the script](docs/whatsnew/editor-script-tables-after.png) |
+
+- **Choose how the automatic alias looks.** Format options has three new alias options. They are off until you turn them on.
+
+  | Before | After |
+  |---|---|
+  | ![Table aliases has one option](docs/whatsnew/editor-alias-options-before.png) | ![Table aliases has the AS, upper case and prefix options](docs/whatsnew/editor-alias-options-after.png) |
+
+- **GROUP BY fills while you type.** After GROUP BY, type the first letters of a column. The list offers all the columns at once.
+
+  | Before | After |
+  |---|---|
+  | ![The list has no GROUP BY row](docs/whatsnew/editor-group-by-typing-before.png) | ![The first row writes status, email](docs/whatsnew/editor-group-by-typing-after.png) |
+
+- **Data types show where a type goes.** After a cast or in a column definition, the suggestion list now shows data types.
+
+  | Before | After |
+  |---|---|
+  | ![After :: the list shows system views](docs/whatsnew/editor-type-list-before.png) | ![After :: the list shows the TIME and TIMESTAMP types](docs/whatsnew/editor-type-list-after.png) |
+
+- **Ctrl+Space completes a unique match.** When only one suggestion fits the word, Ctrl+Space writes it at once.
+
+  | Before | After |
+  |---|---|
+  | ![Ctrl+Space opens a list with one row](docs/whatsnew/editor-ctrl-space-single-before.png) | ![Ctrl+Space writes login_history with no list](docs/whatsnew/editor-ctrl-space-single-after.png) |
+
+- **The suggestion list sorts by name.** Suggestions of one kind now sort by name. The mouse no longer moves the selected row.
+
+  | Before | After |
+  |---|---|
+  | ![users comes before user_kyc](docs/whatsnew/editor-list-order-before.png) | ![The list puts user_kyc before users](docs/whatsnew/editor-list-order-after.png) |
+
+- **Columns of your tables come first.** In a column position, the suggestion list now starts with the columns of the tables in FROM, with their type.
+
+  | Before | After |
+  |---|---|
+  | ![The email row has no type](docs/whatsnew/editor-from-columns-first-before.png) | ![The email row shows its type, text](docs/whatsnew/editor-from-columns-first-after.png) |
+
+- **Keywords only where they fit.** The suggestion list now offers a keyword only where SQL allows it.
+
+  | Before | After |
+  |---|---|
+  | ![After a value the list shows EXISTS](docs/whatsnew/editor-keywords-by-place-before.png) | ![After a value the list has no EXISTS](docs/whatsnew/editor-keywords-by-place-after.png) |
+
+- **Built-in functions in the suggestion list.** The suggestion list now shows the built-in functions of each engine, such as SUM, COALESCE and toDate.
+
+  | Before | After |
+  |---|---|
+  | ![Typing su opens no list](docs/whatsnew/editor-builtin-functions-before.png) | ![Typing su lists substring and sum](docs/whatsnew/editor-builtin-functions-after.png) |
+
+- **Suggestion list Enter works like SQL Complete.** Enter after a table alias now starts a new line. Enter and Tab still insert the selected suggestion everywhere else.
+
+  | Before | After |
+  |---|---|
+  | ![Enter after where leaves where in lower case](docs/whatsnew/editor-enter-sqlcomplete-before.png) | ![Enter writes WHERE and starts a new line](docs/whatsnew/editor-enter-sqlcomplete-after.png) |
+
 - **The grant scripts set pgaudit session audit on each bot role.** The new
   `deploy/pgaudit_role.sql` sets `pgaudit.log = all`, `log_catalog = off`,
   `log_parameter = off` and `log_relation = on` on the role. The server default
