@@ -569,6 +569,21 @@ def create_app() -> FastAPI:
 
     from starlette.staticfiles import StaticFiles
 
+    class _BrandRevalidatingStaticFiles(StaticFiles):
+        """Serve /brand/ files with `Cache-Control: no-cache`.
+
+        Logo files keep their names when they change, so a browser that
+        guesses a lifetime from Last-Modified can show an old logo. With
+        `no-cache` it asks every time and the ETag gives a cheap 304. Other
+        files are untouched: hashed bundles under /assets/ stay cacheable.
+        """
+
+        async def get_response(self, path, scope):
+            response = await super().get_response(path, scope)
+            if path.replace("\\", "/").startswith("brand/"):
+                response.headers["Cache-Control"] = "no-cache"
+            return response
+
     # QH_WEB_STATIC_DIR (env) wins: the frontend lives outside the Python
     # package (repo-root QueryHubWeb/), so an install that isn't run from the
     # source tree — e.g. a wheel in site-packages, where the repo-relative
@@ -621,7 +636,9 @@ def create_app() -> FastAPI:
                 html = html.replace("</head>", tag + "</head>", 1)
             return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
-        app.mount("/", StaticFiles(directory=str(static_dir)), name="static")
+        app.mount(
+            "/", _BrandRevalidatingStaticFiles(directory=str(static_dir)),
+            name="static")
     else:
         # No build present. Say so, in the browser, with the fix — instead of
         # the blank page the old CDN fallback produced. Plain text/HTML with
