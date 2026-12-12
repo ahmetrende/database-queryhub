@@ -121,6 +121,27 @@ test('a long result pages by 500 rows', opts, async () => {
   assert.match(ui.doc.querySelector('.qh-fleetall-foot [role="status"]').textContent, /^Rows 1,001 to 1,200 of 1,200 /);
 });
 
+test('the grid goes back to the last page when its total shrinks under the open page', opts, async () => {
+  let total = 1200;
+  const grid = (o) => ({ ...GRID, total, offset: o.offset, differentColumns: 0, leftOut: [],
+    rows: Array.from({ length: Math.max(0, Math.min(500, total - o.offset)) }, (_, i) => ({ server: 'example-1', database: 'db1', status: String(o.offset + i), region: 'x' })) });
+  const ui = mount(RUN, grid);
+  await ui.flush();
+  ui.click(btn(ui, 'All results'));
+  await ui.flush();
+  ui.click(btn(ui, 'Next'));
+  await ui.flush();
+  // A result expires: the next read has 700 rows, so the page at offset 1000 is past the end.
+  total = 700;
+  ui.click(btn(ui, 'Next'));
+  await ui.flush();
+  await ui.flush();
+  const status = ui.doc.querySelector('.qh-fleetall-foot [role="status"]').textContent;
+  assert.doesNotMatch(status, /1,001 to 1,000/, 'no empty page past the end');
+  assert.match(status, /^Rows 501 to 700 of 700 /);
+  assert.equal(ui.all('.qh-fleetall-table tbody tr').length, 200);
+});
+
 test('a grid read error shows the server message', opts, async () => {
   const ui = mount(RUN, null);
   ui.win.qhApi.bundleResults = () => Promise.reject(new Error('No such bundle.'));
