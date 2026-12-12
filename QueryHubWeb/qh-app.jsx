@@ -4446,6 +4446,14 @@ function FleetAllResults({ bundleId, version }) {
       e => { if (live) setErr((e && e.message) || 'Could not read the results of this run.'); });
     return () => { live = false; };
   }, [bundleId, pageNo, version]);
+  // The total can shrink when the grid reads again (a result expires and moves to the
+  // left-out list). A page past the new end would show no rows and "1,001 to 1,000 of 700".
+  // Go to the last page instead.
+  useEffect(() => {
+    if (!data) return;
+    const last = Math.max(0, Math.ceil((data.total || 0) / QH_FLEET_PAGE_ROWS) - 1);
+    if (pageNo > last) setPageNo(last);
+  }, [data, pageNo]);
   if (err) return <div className="qh-bpage-err" role="alert"><span>{err}</span></div>;
   if (!data) return <div className="qh-bpage-status">Reading the results…</div>;
   const cols = Array.isArray(data.cols) ? data.cols : [];
