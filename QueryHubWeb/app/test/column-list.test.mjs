@@ -328,7 +328,7 @@ test('typing in a select list gives the FROM table column first, with its type',
   const r = typed('select em| from users');
   assert.equal(r.items[0].label, 'email');
   assert.equal(r.items[0].text, 'email');
-  assert.equal(r.items[0].desc, 'text');
+  assert.equal(r.items[0].desc, 'text NULL');
 });
 
 test('a primary key row says PK, the type and NOT NULL', () => {

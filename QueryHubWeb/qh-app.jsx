@@ -1375,7 +1375,17 @@ function App() {
     // a system schema is left out.
     const types = ((sch && sch.objects && Array.isArray(sch.objects.types)) ? sch.objects.types : [])
       .filter(r => r && r.n && !qhIsSystemSchema(conn, r.s)).map(r => ({ s: r.s || null, n: String(r.n) }));
-    return { tables: refs.map(r => r.n), columns: [...cols], dbs, tableCols, tableColsQ, tableMeta, tableMetaQ,
+    // Per bare column name: its type and nullability when every table with the
+    // name agrees, else the table count. The typing list shows it in the row
+    // of a database-pool column (qhColumnDesc).
+    const columnMeta = {};
+    Object.keys(tableMeta).forEach(t => (tableMeta[t] || []).forEach(c => {
+      const m = columnMeta[c.name];
+      if (!m) { columnMeta[c.name] = { type: c.type || '', nullable: c.nullable, tables: 1, mixed: false }; return; }
+      m.tables += 1;
+      if (m.type !== (c.type || '') || m.nullable !== c.nullable) m.mixed = true;
+    }));
+    return { tables: refs.map(r => r.n), columns: [...cols], columnMeta, dbs, tableCols, tableColsQ, tableMeta, tableMetaQ,
              qualify, systemTables, functions, functionKind, functionSigs, columnLookup, piiColumns, tableInfo, tableInfoQ, schemas, context,
              snippets: userSnippets, defaultSchema, types, systemFunctions };
   }, [tab.conn, tab.db, tab.schema, schemaCache, conns, user, userSnippets]);

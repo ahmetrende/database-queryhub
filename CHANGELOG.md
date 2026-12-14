@@ -292,6 +292,12 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Added
 
+- **The suggestion list fits the place you type.** In SELECT, WHERE and ON, the list gives columns and functions, and tables that are not in FROM leave it. A picked function goes in as `count()` with the caret between the brackets. Every column row shows its type and NULL or NOT NULL.
+
+  | Before | After |
+  |---|---|
+  | ![Typing c lists the CustomerNotes table second](docs/whatsnew/editor-value-position-list-before.png) | ![Typing c lists created_at, then functions, and no other table](docs/whatsnew/editor-value-position-list-after.png) |
+
 - **Functions and procedures in the tree.** You can now browse the functions and procedures of each database in the tree.
 
   | Before | After |
