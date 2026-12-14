@@ -1417,6 +1417,9 @@ function qhSuggestInView(value, caret, schema, engineId, opts, varsOf) {
     const text = textOf ? textOf(n) : insertFor(n, type);
     const it = { text, label: n, type, rank, typeRank };
     if (rank === 2) it.pos = nl.indexOf(lc);
+    // A column of the database pool shows its type and nullability when every
+    // table that has the name agrees (qhColumnDesc).
+    if (type === 'column' && schema.columnMeta) { const d = qhColumnDesc(schema.columnMeta[n]); if (d) it.desc = d; }
     // A bare column name that is PII in at least one table of the database.
     // The mark is a hint only: ranking does not change.
     if (type === 'column' && schema.piiColumns && schema.piiColumns.has && schema.piiColumns.has(n)) it.pii = true;
@@ -1625,7 +1628,16 @@ function qhSuggestInView(value, caret, schema, engineId, opts, varsOf) {
     add(schema.tables, 'table', 0); addScript(0); addSystemBare(schema.systemTables, 1); add(schema.dbs, 'database', 2); add(schema.functions, 'function', 3);
   }
   else {
-    add(schema.tables, 'table', 0); add(schema.columns, 'column', 1); add(schema.functions, 'function', 2); addSystemBare(schema.systemTables, 3);
+    // A value position (SELECT list, WHERE, ON, SET ...) wants a column or a
+    // function. A table fits there only as a qualifier, so tables go after
+    // the functions (Devart A2). At the start of a statement the old order
+    // stays. When the FROM list is known, qhMergeFromColumns also drops the
+    // tables that are not in it.
+    const tws0 = qhSuggestTokens(before);
+    const valueSlot = !!tws0 && qhKwSlot(tws0.words) !== 'first';
+    add(schema.columns, 'column', 0);
+    add(schema.tables, 'table', valueSlot ? 3 : -0.1);
+    add(schema.functions, 'function', 2); addSystemBare(schema.systemTables, valueSlot ? 3.5 : 3);
     // The built-in functions of the engine (QH_FUNC_SIGS), after the catalog's
     // own routines (Devart A9). A name goes in as the engine writes it, called:
     // `sum(` on PostgreSQL, `SUM(` on SQL Server, `countIf(` on ClickHouse.
@@ -4268,7 +4280,7 @@ function qhMergeFromColumns(s, cl, token) {
     else if (lc && nl.indexOf(lc) > 0) rank = 2;
     else return;
     const desc = [it.text.indexOf('.') > 0 && group ? (group.alias || group.label) : '',
-      it.pk ? 'PK' : '', it.colType, it.nullable === false ? 'NOT NULL' : ''].filter(Boolean).join(' ');
+      it.pk ? 'PK' : '', it.colType, qhNullText(it.nullable)].filter(Boolean).join(' ');
     const row = { text: it.text, label: it.label, type: 'column', rank, typeRank: -1, colType: it.colType,
                   nullable: it.nullable, pk: it.pk, keepOrder: true };
     if (rank === 2) row.pos = nl.indexOf(lc);
@@ -4276,15 +4288,40 @@ function qhMergeFromColumns(s, cl, token) {
     if (it.pii) row.pii = true;
     own.push(row);
   });
-  if (!own.length && !cl.full) return s;
+  // The FROM entries by name (the last part) and by alias. In a value
+  // position only these tables can stand, as a qualifier (Devart A2): the
+  // other tables of the database leave the list.
+  const fromNames = new Set();
+  cl.items.forEach(it => {
+    if (!it.header) return;
+    if (it.label) fromNames.add(String(it.label).split('.').pop().toLowerCase());
+    if (it.alias) fromNames.add(String(it.alias).toLowerCase());
+  });
+  const keep = (it) => it.type === 'table' ? fromNames.has(String(it.label).toLowerCase())
+    : it.type !== 'column' || (!cl.full && !names.has(String(it.label).toLowerCase()));
+  if (!own.length && !cl.full && !(s && s.items.some(it => !keep(it)))) return s;
   // A column of the database pool stays only when the FROM list is not fully
   // known and no FROM table has that name.
-  const rest = (s ? s.items : []).filter(it => it.type !== 'column' || (!cl.full && !names.has(String(it.label).toLowerCase())));
+  const rest = (s ? s.items : []).filter(keep);
   const items = own.concat(rest);
   items.sort(qhRankCmp);
   if (!items.length) return null;
   const out = { ...(s || {}), items: items.slice(0, QH_AC_MAX), start: s ? s.start : cl.start, end: s ? s.end : cl.end };
   return out;
+}
+
+// NULL or NOT NULL for a known nullability, '' when the catalog does not say.
+function qhNullText(nullable) {
+  return nullable === true ? 'NULL' : nullable === false ? 'NOT NULL' : '';
+}
+
+// The row text of a database-pool column: `integer NOT NULL`. `meta` is the
+// editor schema's columnMeta entry: { type, nullable } when every table with
+// that name agrees, { tables } when they differ. '' when nothing is known.
+function qhColumnDesc(meta) {
+  if (!meta) return '';
+  if (meta.tables > 1 && meta.mixed) return meta.tables + ' tables';
+  return [meta.type || '', qhNullText(meta.nullable)].filter(Boolean).join(' ');
 }
 
 // One column row of the column list.
@@ -7015,6 +7052,13 @@ function qhAcRefresh(env, ta, afterLookup, force) {
   setAc({ items: gs.items, idx: 0, top: p.top, lineTop: p.lineTop, left: p.left, start: gs.start, end: gs.end, soft: !!gs.soft });
 }
 
+// True for a list row that inserts a call: a function or routine whose text
+// ends with `(` (`count(`, `CALL load_day(`).
+function qhIsCallPick(item) {
+  return !!item && (item.type === 'function' || item.type === 'procedure') && typeof item.text === 'string'
+    && item.text.endsWith('(') && typeof item.caretAt !== 'number' && !(item.stops && item.stops.length);
+}
+
 // Insert a row of the list (accept). With `line`, a new line goes after it:
 // Enter on a fully typed word (qhListKey).
 // `rng` ({ start, end }) stands for the open list when there is none:
@@ -7054,10 +7098,21 @@ function qhAcInsert(env, item, line, rng, tail) {
     const al = ao.auto ? qhAutoAlias(value, from, A.end, item.label, engineId, qhAliasRules(ao.rules), q, ao) : '';
     if (al) text += (ao.as ? ' AS ' : ' ') + al;
   }
+  // A function call goes in with both parentheses and the caret between them
+  // (Devart A14): `count(|)`. When a `(` already follows, only the name goes
+  // in and the caret lands after that `(`. A typed `(` as the commit
+  // character gives the same result as Enter.
+  const to0 = typeof item.replaceEnd === 'number' ? Math.max(item.replaceEnd, A.end) : A.end;
+  let caretAt = typeof item.caretAt === 'number' ? item.caretAt : null;
+  if (qhIsCallPick(item) && !line) {
+    if (value[to0] === '(') { text = text.slice(0, -1); caretAt = text.length + 1; }
+    else { text += ')'; caretAt = text.length - 1; }
+    if (tail === '(') tail = '';
+  }
   if (line) text += '\n';
   // A template replaces past the caret too (`replaceEnd`).
-  const to = typeof item.replaceEnd === 'number' ? Math.max(item.replaceEnd, A.end) : A.end;
-  const caret = from + (typeof item.caretAt === 'number' ? item.caretAt : text.length);
+  const to = to0;
+  const caret = from + (caretAt != null ? caretAt : text.length);
   setAc(null);
   // A snippet says where its caret goes (caretAt). Everything else ends
   // with the caret after the text. Fields go first (insertWithStops).
@@ -7067,7 +7122,7 @@ function qhAcInsert(env, item, line, rng, tail) {
   // A commit character goes in after the pick, as typed: ( and a quote
   // close themselves (qhAutoPair). A pick that already ends with the
   // character (`count(`) does not get it twice.
-  if (tail && typeof item.caretAt !== 'number' && !text.endsWith(tail)) {
+  if (tail && caretAt == null && !text.endsWith(tail)) {
     const p = qhAutoPair(nv, caret, tail, engineId);
     if (p) { nv = p.value; sel = p.sel; }
     else { nv = nv.slice(0, caret) + tail + nv.slice(caret); sel = [caret + 1, caret + 1]; }
@@ -7076,7 +7131,12 @@ function qhAcInsert(env, item, line, rng, tail) {
   requestAnimationFrame(() => {
     if (!ta) return;
     ta.focus();
-    if (!tail) { ta.selectionStart = ta.selectionEnd = caret; return; }
+    if (!tail) {
+      ta.selectionStart = ta.selectionEnd = caret;
+      // Inside a new `(|)` the parameter hint follows the caret, as after a key.
+      if (qhIsCallPick(item) && env.typeAC) env.typeAC(ta);
+      return;
+    }
     ta.setSelectionRange(sel[0], sel[1]);
     // After a commit character the list follows the new text, as after a key.
     env.typeAC(ta);
@@ -10844,7 +10904,7 @@ Object.assign(window, { SqlEditor, SqlEditorTextarea, SqlEditorCm, qhTokens, Edi
   qhTsqlTokens, qhProcHeader, qhExecCall, qhExecToScript, qhExecCallAt,
   qhTextDiff, qhEditKind, qhUndoDoc, qhUndoRecord, qhUndoSeal, qhUndoStep, qhUndoForget,
   qhSqlTokens, qhStarExpansion, qhBlockerRanges, qhFromIsName, qhFromUnquote, qhReadFromList, qhFromEndFor, qhRefLookup,
-  qhClTokOpen, qhColumnList, qhMergeFromColumns, qhKwSlot, qhKwFitsSlot, qhStopsAfterEdit, qhMirrorEdit, qhStatementTemplate, qhTemplateItem, qhAlterScriptText, qhAlterApply, qhTplParams, qhCteDefs, qhCteNamesAt, qhSelectOutCols, qhRelCols, qhInsertColsSlot, qhColItem, qhOutName, qhAcStep, qhStatementAt, qhBlankLineCuts, qhStatementAtBlank, qhAliasColumns, qhTabIsProd,
+  qhClTokOpen, qhColumnList, qhMergeFromColumns, qhNullText, qhColumnDesc, qhIsCallPick, qhKwSlot, qhKwFitsSlot, qhStopsAfterEdit, qhMirrorEdit, qhStatementTemplate, qhTemplateItem, qhAlterScriptText, qhAlterApply, qhTplParams, qhCteDefs, qhCteNamesAt, qhSelectOutCols, qhRelCols, qhInsertColsSlot, qhColItem, qhOutName, qhAcStep, qhStatementAt, qhBlankLineCuts, qhStatementAtBlank, qhAliasColumns, qhTabIsProd,
   qhJoinSuggestions, qhJoinOnSuggestions, qhJoinPairs, qhJoinFkTarget, qhJoinOnText, qhJoinAlias, qhJoinScript, qhEachSelectScript, qhTreeMultiPick,
   QH_KW_PHRASES, QH_KW_ENGINE, qhKeywordsFor, qhKwPhrasesFor, qhKwPhraseFits, qhEngineIdReadOnly,
   QH_AC_OPTS_KEY, QH_AC_DELAYS, qhAcOptsClean, qhAcOptsLoad, qhAcOptsSave, qhAcMove, qhAcCommitKey, qhKwCaseAsTyped,
