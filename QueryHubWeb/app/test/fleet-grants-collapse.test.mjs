@@ -159,3 +159,48 @@ test('the style for the count and the button row exists', () => {
   assert.match(css, /\.qh-fleet-count \{[^}]*border-radius/);
   assert.match(css, /\.qh-fleet-more \{[^}]*border-top/);
 });
+
+// The standard table (2026-12-14): the block is a table with column filters and
+// sort. A filter shows every row that passes it, so the fold steps aside.
+const headBtn = (ui, label) => ui.all('.qh-fleet-table thead button.qh-st-sort').find(x => x.querySelector('span').textContent === label);
+const filterIn = (ui, label) => ui.doc.querySelector('.qh-fleet-table thead input[aria-label="Filter ' + label + '"]');
+function typeInto(ui, el, value) {
+  const set = Object.getOwnPropertyDescriptor(ui.win.HTMLInputElement.prototype, 'value').set;
+  return ui.React.act(() => { set.call(el, value); el.dispatchEvent(new ui.win.Event('input', { bubbles: true })); });
+}
+const names = (ui) => rows(ui).map(r => r.querySelector('.qh-fleet-who').textContent);
+
+test('the block is a standard table with a header row and a filter row', opts, async () => {
+  const ui = await mount(grants(3));
+  assert.ok(ui.doc.querySelector('.qh-fleet-table thead .qh-st-hr'), 'the sort header is missing');
+  assert.ok(ui.doc.querySelector('.qh-fleet-table thead .qh-st-fr'), 'the filter row is missing');
+  for (const l of ['Person or team', 'Kind', 'Tier', 'Auto-approve', 'Ends', 'Reason']) assert.ok(headBtn(ui, l), 'no sort on ' + l);
+});
+
+test('a column filter shows every row that passes it, with no fold', opts, async () => {
+  const ui = await mount(grants(27));
+  assert.equal(rows(ui).length, 3, 'folded before the filter');
+  await typeInto(ui, filterIn(ui, 'Person or team'), 'person 1');
+  // Person 1, Person 10..19: eleven copies, all shown, no summary line, no Show all.
+  assert.equal(rows(ui).length, 11);
+  assert.equal(ui.doc.querySelector('.qh-fleet-sum'), null);
+  assert.equal(moreBtn(ui), null);
+  assert.match(ui.doc.querySelector('.qh-st-note').textContent, /11 of 30 grants pass/);
+});
+
+test('a filter that hides every row says so and offers to clear it', opts, async () => {
+  const ui = await mount(grants(3));
+  await typeInto(ui, filterIn(ui, 'Person or team'), 'nobody-here');
+  assert.equal(rows(ui).length, 0);
+  assert.ok(ui.doc.querySelector('.qh-fleet-table .qh-st-nomatch'));
+});
+
+test('a header click sorts the rows', opts, async () => {
+  const ui = await mount(grants(3));
+  ui.click(headBtn(ui, 'Person or team'));
+  await ui.flush();
+  assert.deepEqual(names(ui), ['Ddl Person', 'Person 1', 'Person 2', 'Person 3', 'Team One', 'Team One']);
+  ui.click(headBtn(ui, 'Person or team'));
+  await ui.flush();
+  assert.deepEqual(names(ui), ['Team One', 'Team One', 'Person 3', 'Person 2', 'Person 1', 'Ddl Person']);
+});

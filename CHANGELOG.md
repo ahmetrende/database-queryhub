@@ -54,6 +54,16 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Changed
 
+- **The Every server grants on the Grants page are a standard table.** Each grant is a
+  row with Person or team, Kind, Tier, Auto-approve, Ends and Reason columns. Every
+  column sorts, and all but Ends have a filter. A long list still folds the copied
+  auto-approve rows into one line, but only while no column filter is on. A filter shows
+  every row that passes it.
+
+  | Before | After |
+  |---|---|
+  | ![The Every server block with each grant on one line of text.](docs/whatsnew/fleet-grants-table-before.png) | ![The Every server block as a table with a filter under each column name.](docs/whatsnew/fleet-grants-table-after.png) |
+
 - **The Messages tab shows each step once.** A head line names the day, the request, the
   tier and the statement count. Each step row carries its detail: the reason for an
   automatic approval, the replica, the statements and the row count. Under the steps stay

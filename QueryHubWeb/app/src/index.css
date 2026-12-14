@@ -2919,14 +2919,21 @@
   .qh-fleet-count { margin-left: 8px; padding: 0 7px; border-radius: 999px; background: var(--adaptive-light); font-size: 11.5px; font-weight: 600; line-height: 18px; color: var(--fg-secondary); vertical-align: 1px; }
   .qh-fleet-more { padding: 8px 16px; border-top: 1px solid var(--stroke-light); }
   .qh-fleet-sub { margin-top: 2px; font-size: 12px; color: var(--fg-tertiary); text-wrap: pretty; }
-  .qh-fleet-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 10px 16px; border-top: 1px solid var(--stroke-light); font-size: 13px; }
+  /* 2026-12-14: the grants are a standard table. The wrap draws the line under
+     the block head; the first and last cells line up with the head's 16px. */
+  .qh-fleet > .qh-tablewrap { border-top: 1px solid var(--stroke-light); }
+  /* The pinned action cell is opaque: round the wrap so it cannot square the block's corner. */
+  .qh-fleet > .qh-tablewrap:last-child { border-radius: 0 0 var(--r-lg) var(--r-lg); }
+  .qh-fleet-table tr:last-child > td { border-bottom: 0; }
+  .qh-fleet-table th:first-child, .qh-fleet-table td:first-child { padding-left: 16px; }
+  .qh-fleet-table th:last-child, .qh-fleet-table td:last-child { padding-right: 16px; }
+  .qh-fleet-row .qh-fleet-synced { margin-left: 8px; }
+  .qh-fleet-reason-cell { max-width: 320px; }
+  .qh-fleet-reason-cell .qh-fleet-reason-t { display: block; }
   .qh-fleet-who { font-weight: 600; color: var(--fg-primary); overflow-wrap: anywhere; }
   .qh-fleet-kind { font-size: 11.5px; color: var(--fg-tertiary); white-space: nowrap; }
   .qh-fleet-reason-t { flex: 1 1 160px; min-width: 0; font-size: 12px; color: var(--fg-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .qh-fleet-end { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-  .qh-fleet-rowerr { flex-basis: 100%; }
   /* 2026-10-24 · The Remove confirm of a grant on every server is an inline row, the same as the grants table. */
-  .qh-fleet-confirm { flex-basis: 100%; }
   .qh-fleet-form { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--stroke-light); background: var(--bg-light); }
   .qh-fleet-reason { width: 100%; }
   .qh-fleet-acts { display: flex; justify-content: flex-end; gap: 8px; }

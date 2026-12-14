@@ -1014,6 +1014,24 @@ function ExtendForm({ g, st, people, onDone }) {
   );
 }
 
+// "Every server" table (2026-12-14): the standard table on the grants that
+// reach every server. Kind and Auto-approve are fixed values, so they get a
+// value list. A synced row's reason is system text: the Reason column reads
+// "synced" for it, the same word the row shows.
+function qhFleetGrantCols(people) {
+  const who = (g) => grantName(g, people || []);
+  const auto = (g) => (!g.autoApprove ? null : g.enabled === false ? 'paused' : 'on');
+  return [
+    { key: 'subject', label: 'Person or team', filter: 'text', sort: 'text', value: who, text: g => [who(g), g.subject] },
+    { key: 'kind', label: 'Kind', filter: 'values', sort: 'text', value: g => (g.subjectType === 'team' ? 'team' : 'person') },
+    { key: 'tier', label: 'Tier', filter: 'values', sort: 'text', value: g => String(g.tier || 'RO').toUpperCase() },
+    { key: 'auto', label: 'Auto-approve', filter: 'values', sort: 'text', value: auto },
+    { key: 'ends', label: 'Ends', sort: 'date', value: g => g.expiresAt || null },
+    { key: 'reason', label: 'Reason', filter: 'text', sort: 'text', value: g => (g.syncedFrom ? 'synced' : g.reason || null) },
+    { key: 'actions', label: '' },
+  ];
+}
+
 // Grants on every server (CODE 2026-10-06 (c)): RO only, a person or a team,
 // optionally with reads auto-approved (the fleet waiver). Above the
 // per-connection list, because it reaches every row of it. A super-admin-only
@@ -1064,15 +1082,20 @@ function FleetGrantsBlock({ st, canWrite, onRows }) {
   // A long list collapses (2026-10-26). 29 rows pushed the whole page below the
   // fold, and 27 of them were one sentence: a person whose reads skip review
   // through a copied rule. Those copies fold into one summary line. A short list
-  // stays as it was.
+  // stays as it was. The list is a standard table (2026-12-14): a column filter
+  // shows every row that passes it, so the fold applies only with no filter on.
   const COLLAPSE_AT = 6, SHOW_FIRST = 5;
   const all = rows || [];
-  const collapsed = !open && all.length > COLLAPSE_AT;
+  const fleetT = useQhTable(qhFleetGrantCols(people));
+  const passing = fleetT.apply(all);
+  const foldable = !fleetT.active && passing.length > COLLAPSE_AT;
+  const collapsed = !open && foldable;
   const isCopy = (g) => !!g.syncedFrom && !!g.autoApprove && String(g.tier || 'RO').toUpperCase() === 'RO' && g.subjectType !== 'team';
-  const copiesAll = collapsed ? all.filter(isCopy) : [];
+  const copiesAll = collapsed ? passing.filter(isCopy) : [];
   const copies = copiesAll.length > 1 ? copiesAll : [];
-  const rest = collapsed ? all.filter(g => !copies.includes(g)) : all;
-  const shown = collapsed ? rest.slice(0, SHOW_FIRST) : all;
+  const rest = collapsed ? passing.filter(g => !copies.includes(g)) : passing;
+  const shown = collapsed ? rest.slice(0, SHOW_FIRST) : passing;
+  const NCOL = 7;
   return (
     <div className="qh-fleet">
       <div className="qh-fleet-h">
@@ -1109,47 +1132,67 @@ function FleetGrantsBlock({ st, canWrite, onRows }) {
       {loadErr && <div className="qh-fleet-empty is-bad">{loadErr} <button className="qh-linkbtn" onClick={load}>Try again</button></div>}
       {!loadErr && rows === null && <div className="qh-fleet-empty">Loading…</div>}
       {!loadErr && rows && rows.length === 0 && <div className="qh-fleet-empty">Nobody has access to every server. Each grant below names its connection.</div>}
-      {!loadErr && rows && shown.map(g => (
-        <div key={g.id} className="qh-fleet-row">
-          <span className="qh-fleet-who" title={g.subject}>{grantName(g, people)}</span>
-          {g.subjectType === 'team' && <span className="qh-fleet-kind">team</span>}
-          <TierBadge tier={g.tier || 'RO'} sm />
-          {g.autoApprove && (g.enabled === false
-            ? <span className="qh-pausedchip" title="This auto-approve is off. A DBA reviews the reads.">auto-approve paused</span>
-            : <span className="qh-fleet-auto" title="Reads on every server run without a DBA.">auto-approve</span>)}
-          {/* Read-only end (2026-10-23): the API has no PATCH for a grant on
-              every server. To move the end, remove the grant and add it again. */}
-          <EndChip iso={g.expiresAt} none="No end date" />
-          {/* A copied row's reason is system text that names an internal table: the label says "synced" and the tooltip says what to do. */}
-          {g.reason && !g.syncedFrom && <span className="qh-fleet-reason-t" title={g.reason}>{g.reason}</span>}
-          <span className="qh-fleet-end">
-            {g.syncedFrom
-              ? <span className="qh-fleet-kind" title="QueryHub keeps this row in step with the rule it was copied from. Change it there.">synced</span>
-              : canWrite && <button className="qh-revoke" aria-expanded={askId === g.id} disabled={busyId === g.id} onClick={() => { setAskId(askId === g.id ? null : g.id); setAskWhy(''); }}>Remove</button>}
-          </span>
-          {askId === g.id && (
-            <div className="qh-revokeconfirm qh-fleet-confirm" role="alert">
-              <span className="qh-revokeconfirm-say">{grantName(g, people)} loses read-only access to every server.{g.autoApprove ? ' QueryHub also revokes the auto-approve on every server.' : ''} Grants that name a connection stay. A query that is running finishes.</span>
-              <input className="qh-input qh-input-sm qh-revoke-why" type="text" maxLength={500} placeholder="Reason (optional)" aria-label="Reason for revoking (optional)" value={askWhy} onChange={e => setAskWhy(e.target.value)} />
-              <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => { setAskId(null); setAskWhy(''); }}>Keep access</button>
-              <button className="qh-btn qh-btn-danger qh-btn-sm" onClick={() => remove(g)}>Revoke access</button>
-            </div>
+      {!loadErr && rows && rows.length > 0 && <QhTableNote t={fleetT} shown={passing.length} total={all.length} noun="grants" />}
+      {!loadErr && rows && rows.length > 0 && (
+        <div className="qh-tablewrap">
+        <table className="qh-atable qh-acttable qh-fleet-table">
+          <QhTableHead t={fleetT} rows={all} />
+          <tbody>
+          {shown.map(g => (
+            <React.Fragment key={g.id}>
+            <tr className="qh-fleet-row">
+              <td>
+                <span className="qh-fleet-who" title={g.subject}>{grantName(g, people)}</span>
+                {g.syncedFrom && <span className="qh-fleet-kind qh-fleet-synced" title="QueryHub keeps this row in step with the rule it was copied from. Change it there.">synced</span>}
+              </td>
+              <td><span className="qh-fleet-kind">{g.subjectType === 'team' ? 'team' : 'person'}</span></td>
+              <td><TierBadge tier={g.tier || 'RO'} sm /></td>
+              <td>{g.autoApprove && (g.enabled === false
+                ? <span className="qh-pausedchip" title="This auto-approve is off. A DBA reviews the reads.">auto-approve paused</span>
+                : <span className="qh-fleet-auto" title="Reads on every server run without a DBA.">auto-approve</span>)}</td>
+              {/* Read-only end (2026-10-23): the API has no PATCH for a grant on
+                  every server. To move the end, remove the grant and add it again. */}
+              <td><EndChip iso={g.expiresAt} none="No end date" /></td>
+              {/* A copied row's reason is system text that names an internal table: the row says "synced" instead. */}
+              <td className="qh-fleet-reason-cell">{g.reason && !g.syncedFrom ? <span className="qh-fleet-reason-t" title={g.reason}>{g.reason}</span> : <span className="qh-muted">—</span>}</td>
+              <td className="qh-tright">
+                {!g.syncedFrom && canWrite && <button className="qh-revoke" aria-expanded={askId === g.id} disabled={busyId === g.id} onClick={() => { setAskId(askId === g.id ? null : g.id); setAskWhy(''); }}>Remove</button>}
+              </td>
+            </tr>
+            {askId === g.id && (
+              <tr className="qh-editrow qh-revokerow"><td colSpan={NCOL}>
+                <div className="qh-revokeconfirm qh-fleet-confirm" role="alert">
+                  <span className="qh-revokeconfirm-say">{grantName(g, people)} loses read-only access to every server.{g.autoApprove ? ' QueryHub also revokes the auto-approve on every server.' : ''} Grants that name a connection stay. A query that is running finishes.</span>
+                  <input className="qh-input qh-input-sm qh-revoke-why" type="text" maxLength={500} placeholder="Reason (optional)" aria-label="Reason for revoking (optional)" value={askWhy} onChange={e => setAskWhy(e.target.value)} />
+                  <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => { setAskId(null); setAskWhy(''); }}>Keep access</button>
+                  <button className="qh-btn qh-btn-danger qh-btn-sm" onClick={() => remove(g)}>Revoke access</button>
+                </div>
+              </td></tr>
+            )}
+            {rowErr && rowErr.id === g.id && <tr className="qh-editrow"><td colSpan={NCOL}><div className="qh-roleform-err qh-fleet-rowerr">{rowErr.msg}</div></td></tr>}
+            </React.Fragment>
+          ))}
+          {copies.length > 0 && (
+            <tr className="qh-fleet-row qh-fleet-sum">
+              <td>
+                <span className="qh-fleet-who" title={copies.map(g => grantName(g, people)).join(', ')}>{copies.length} people</span>
+                <span className="qh-fleet-kind qh-fleet-synced" title="QueryHub keeps these rows in step with the rules they were copied from. Change them there.">synced</span>
+              </td>
+              <td><span className="qh-fleet-kind">person</span></td>
+              <td><TierBadge tier="RO" sm /></td>
+              <td><span className="qh-fleet-auto" title="Reads on every server run without a DBA.">auto-approve</span></td>
+              <td><span className="qh-fleet-kind">{copies.every(g => !g.expiresAt) ? 'No end date' : copies.filter(g => !g.expiresAt).length + ' with no end date'}</span></td>
+              {/* The names are in the tooltip, which a keyboard or a touch screen cannot reach: the link opens the full list. */}
+              <td><button className="qh-linkbtn" onClick={() => setOpen(true)}>Show them</button></td>
+              <td className="qh-tright" />
+            </tr>
           )}
-          {rowErr && rowErr.id === g.id && <div className="qh-roleform-err qh-fleet-rowerr">{rowErr.msg}</div>}
-        </div>
-      ))}
-      {!loadErr && rows && copies.length > 0 && (
-        <div className="qh-fleet-row qh-fleet-sum">
-          <span className="qh-fleet-who" title={copies.map(g => grantName(g, people)).join(', ')}>{copies.length} people</span>
-          <TierBadge tier="RO" sm />
-          <span className="qh-fleet-auto" title="Reads on every server run without a DBA.">auto-approve</span>
-          <span className="qh-fleet-kind">{copies.every(g => !g.expiresAt) ? 'No end date' : copies.filter(g => !g.expiresAt).length + ' with no end date'}</span>
-          {/* The names are in the tooltip, which a keyboard or a touch screen cannot reach: the link opens the full list. */}
-          <button className="qh-linkbtn" onClick={() => setOpen(true)}>Show them</button>
-          <span className="qh-fleet-end"><span className="qh-fleet-kind" title="QueryHub keeps these rows in step with the rules they were copied from. Change them there.">synced</span></span>
+          {passing.length === 0 && <QhTableNoMatch t={fleetT} colSpan={NCOL} />}
+          </tbody>
+        </table>
         </div>
       )}
-      {!loadErr && rows && all.length > COLLAPSE_AT && (
+      {!loadErr && rows && foldable && (
         <div className="qh-fleet-more">
           <button className="qh-linkbtn" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Show fewer' : 'Show all ' + all.length}</button>
         </div>
@@ -4533,7 +4576,7 @@ function AddPersonDialog({ st, onClose, onAdded }) {
 // `QH_TIER_WORD` / `qhTierWord` too (2026-10-21): the Roles screen and the
 // access editor say Read, Write and Schema from one table.
 Object.assign(window, { QhAccessRequestCard, QhWindowRequestCard, QhInboxLink, EndpointMatch, qhErTarget, qhErProvisionWhy });
-Object.assign(window, { InlineConfirm, ConnOwnersForm, qhOwnTeamName, qhOwnTeamLabel, qhDbEffectiveOwner, qhDbOwnerText, qhDbOwnerRows, qhConnOwnerLabel, qhApproverScope, qhOwnerChangeSay, QH_OWN_NONE, QH_OWN_CONN, qhAccConnCols, qhAccConnStatus, qhAccListCols, qhAccGrantCols, qhAccAutoCols, qhAccScopeCols, qhAccPeopleCols, qhAccTiersSay, qhRoleOfRow, qhRoleOf, qhRoleLabel, qhPersonRoleCell, qhPersonStatus, qhHasNoTeam, qhPeopleRows, qhDupAddrList, DupAddressPanel, QH_PEOPLE_ROLE_RANK, AddPersonDialog, TeamMultiPick, AddpSeg, AddpDbPick, GrantsView, AutoView, ScopesView, TeamsView, ConnectionsView, FleetGrantsBlock, connHealthState, connBannerSay, scopeConnList, ScopeForm, SubjectAccessEditor, subjLabel, grantName, PersonPick, ExpiryPick, ExpiryNote, EndChip, EndPick, expIso, expBad, expForm, DbMultiPick, TierSelect, connLabel, AccGroupBy, qhAutoReach, qhAutoHeldWaiver, QH_TIER_WORD, qhTierWord,
+Object.assign(window, { InlineConfirm, ConnOwnersForm, qhOwnTeamName, qhOwnTeamLabel, qhDbEffectiveOwner, qhDbOwnerText, qhDbOwnerRows, qhConnOwnerLabel, qhApproverScope, qhOwnerChangeSay, QH_OWN_NONE, QH_OWN_CONN, qhAccConnCols, qhAccConnStatus, qhAccListCols, qhAccGrantCols, qhAccAutoCols, qhAccScopeCols, qhAccPeopleCols, qhAccTiersSay, qhRoleOfRow, qhRoleOf, qhRoleLabel, qhPersonRoleCell, qhPersonStatus, qhHasNoTeam, qhPeopleRows, qhDupAddrList, DupAddressPanel, QH_PEOPLE_ROLE_RANK, AddPersonDialog, TeamMultiPick, AddpSeg, AddpDbPick, GrantsView, AutoView, ScopesView, TeamsView, ConnectionsView, FleetGrantsBlock, qhFleetGrantCols, connHealthState, connBannerSay, scopeConnList, ScopeForm, SubjectAccessEditor, subjLabel, grantName, PersonPick, ExpiryPick, ExpiryNote, EndChip, EndPick, expIso, expBad, expForm, DbMultiPick, TierSelect, connLabel, AccGroupBy, qhAutoReach, qhAutoHeldWaiver, QH_TIER_WORD, qhTierWord,
   // The end of an auto-approve rule (2026-10-24).
   AUTO_TIER_SAY, autoMaxOf, endPicks, endDefault, endKeepable, expMaxDay, autoEndWhy, autoEndInit,
   // Team <-> company-SSO groups (2026-11-20).
