@@ -340,7 +340,7 @@ def test_a_trusted_certificate_still_gives_an_encrypted_connection(server):
             "FROM sys.dm_exec_connections c "
             "JOIN sys.dm_exec_sessions s ON s.session_id = c.session_id "
             "WHERE c.session_id = ?", session_id)
-        assert tuple(server.cursor.fetchone()) == ("TRUE", "QueryHub", LOGIN_PREFIX + "ro")
+        assert tuple(server.cursor.fetchone()) == ("TRUE", "queryhub", LOGIN_PREFIX + "ro")
     finally:
         conn.close()
 
@@ -680,7 +680,7 @@ def test_a_comment_in_the_same_batch_goes_into_the_procedure_text(server):
     (definition,) = server.query(
         "SELECT definition FROM sys.sql_modules "
         "WHERE object_id = OBJECT_ID(N'dbo.same_batch')")[0]
-    assert definition.startswith("/* QueryHub")
+    assert definition.startswith("/* queryhub")
 
 
 def test_a_view_gets_the_audit_comment_in_its_own_batch(
