@@ -121,7 +121,7 @@ const CONNS = [{ id: 'srv-alpha', name: 'srv-alpha', engine: 'PostgreSQL 16', en
   databases: [{ id: 'shop', name: 'shop', tier: 'RO', tables: [] }, { id: 'billing', name: 'billing', tier: 'RO', tables: [] },
               { id: 'audit', name: 'audit', tier: 'RO', tables: [] }] }];
 
-function mount({ hidden = [], view = 'servers', stampAt = null } = {}) {
+function mount({ hidden = [], view = 'servers', stampAt = null, canRefresh = false } = {}) {
   const dom = new JSDOM('<!doctype html><div id="root"></div>', { pretendToBeVisual: true, url: 'https://localhost/' });
   for (const k of ['window', 'document', 'navigator', 'HTMLElement', 'Element', 'Node', 'Event', 'KeyboardEvent', 'MouseEvent',
                    'getComputedStyle', 'requestAnimationFrame', 'cancelAnimationFrame', 'localStorage', 'location', 'history']) {
@@ -144,7 +144,7 @@ function mount({ hidden = [], view = 'servers', stampAt = null } = {}) {
     mode: 'conns', setMode: noop, conns: CONNS, connsLoading: false, schemaCache, onLoadSchema: noop, onLoadRoles: noop, rolesCache: {},
     active: { conn: 'srv-alpha', db: 'shop' }, onPick: noop, bindOnClick: false, saved: [], onLoadSaved: noop, onDeleteSaved: noop,
     sessions: [], scheduled: [], history: [], onLoadHistory: noop, onNewQuery: noop, onNewTab: noop, onOpenTable: noop,
-    onRequestEndpoint: noop, onRequestAuto: noop, onToast: noop, canRefresh: false, isSuper: false,
+    onRequestEndpoint: noop, onRequestAuto: noop, onToast: noop, canRefresh, isSuper: false,
     onRefreshSchema: (c, d) => calls.refresh.push([c, d]),
     onReloadCatalog: (c, d) => calls.reload.push([c, d]),
     hiddenDbs, onToggleHiddenDb: (k) => calls.hide.push(k) })));
@@ -191,10 +191,10 @@ test('the database menu hides it and reloads its catalog, with the time it is fr
   const at = new Date(); at.setHours(9, 5, 0, 0);
   const ui = mount({ stampAt: at.toISOString() });
   ui.ctx(ui.row('shop'));
-  const reload = ui.button(/^Reload catalog/);
-  assert.ok(reload, 'Reload catalog is in the menu for a role without Refresh schema');
-  assert.equal(reload.textContent.trim(), 'Reload catalog · as of 09:05');
-  assert.equal(ui.button(/^Refresh schema/), undefined, 'Refresh schema stays an admin item');
+  const reload = ui.button(/^Refresh/);
+  assert.ok(reload, 'Refresh is in the menu for every role');
+  assert.equal(reload.textContent.trim(), 'Refresh · as of 09:05');
+  assert.equal(ui.button(/^(Reload catalog|Refresh schema)/), undefined, 'the two old items are gone');
   ui.click(reload);
   assert.deepEqual(ui.calls.reload, [['srv-alpha', 'shop']]);
   assert.deepEqual(ui.calls.refresh, [], 'the target is not asked');
@@ -206,13 +206,13 @@ test('the database menu hides it and reloads its catalog, with the time it is fr
 test('a catalog from another day says the date', opts, () => {
   const ui = mount({ stampAt: '2026-11-09T10:15:00Z' });
   ui.ctx(ui.row('shop'));
-  assert.match(ui.button(/^Reload catalog/).textContent.trim(), /^Reload catalog · as of 9 Nov \d\d:\d\d$/);
+  assert.match(ui.button(/^Refresh/).textContent.trim(), /^Refresh · as of 9 Nov \d\d:\d\d$/);
 });
 
 test('a database that has no stamp yet offers the reload without a time', opts, () => {
   const ui = mount();
   ui.ctx(ui.row('billing'));
-  assert.equal(ui.button(/^Reload catalog/).textContent.trim(), 'Reload catalog');
+  assert.equal(ui.button(/^Refresh/).textContent.trim(), 'Refresh');
 });
 
 test('a shown hidden database offers to show it again', opts, () => {
@@ -227,6 +227,18 @@ test('the server menu reloads the catalog of the server', opts, () => {
   const ui = mount();
   assert.ok(ui.server(), 'the server row exists');
   ui.ctx(ui.server());
-  ui.click(ui.button(/^Reload catalog$/));
+  ui.click(ui.button(/^Refresh · \d+ databases?$/));
   assert.deepEqual(ui.calls.reload, [['srv-alpha', null]]);
+  assert.deepEqual(ui.calls.refresh, [], 'the target is not asked');
+});
+
+test('for an admin the same Refresh reads the target first', opts, () => {
+  const ui = mount({ canRefresh: true });
+  ui.ctx(ui.row('shop'));
+  ui.click(ui.button(/^Refresh/));
+  assert.deepEqual(ui.calls.refresh, [['srv-alpha', 'shop']]);
+  assert.deepEqual(ui.calls.reload, []);
+  ui.ctx(ui.server());
+  ui.click(ui.button(/^Refresh · /));
+  assert.deepEqual(ui.calls.refresh, [['srv-alpha', 'shop'], ['srv-alpha', null]]);
 });

@@ -62,10 +62,12 @@ def usable_databases(target, grant: dict) -> list[str]:
 
 def catalog_databases(target_id: int) -> list[str]:
     """The catalogued databases of one server, without the hidden ones."""
+    # schema_databases holds the databases with no table (migration 233).
     rows = db.fetch_all(
-        "SELECT DISTINCT database_name FROM schema_tables "
-        "WHERE target_server_id = %s ORDER BY database_name",
-        (target_id,),
+        "SELECT database_name FROM schema_tables WHERE target_server_id = %s "
+        "UNION SELECT database_name FROM schema_databases "
+        " WHERE target_server_id = %s ORDER BY database_name",
+        (target_id, target_id),
     )
     return [r["database_name"] for r in rows
             if r["database_name"] not in HIDDEN_DATABASES]
@@ -82,9 +84,11 @@ def catalog_databases_map(target_ids: list[int]) -> dict[int, list[str]]:
         return {}
     out: dict[int, list[str]] = {}
     for r in db.fetch_all(
-            "SELECT DISTINCT target_server_id AS t, database_name AS d "
+            "SELECT target_server_id AS t, database_name AS d "
             "  FROM schema_tables WHERE target_server_id = ANY(%s) "
-            " ORDER BY target_server_id, database_name", (ids,)):
+            "UNION SELECT target_server_id, database_name "
+            "  FROM schema_databases WHERE target_server_id = ANY(%s) "
+            " ORDER BY 1, 2", (ids, ids)):
         if r["d"] in HIDDEN_DATABASES:
             continue
         out.setdefault(r["t"], []).append(r["d"])

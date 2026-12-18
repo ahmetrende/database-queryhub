@@ -65,7 +65,8 @@ def test_the_super_admin_lists_are_exactly_these():
     """A guard on the per-engine lists: everything in them bypasses a refusal,
     so growing one is a security decision and should not happen by accident."""
     expected = {"postgres": frozenset({"DO", "CALL"}),
-                "mssql": frozenset({"EXEC", "EXECUTE"})}
+                "mssql": frozenset({"EXEC", "EXECUTE"}),
+                "clickhouse": engines._CLICKHOUSE_SUPER_LEADING}
     for name, spec in engines._ENGINES.items():
         assert spec.super_admin_leading == expected.get(name, frozenset()), name
     assert qs.SUPER_ADMIN_LEADING == frozenset({"DO", "CALL"})

@@ -31,7 +31,7 @@ NO_DRIVER = "The QueryHub host has no driver for this engine."
 def probe(engine: str, host: str, port: int, database: str,
           username: str, password: str, *, timeout_sec: int,
           redact: Iterable[str] = (),
-          application_name: str = "queryhub-connection-test") -> dict:
+          application_name: str = "queryhub:connection-test") -> dict:
     """Open one connection with the given credential, read the server version,
     close. Returns {ok, latencyMs, serverVersion, error}.
 

@@ -30,7 +30,7 @@ from . import targets
 
 log = logging.getLogger(__name__)
 
-APP_NAME = "queryhub-role-viewer"
+APP_NAME = "queryhub:role-viewer"
 TIMEOUT_SEC = 10
 MAX_PRINCIPALS = 2000
 MAX_MEMBERSHIPS = 5000

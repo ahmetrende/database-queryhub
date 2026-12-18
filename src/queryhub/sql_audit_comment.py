@@ -6,7 +6,7 @@ statement text. One such service writes the session's `application_name` as
 requester that the executor puts in `application_name` do not reach that log.
 The statement text does. This module makes the comment that carries them:
 
-    /* QueryHub (web) req_id=5369 by=jordan.ray@example.com */ SELECT ...
+    /* queryhub (web) req_id=5369 by=jordan.ray@example.com */ SELECT ...
 
 The comment goes at the START of the text, because an audit log can cut a
 long statement at its end.
@@ -82,7 +82,7 @@ def comment(*, origin: str | None, request_id, principal: str | None) -> str:
     pre-flight EXPLAIN at submit time. The comment then says `req_id=none`.
     """
     rid = _clean(request_id) if request_id is not None else "none"
-    return (f"/* QueryHub ({_clean(origins.normalize(origin))}) "
+    return (f"/* queryhub ({_clean(origins.normalize(origin))}) "
             f"req_id={rid} by={_clean(_who(principal))} */")
 
 

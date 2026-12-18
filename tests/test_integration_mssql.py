@@ -340,7 +340,7 @@ def test_a_trusted_certificate_still_gives_an_encrypted_connection(server):
             "FROM sys.dm_exec_connections c "
             "JOIN sys.dm_exec_sessions s ON s.session_id = c.session_id "
             "WHERE c.session_id = ?", session_id)
-        assert tuple(server.cursor.fetchone()) == ("TRUE", "QueryHub", LOGIN_PREFIX + "ro")
+        assert tuple(server.cursor.fetchone()) == ("TRUE", "queryhub", LOGIN_PREFIX + "ro")
     finally:
         conn.close()
 
@@ -668,19 +668,19 @@ def test_the_audit_comment_reaches_the_server_in_front_of_a_query(
     assert _csv_rows(result.csv_path) == [["n"], ["1"]]
     marker = f"req_id={request['id']} "
     texts = _batches_with(server, marker)
-    assert any(t.startswith(f"/* QueryHub (slack) {marker}by=jordan.ray@example.com */ "
+    assert any(t.startswith(f"/* queryhub (slack) {marker}by=jordan.ray@example.com */ "
                             "SELECT COUNT(*) AS n FROM dbo.people") for t in texts), texts
 
 
 def test_a_comment_in_the_same_batch_goes_into_the_procedure_text(server):
     """Why a module statement gets the comment in its own batch: SQL Server
     keeps the whole batch, comment included, as the module's definition."""
-    server.execute("/* QueryHub (slack) req_id=1 by=x */ "
+    server.execute("/* queryhub (slack) req_id=1 by=x */ "
                    "CREATE PROCEDURE dbo.same_batch AS SELECT 1 AS a")
     (definition,) = server.query(
         "SELECT definition FROM sys.sql_modules "
         "WHERE object_id = OBJECT_ID(N'dbo.same_batch')")[0]
-    assert definition.startswith("/* QueryHub")
+    assert definition.startswith("/* queryhub")
 
 
 def test_a_view_gets_the_audit_comment_in_its_own_batch(
@@ -924,7 +924,7 @@ def test_an_exec_that_fails_rolls_back_its_write(server, exec_procs, monkeypatch
 # --- super-admin elevation: EXECUTE AS LOGIN and KILL -------------------------
 
 
-SUPER_LOGIN = LOGIN_PREFIX + "superadmin"
+SUPER_LOGIN = LOGIN_PREFIX + "admin"
 
 
 @pytest.fixture

@@ -1188,8 +1188,11 @@ def _run(request: dict, client: WebClient) -> None:
             return
 
         if target.engine == "clickhouse":
+            # A super-admin's DDL-tier run enters the role in `super_ddl_role`
+            # with SET ROLE, as the PostgreSQL path does.
             _run_clickhouse(client, request, target, report, db_user, password,
-                            timeout_sec, max_rows, max_csv_bytes, unmask=unmask)
+                            timeout_sec, max_rows, max_csv_bytes, unmask=unmask,
+                            role=super_role)
             return
 
         # The request id and the requester, in front of each statement this
@@ -1832,13 +1835,15 @@ def _run_athena(client: WebClient, request: dict, target, mode: str, report,
 def _run_clickhouse(client: WebClient, request: dict, target, report,
                     db_user: str, password: str, timeout_sec: int,
                     max_rows: int, max_csv_bytes: int,
-                    unmask: bool = False) -> None:
+                    unmask: bool = False, role: str | None = None) -> None:
     """ClickHouse execution path. Reached only for a WIRED clickhouse target.
 
-    Read-only by construction: the engine's spec refuses anything but
-    SELECT/WITH at submit, and the login is readonly=1 on the server. Each
-    statement gets its own cursor -- ClickHouse runs one statement per query --
-    and the cursor sends no settings, because that login refuses every one.
+    Read-only for everyone but a super-admin: the engine's spec refuses
+    anything but SELECT/WITH at submit, and the RO login is readonly=1 on the
+    server. A super-admin's write runs at the DDL tier with the DDL login, and
+    `role` is the role it enters (`super_ddl_role`). Each statement gets its
+    own cursor -- ClickHouse runs one statement per query -- and the cursor
+    sends no settings, because the RO login refuses every one.
 
     The time limit is enforced here, not by the server (the login has none and
     may not set one): the cursor's watchdog closes the connection at the
@@ -1861,7 +1866,8 @@ def _run_clickhouse(client: WebClient, request: dict, target, report,
             target.host, target.port, request["database_name"], db_user, password,
             timeout_sec=timeout_sec, request_id=request_id,
             on_started=lambda qid: _record_execution_id(request_id, qid),
-            is_cancelled=lambda: _cancel_requested(request_id))
+            is_cancelled=lambda: _cancel_requested(request_id),
+            role=role)
         try:
             res = _execute_main_statement(
                 cur, stmt, i, request_id,
@@ -1928,7 +1934,7 @@ def _run_mssql(client: WebClient, request: dict, target, mode: str, report,
                db_user: str, password: str, timeout_sec: int,
                max_rows: int, max_csv_bytes: int,
                unmask: bool = False, force_primary: bool = False,
-               app_name: str = "QueryHub", is_cancelled=None,
+               app_name: str = "queryhub", is_cancelled=None,
                super_login: str | None = None) -> None:
     """SQL Server execution path (pyodbc). Reached only for a WIRED mssql
     target (fail-closed until then), called inside _run's try so the outer
@@ -3140,7 +3146,10 @@ def _refresh_catalog_after_ddl(request: dict) -> None:
     try:
         schema_catalog.refresh_after_ddl(
             request["id"], request.get("executed_tier"),
-            request.get("target_server_id"), request.get("database_name"))
+            request.get("target_server_id"), request.get("database_name"),
+            # The text decides what else to read: the database list after a
+            # CREATE / DROP DATABASE, other databases a ClickHouse DDL names.
+            query=request.get("query"))
     except Exception:  # noqa: BLE001 — a finished request must stay finished
         log.warning("request %s: catalog refresh after DDL not started",
                     request.get("id"))
@@ -4028,7 +4037,7 @@ def _import_run(imp: dict, client: WebClient) -> None:
             })
 
         timeout_sec = cfg.get_int("import_timeout_sec", 600)
-        app_name = f"queryhub-import id={import_id}"[:63]
+        app_name = f"queryhub:import id={import_id}"[:63]
         options = (
             f"-c statement_timeout={timeout_sec * 1000} "
             f"-c idle_in_transaction_session_timeout={(timeout_sec + 60) * 1000}"

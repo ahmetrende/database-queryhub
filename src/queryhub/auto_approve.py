@@ -74,9 +74,11 @@ def validate_scope(target_server_id: int | None,
     known = db.fetch_one(
         "SELECT count(*) FILTER (WHERE database_name = %s) AS hit, "
         "       count(*) AS total "
-        "  FROM (SELECT DISTINCT database_name FROM schema_tables "
+        "  FROM (SELECT database_name FROM schema_tables "
+        "         WHERE target_server_id = %s "
+        "        UNION SELECT database_name FROM schema_databases "
         "         WHERE target_server_id = %s) d",
-        (database_name, target_server_id))
+        (database_name, target_server_id, target_server_id))
     if not known or known["total"] == 0:
         return                      # nothing catalogued yet — cannot judge
     if known["hit"] == 0:

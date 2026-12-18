@@ -22,12 +22,16 @@ Three engines carry a spec today:
     `server.database.schema.object` (a linked server). The PG `SET LOCAL`
     tuning prelude and pre-flight EXPLAIN don't apply.
 
-  - **clickhouse** — read-only. Only SELECT/WITH are accepted (no RW/DDL
-    tier). Table functions are default-deny (only benign generators pass),
-    the dictionary and remote/file functions are blocked, and so is an
-    inline SETTINGS clause. Executes over the native protocol (9440, TLS)
-    with no settings sent, because the login it runs as is readonly=1 and
-    refuses every one (clickhouse_exec.py).
+  - **clickhouse** — read-only for everyone but a super-admin. Only
+    SELECT/WITH are accepted (no RW/DDL tier). Table functions are
+    default-deny (only benign generators pass), the dictionary and
+    remote/file functions are blocked, and so is an inline SETTINGS clause.
+    Executes over the native protocol (9440, TLS) with no settings sent,
+    because the RO login is readonly=1 and refuses every one
+    (clickhouse_exec.py). A super-admin may also run the statements in
+    `_CLICKHOUSE_SUPER_LEADING` (`super_admin_writes`). They run at the DDL
+    tier: the DDL login connects and enters the role in `super_ddl_role`
+    with SET ROLE, as the PostgreSQL path does.
 
   - **athena** — read-only, and the first engine with no host to connect
     to: a query is an API call against a workgroup, and the identity is a
@@ -124,6 +128,11 @@ class EngineSpec:
     # (with one listed exception for SQL Server system procedures). Growing
     # this set is a security decision.
     super_admin_leading: frozenset[str] = frozenset()
+    # A `read_only` engine where a super-admin may still write: the read-only
+    # gate lets the words in `super_admin_leading` through for a super-admin,
+    # and the read-only SETTINGS refusal does not apply to them. Everybody
+    # else still gets only reads.
+    super_admin_writes: bool = False
     # PG `SET LOCAL <param>` tuning prelude. False => a leading SET is
     # rejected (T-SQL SET is a different construct, not needed for /sql).
     set_local_supported: bool = True
@@ -632,10 +641,23 @@ _CLICKHOUSE_TABLE_FN_ALLOW = frozenset({
     "null", "generate_series", "generateseries",
 })
 
+# What a super-admin may run on ClickHouse besides SELECT/WITH. Each word runs
+# at the DDL tier, in the elevated role (`super_ddl_role`). Left out on purpose:
+# SET (it could change the session role), USE (each statement has its own
+# connection), BACKUP and RESTORE (they write outside the server).
+_CLICKHOUSE_SUPER_LEADING = frozenset({
+    "INSERT", "ALTER", "DELETE", "UPDATE",
+    "CREATE", "DROP", "TRUNCATE", "RENAME", "EXCHANGE", "ATTACH", "DETACH",
+    "UNDROP", "OPTIMIZE", "GRANT", "REVOKE", "SYSTEM", "KILL", "CHECK",
+    "SHOW", "DESCRIBE", "DESC", "EXISTS", "EXPLAIN",
+})
+
 CLICKHOUSE = EngineSpec(
     name="clickhouse",
     sqlglot_dialect="clickhouse",
     read_only=True,
+    super_admin_leading=_CLICKHOUSE_SUPER_LEADING,
+    super_admin_writes=True,
     blocked_functions=_CLICKHOUSE_BLOCKED,
     table_function_allowlist=_CLICKHOUSE_TABLE_FN_ALLOW,
     # No schema is off-limits. `system` and `information_schema` hold catalog

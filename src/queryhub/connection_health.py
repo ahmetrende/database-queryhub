@@ -66,7 +66,7 @@ GRACE_SEC = 1
 # The two-key form: its lock space is apart from the one-key locks that the
 # migration runner and the submit path take.
 LOCK_KEYS = (728041, 190)
-APPLICATION_NAME = "queryhub-connection-health"
+APPLICATION_NAME = "queryhub:connection-health"
 
 NO_CREDENTIALS = "This connection has no stored read-only credentials yet."
 NO_PRIMARY_CREDENTIALS = ("The primary of this replica has no stored read-only "

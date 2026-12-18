@@ -102,7 +102,7 @@ def _connect(host: str, dbname: str):
     return psycopg.connect(
         host=host, port=5432, dbname=dbname, user=WALLET_USER,
         connect_timeout=8, **cfg.target_ssl_kwargs(host),
-        application_name="queryhub-breakglass-provision",
+        application_name="queryhub:breakglass-provision",
         options="-c statement_timeout=30000",
     )
 

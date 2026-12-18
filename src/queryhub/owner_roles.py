@@ -199,7 +199,7 @@ def _connect(row: dict, dbname: str, *, read_only: bool) -> psycopg.Connection:
     conn = psycopg.connect(
         host=row["host"], port=row["port"], dbname=dbname, user=user,
         password=password, connect_timeout=10, autocommit=False,
-        application_name="queryhub-owner-role-sync",
+        application_name="queryhub:owner-role-sync",
         **cfg.target_ssl_kwargs(row["host"]))
     conn.read_only = read_only
     return conn

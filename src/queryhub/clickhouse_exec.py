@@ -69,6 +69,11 @@ def server_message(e: Exception) -> str:
     return f"Code {code}: {msg}" if code is not None else msg
 
 
+# The elevation role goes into SET ROLE as an identifier, so it must be a plain
+# name. It comes from `target_servers.super_ddl_role`, which an admin sets.
+_ROLE_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
+
+
 class ClickHouseStopped(RuntimeError):
     """The watchdog closed the connection: the deadline passed or a user
     pressed Stop. The message says which, in words a requester can act on."""
@@ -133,7 +138,10 @@ class ClickHouseCursor:
     def __init__(self, host: str, port: int, database: str | None, user: str,
                  password: str, *, timeout_sec: int = 300,
                  request_id: int | None = None, on_started=None,
-                 is_cancelled=None):
+                 is_cancelled=None, role: str | None = None):
+        if role is not None and not _ROLE_NAME_RE.fullmatch(role):
+            raise ValueError("The elevation role name is not a plain identifier.")
+        self._role = role
         self._client = client(host, port, database, user, password,
                               timeout_sec=timeout_sec,
                               client_name=f"queryhub req={request_id}")
@@ -165,6 +173,12 @@ class ClickHouseCursor:
         self._why = None
         self._start_watch()
         try:
+            if self._role is not None:
+                # Right before the statement, on the same connection. SET ROLE
+                # lasts for the session. If the driver opens a new connection,
+                # the role is gone and the statement runs with the DDL login's
+                # own grants, so a lost role fails closed.
+                self._client.execute(f"SET ROLE `{self._role}`")
             it = self._client.execute_iter(sql, with_column_types=True,
                                            query_id=self.query_id)
             columns = next(it, None) or []
@@ -301,7 +315,7 @@ def _rows(c, sql: str, params: dict | None = None) -> list[dict]:
 
 def catalog_databases(host, port, user, password, *, timeout_sec: int = 30) -> list[str]:
     c = client(host, port, "default", user, password, timeout_sec=timeout_sec,
-               client_name="queryhub-schema-snapshot")
+               client_name="queryhub:schema-snapshot")
     try:
         return [r["name"] for r in _rows(
             c, "SELECT name FROM system.databases "
@@ -321,7 +335,7 @@ def catalog_snapshot(host, port, database, user, password, *,
     the one "index" so the browser shows what a query is fast on.
     """
     c = client(host, port, database, user, password, timeout_sec=timeout_sec,
-               client_name="queryhub-schema-snapshot")
+               client_name="queryhub:schema-snapshot")
     try:
         raw = _rows(c, """
             SELECT database AS schema_name, name AS table_name, engine,
@@ -367,7 +381,7 @@ def live_columns(host, port, database, user, password, table: str, *,
     The database is a parameter that the caller fixes, so a name cannot point
     the read at another database."""
     c = client(host, port, database, user, password, timeout_sec=timeout_sec,
-               client_name="queryhub-web-columns")
+               client_name="queryhub:web-columns")
     try:
         rows = c.execute(
             "SELECT name, type FROM system.columns "
@@ -384,7 +398,7 @@ def object_ddl(host, port, database, user, password, table: str, *,
     the server's own CREATE text from system.tables. None when there is no
     such object. The caller fixes the database, as for live_columns."""
     c = client(host, port, database, user, password, timeout_sec=timeout_sec,
-               client_name="queryhub-web-ddl")
+               client_name="queryhub:web-ddl")
     try:
         rows = c.execute(
             "SELECT engine, create_table_query FROM system.tables "
@@ -410,7 +424,7 @@ def _relkind(engine: str) -> str:
 def probe(host, port, database, user, password, *, timeout_sec: int = 10) -> str | None:
     """The server version, over the same connection the executor opens."""
     c = client(host, port, database, user, password, timeout_sec=timeout_sec,
-               client_name="queryhub-connection-test")
+               client_name="queryhub:connection-test")
     try:
         rows = c.execute("SELECT version()")
         return rows[0][0] if rows else None
@@ -426,7 +440,7 @@ def kill_query(host, port, user, password, query_id: str) -> bool:
     one from the query. The watchdog in the executing process is what stops it.
     """
     c = client(host, port, "default", user, password, timeout_sec=10,
-               client_name="queryhub-cancel")
+               client_name="queryhub:cancel")
     try:
         rows = c.execute("KILL QUERY WHERE query_id = %(qid)s ASYNC",
                          {"qid": query_id})

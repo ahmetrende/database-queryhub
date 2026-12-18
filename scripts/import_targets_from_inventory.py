@@ -98,7 +98,7 @@ def _inventory_endpoints() -> list[tuple[str, list[str]]]:
         user=ENV.bot_db_user,
         password=ENV.bot_db_password,
         connect_timeout=10,
-        application_name="dba-slack-bot:bulk-import",
+        application_name="queryhub:bulk-import",
         **ENV.bot_db_ssl_kwargs(),
     ) as conn, conn.cursor() as cur:
         cur.execute(
@@ -128,7 +128,7 @@ def _inventory_servers() -> list[dict]:
         user=ENV.bot_db_user,
         password=ENV.bot_db_password,
         connect_timeout=10,
-        application_name="dba-slack-bot:bulk-import",
+        application_name="queryhub:bulk-import",
         **ENV.bot_db_ssl_kwargs(),
     ) as conn, conn.cursor() as cur:
         cur.execute(
@@ -202,9 +202,15 @@ def plan_authoritative_disables(servers: list[dict],
          is_deleted = true. The collector saw AWS delete the instance.
       B. replaced: the target's host is unknown to v_server entirely,
          but the instance identifier derived from the host (first dotted
-         segment) is alive in v_server at a DIFFERENT endpoint — the
-         identifier was re-used (e.g. a service migrated engines), so
-         the old endpoint is dead for sure.
+         segment) is alive in v_server at a DIFFERENT endpoint of the
+         SAME engine family. The identifier was re-used, so the old
+         endpoint is dead.
+
+         A live row of another engine proves nothing. The inventory keys
+         its rows on the identifier alone, across clouds, so a ClickHouse
+         service with the same name as a live RDS instance replaces the
+         RDS row. The RDS endpoint then vanishes from v_server while the
+         instance is still up. An engine with no family never matches.
 
     Plain absence from inventory stays untouched — the collector may
     simply not reach that account. Returns [{id, alias, host, reason,
@@ -229,13 +235,30 @@ def plan_authoritative_disables(servers: list[dict],
             continue  # endpoint known and alive → nothing to do
         identifier = t["host"].split(".", 1)[0]
         live = live_by_identifier.get(identifier)
-        if live is not None and live["endpoint"] != t["host"]:
+        if (live is not None and live["endpoint"] != t["host"]
+                and _same_engine(t, live)):
             plans.append({
                 "id": t["id"], "alias": t["alias"], "host": t["host"],
                 "reason": "instance identifier now lives at a different endpoint",
                 "detail": f"now at {live['endpoint']}",
             })
     return plans
+
+
+# v_server engine -> target_servers.engine. An engine not listed here has
+# no family, and rule B never fires for it.
+_ENGINE_FAMILY = {
+    "postgres": "postgres",
+    "aurora-postgresql": "postgres",
+    "sqlserver": "mssql",
+    "clickhouse": "clickhouse",
+}
+
+
+def _same_engine(target: dict, server: dict) -> bool:
+    """True when the v_server row and the target run the same engine."""
+    family = _ENGINE_FAMILY.get((server.get("engine") or "").lower())
+    return family is not None and family == (target.get("engine") or "").lower()
 
 
 def _endpoint_index(servers: list[dict]) -> dict[str, dict]:
@@ -270,7 +293,7 @@ def plan_deletion_marks(servers: list[dict],
     clears: marked targets whose endpoint is live in v_server again, because
     the instance was recreated under the same name. Clearing does not enable.
 
-    `targets` rows need id, alias, host and deleted_at. A target with no host
+    `targets` rows need id, alias, host, engine and deleted_at. A target with no host
     (an Athena archive) is not an instance and is skipped.
     """
     by_endpoint = _endpoint_index(servers)
@@ -639,7 +662,8 @@ def main() -> int:
                     "authoritative sweep this run")
     else:
         enabled_targets = db.fetch_all(
-            "SELECT id, alias, host FROM target_servers WHERE enabled = TRUE"
+            "SELECT id, alias, host, engine FROM target_servers "
+            "WHERE enabled = TRUE"
         )
         plans = plan_authoritative_disables(servers, enabled_targets)
         for p in plans:
@@ -673,7 +697,7 @@ def main() -> int:
     marked = cleared = 0
     if servers:
         marks, clears = plan_deletion_marks(servers, db.fetch_all(
-            "SELECT id, alias, host, deleted_at FROM target_servers"))
+            "SELECT id, alias, host, engine, deleted_at FROM target_servers"))
         if marks or clears:
             with db.transaction() as cur:
                 marked = sum(targets.mark_deleted_in(cur, m["id"], reason=m["reason"],

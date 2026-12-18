@@ -1942,6 +1942,58 @@ Provision the login with the optional section of `deploy/grant_mssql.sql`, on
 every replica, with the same SID. The name must be plain: letters, digits and
 underscores only.
 
+### ClickHouse: a role and SET ROLE
+
+A ClickHouse target is read-only for everyone except a super-admin. A
+super-admin may also run INSERT, ALTER, DELETE, UPDATE, CREATE, DROP,
+TRUNCATE, RENAME, EXCHANGE, ATTACH, DETACH, UNDROP, OPTIMIZE, GRANT, REVOKE,
+SYSTEM, KILL, CHECK, SHOW, DESCRIBE, EXISTS and EXPLAIN. Each one runs at the
+DDL tier. The DDL login connects, and the cursor sends `SET ROLE <role>` before
+each statement. The role is `super_ddl_role` on the target row. The
+`execution_started` audit row records it as `assumed_role`.
+
+- The role is not a default role of the DDL login. A plain DDL session does
+  not hold it.
+- If the driver opens a new connection, the role is gone. The statement then
+  runs with the DDL login's own grants and fails. It does not run with more.
+- These stay refused for everyone, super-admins included:
+  - a password in the SQL text. Use `IDENTIFIED WITH sha256_hash BY '<hex>'
+    SALT '<salt>'`, because QueryHub keeps the text in its audit trail.
+  - a `log_queries`-type setting, and a change to `system.query_log` or the
+    other server log tables.
+  - SET and USE. SET ROLE belongs to the executor.
+  - BACKUP, RESTORE and the table functions that read outside the server
+    (`s3`, `url`, `remote`, `file` and others).
+- A super-admin may give a SETTINGS clause. Everybody else may not.
+- A super-admin's query may name another database (`db.table`).
+
+Provision it once per service, in the service's SQL console:
+
+```sql
+CREATE ROLE IF NOT EXISTS queryhub_superadmin;
+-- ClickHouse Cloud: the console user has no grant option on a few system
+-- tables, so `GRANT ALL` fails. CURRENT GRANTS gives what that user holds.
+GRANT CURRENT GRANTS ON *.* TO queryhub_superadmin WITH GRANT OPTION;
+GRANT queryhub_superadmin TO queryhub_ddl;
+ALTER USER queryhub_ddl DEFAULT ROLE NONE;
+
+-- Verify: no default role, one granted role.
+SELECT name, default_roles_all, default_roles_list
+  FROM system.users WHERE name = 'queryhub_ddl';
+SELECT granted_role_name, granted_role_is_default
+  FROM system.role_grants WHERE user_name = 'queryhub_ddl';
+```
+
+Then, in the bot DB, the target row needs the DDL login and the role:
+
+```sql
+UPDATE target_servers
+   SET username_ddl = 'queryhub_ddl',
+       password_ddl_encrypted = '<Fernet ciphertext of the DDL password>',
+       super_ddl_role = 'queryhub_superadmin'
+ WHERE id = <target id> AND engine = 'clickhouse';
+```
+
 ### Once per cluster
 
 Run as an operator login that holds the platform's admin role
@@ -2069,7 +2121,8 @@ unread: the run log names it.
 - **The control-plane cluster.** `audit_log` lives there. An elevated
   session that can write it could delete its own trail. This exclusion is
   not negotiable.
-- **Non-PostgreSQL targets.** The role model is Postgres-specific.
+- **Non-PostgreSQL targets.** The PostgreSQL role script does not apply. SQL
+  Server and ClickHouse have their own sections above.
 - **Read replicas need nothing.** Roles are cluster-global, so a replica
   shows VERIFIED as soon as its primary is done. Do not write to it.
 

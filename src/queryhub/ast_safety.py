@@ -30,6 +30,7 @@ import re
 from typing import Iterable
 
 import sqlglot
+import sqlparse
 from sqlglot import exp
 
 from . import config as cfg
@@ -499,6 +500,47 @@ def sequence_write_calls(sql: str, engine: str = "postgres") -> set[str]:
     return found
 
 
+# ClickHouse keeps its metadata in these databases. A query may read them from
+# any database: they describe the server, they hold no application data.
+CLICKHOUSE_META_DATABASES = frozenset({"system", "information_schema"})
+
+
+def foreign_databases(sql: str, database: str,
+                      engine: str = "postgres") -> set[str]:
+    """The databases other than `database` that a ClickHouse query names.
+
+    On ClickHouse a two-part name (`db.table`) reads another database on the
+    same server. The grant, the auto-approve rule and the owner approval are
+    checked for the database the request names. So a two-part name to another
+    database goes around all three. The metadata databases do not count.
+
+    Other engines return an empty set: there a two-part name is
+    schema.object, and `check()` refuses a three-part name on its own.
+    A query that does not parse also returns an empty set, because `check()`
+    refuses it.
+    """
+    if engine != "clickhouse":
+        return set()
+    try:
+        statements = sqlglot.parse(sql, read=engines.spec(engine).sqlglot_dialect)
+    except Exception:
+        return set()
+    own = (database or "").lower()
+    found: set[str] = set()
+    for stmt in statements:
+        if not isinstance(stmt, exp.Expression):
+            continue
+        for tbl in stmt.find_all(exp.Table):
+            name = (tbl.db or "").strip()
+            if not name:
+                continue
+            low = name.lower()
+            if low == own or low in CLICKHOUSE_META_DATABASES:
+                continue
+            found.add(name)
+    return found
+
+
 def check(sql: str, engine: str = "postgres", unrestricted: bool = False) -> list[str]:
     """Return a list of human-facing blocker messages for the query.
     Empty list = clean. The caller appends these onto its own
@@ -520,12 +562,19 @@ def check(sql: str, engine: str = "postgres", unrestricted: bool = False) -> lis
     # SETTINGS clause and the worst function names are refused even where the
     # dialect mis-parses. Comments and string literals are blanked before it
     # looks, so it cannot fire on a note or a value.
+    # A super-admin on an engine with `super_admin_writes` may give a SETTINGS
+    # clause (a ClickHouse CREATE TABLE often has one). The function checks
+    # stay.
+    allow_settings = unrestricted and spec.super_admin_writes
     if spec.read_only:
-        lexical = _read_only_lexical_block(sql)
+        lexical = _read_only_lexical_block(sql, allow_settings=allow_settings)
         if lexical:
             return lexical
+    # sqlglot cannot parse a few ClickHouse statements a super-admin may run.
+    # The AST pass reads them in an equal form that it can parse.
+    parse_sql = _clickhouse_parse_form(sql) if allow_settings else sql
     try:
-        statements = sqlglot.parse(sql, read=dialect)
+        statements = sqlglot.parse(parse_sql, read=dialect)
     except sqlglot.errors.SqlglotError as e:
         # Fail closed: anything that doesn't parse cleanly under this engine's
         # syntax is suspicious. Most obfuscation bypasses fall here.
@@ -571,7 +620,8 @@ def check(sql: str, engine: str = "postgres", unrestricted: bool = False) -> lis
                                     block_catalog_refs=spec.block_catalog_refs,
                                     blocked_schemas=spec.blocked_schemas))
         if spec.read_only:
-            blockers.extend(_check_read_only_engine(stmt, spec))
+            blockers.extend(_check_read_only_engine(
+                stmt, spec, allow_settings=allow_settings))
     return blockers
 
 
@@ -595,10 +645,37 @@ _HIGH_SEVERITY_RE = re.compile(
     r"|addresstosymbol|demangle)\s*\(", re.IGNORECASE)
 
 
-def _read_only_lexical_block(sql: str) -> list[str]:
+# ClickHouse statements that sqlglot does not parse, and the form the AST pass
+# reads instead. KILL keeps its WHERE condition, so the function checks still
+# see it. The other three name one object and call nothing.
+_CH_KILL_RE = re.compile(
+    r"^\s*KILL\s+(?:QUERY|MUTATION)\s+(?:ON\s+CLUSTER\s+\S+\s+)?WHERE\s+(?P<cond>.*?)"
+    r"(?:\s+(?:SYNC|ASYNC|TEST))?\s*;?\s*$", re.IGNORECASE | re.DOTALL)
+_CH_NAME_ONLY_RE = re.compile(
+    r"^\s*(?:EXISTS|CHECK\s+TABLE|UNDROP\s+TABLE)\s+[\w.`\"]+(?:\s+[\w.`\"' ]*)?;?\s*$",
+    re.IGNORECASE | re.DOTALL)
+
+
+def _clickhouse_parse_form(sql: str) -> str:
+    """`sql` with each statement that sqlglot cannot parse replaced by an
+    equal form for the AST pass. Never executed: query_safety keeps the text
+    that runs."""
+    out = []
+    for stmt in sqlparse.split(sql):
+        m = _CH_KILL_RE.match(stmt)
+        if m:
+            out.append(f"SELECT 1 FROM system.processes WHERE {m.group('cond')}")
+        elif _CH_NAME_ONLY_RE.match(stmt):
+            out.append("SELECT 1")
+        else:
+            out.append(stmt.strip().rstrip(";"))
+    return ";\n".join(s for s in out if s.strip())
+
+
+def _read_only_lexical_block(sql: str, *, allow_settings: bool = False) -> list[str]:
     from .query_safety import code_text
     text = code_text(sql)
-    if _SETTINGS_RE.search(text):
+    if not allow_settings and _SETTINGS_RE.search(text):
         return ["An inline SETTINGS clause is not allowed on a read-only "
                 "target. A query-level setting could relax the target's limits."]
     m = _HIGH_SEVERITY_RE.search(text)
@@ -609,7 +686,8 @@ def _read_only_lexical_block(sql: str) -> list[str]:
     return []
 
 
-def _check_read_only_engine(stmt: exp.Expression, spec) -> list[str]:
+def _check_read_only_engine(stmt: exp.Expression, spec, *,
+                            allow_settings: bool = False) -> list[str]:
     """What a read-only engine adds to the shared checks.
 
     * Table functions are DEFAULT-DENY: only the benign generators on
@@ -635,8 +713,8 @@ def _check_read_only_engine(stmt: exp.Expression, spec) -> list[str]:
         if name.startswith("dictget"):
             out.append(f"`{name}` reads a dictionary, which is blocked on a "
                        f"read-only target.")
-    if any(node.args.get("settings") for node in stmt.walk()
-           if isinstance(node, exp.Expression)):
+    if not allow_settings and any(node.args.get("settings") for node in stmt.walk()
+                                  if isinstance(node, exp.Expression)):
         out.append("An inline SETTINGS clause is not allowed on a read-only "
                    "target. A query-level setting could relax the target's "
                    "limits.")
