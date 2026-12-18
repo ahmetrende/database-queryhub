@@ -197,7 +197,7 @@ def _connect(target, password: str | None, database: str):
         password=password,
         connect_timeout=8,
         **cfg.target_ssl_kwargs(target.host),
-        application_name="queryhub-schema-snapshot",
+        application_name="queryhub:schema-snapshot",
         options="-c statement_timeout=60000 -c default_transaction_read_only=on",
     )
 
@@ -536,6 +536,12 @@ def snapshot_database(target, password: str | None,
     scans = _object_scans(target, password, database)
 
     with db.transaction() as cur:
+        # One row per database read, so a database with no table still shows
+        # in the tree (migration 233).
+        cur.execute(
+            "INSERT INTO schema_databases (target_server_id, database_name) "
+            "VALUES (%s, %s) ON CONFLICT (target_server_id, database_name) "
+            "DO UPDATE SET snapshot_at = now()", (target.id, database))
         id_by_key = _sync_tables(cur, target.id, database, tables)
         col_rows = [
             (
@@ -569,10 +575,11 @@ def snapshot_database(target, password: str | None,
 # target, with the RO credential, in a daemon thread. It never blocks the run
 # and never raises into it.
 
-# Engines that this refresh does not read. The hourly run leaves ClickHouse out:
-# a read wakes an idle service and bills compute. ClickHouse is read-only in
-# QueryHub, so a DDL request cannot reach it anyway.
-_NO_REFRESH_AFTER_DDL_ENGINES = frozenset({"clickhouse"})
+# Engines that this refresh does not read. None today. The hourly run leaves
+# ClickHouse out because a read wakes an idle service and bills compute. A DDL
+# request on ClickHouse (a super-admin's) has just woken the service, so a read
+# right after it costs nothing extra.
+_NO_REFRESH_AFTER_DDL_ENGINES: frozenset[str] = frozenset()
 
 # (target id, database) pairs with a refresh in progress in this process.
 _refresh_lock = threading.Lock()
@@ -598,9 +605,31 @@ def _ro_password(target_id: int) -> str | None:
     return None if password == "PASSWORD_NOT_SET" else password
 
 
+# A statement that adds, removes or renames a database. The refresh after it
+# also reads the database list, so the tree shows the change without a manual
+# Refresh. Matched on the text with comments and literals blanked out.
+_DATABASE_DDL_RE = re.compile(
+    r"\b(?:CREATE|DROP|RENAME|ATTACH|DETACH|UNDROP)\s+DATABASE\b"
+    r"|\bALTER\s+DATABASE\b.*?\b(?:RENAME\s+TO|MODIFY\s+NAME)\b",
+    re.IGNORECASE | re.DOTALL)
+
+
+def changes_databases(sql: str | None) -> bool:
+    """True when `sql` creates, drops or renames a database."""
+    if not sql:
+        return False
+    from .query_safety import code_text
+    import sqlparse
+    try:
+        text = "\n".join(code_text(s) for s in sqlparse.split(sql))
+    except Exception:  # noqa: BLE001 — a text it cannot read: read the list
+        return True
+    return bool(_DATABASE_DDL_RE.search(text))
+
+
 def refresh_after_ddl(request_id: int, tier: str | None,
                       target_id: int | None, database: str | None,
-                      start=None) -> bool:
+                      start=None, *, query: str | None = None) -> bool:
     """Start a catalog refresh of one (target, database) after a DDL request.
 
     Returns True when this call started a refresh. Returns False when the tier
@@ -623,7 +652,7 @@ def refresh_after_ddl(request_id: int, tier: str | None,
             _refreshing.add(key)
         try:
             (start or _start_thread)(
-                lambda: _refresh_after_ddl_worker(request_id, key),
+                lambda: _refresh_after_ddl_worker(request_id, key, query=query),
                 f"catalog-refresh-{target_id}")
         except Exception:  # noqa: BLE001 — the run must not see this
             with _refresh_lock:
@@ -637,7 +666,28 @@ def refresh_after_ddl(request_id: int, tier: str | None,
         return False
 
 
-def _refresh_after_ddl_worker(request_id: int, key: tuple[int, str]) -> None:
+def _refresh_database_list(target, password: str | None,
+                           request_id: int) -> list[str]:
+    """Read the target's database list after a DDL request that changed it.
+    Snapshot each database that is new to the catalog, and remove the ones that
+    are gone (`plan_prune` keeps its two guards). Returns the live list."""
+    # Athena has no password: its listing ignores the argument.
+    live = list_target_databases(target, password or "")
+    held = list_snapshot_databases(target.id)
+    if (target.engine or "postgres") in PRUNABLE_ENGINES:
+        gone = plan_prune(held, live)
+        if gone:
+            prune_databases(target, gone)
+    new = [d for d in live if d not in set(held)]
+    for name in new:
+        snapshot_database(target, password, name)
+    log.info("catalog refresh after DDL request %s: target %s database list, "
+             "%d new", request_id, target.id, len(new))
+    return live
+
+
+def _refresh_after_ddl_worker(request_id: int, key: tuple[int, str], *,
+                              query: str | None = None) -> None:
     """Body of the refresh thread. Logs every failure and never raises. Logs
     only ids, names and exception types: no SQL text and no credential."""
     target_id, database = key
@@ -656,6 +706,26 @@ def _refresh_after_ddl_worker(request_id: int, key: tuple[int, str]) -> None:
             log.warning("catalog refresh after DDL request %s: target %s / %s "
                         "has no RO credential, skipped",
                         request_id, target_id, database)
+            return
+        # A CREATE / DROP / RENAME DATABASE changes the list itself.
+        live = (_refresh_database_list(target, password, request_id)
+                if changes_databases(query) else None)
+        # On ClickHouse a DDL may name another database (`CREATE TABLE
+        # other.t`, a super-admin's). Read those too, if they still exist.
+        others: list[str] = []
+        if (target.engine or "postgres") == "clickhouse" and query:
+            from . import ast_safety
+            others = sorted(ast_safety.foreign_databases(query, database,
+                                                         engine="clickhouse"))
+        for name in others:
+            if live is None or name in live:
+                try:
+                    snapshot_database(target, password, name)
+                except Exception as exc:  # noqa: BLE001 — the own database still runs
+                    log.warning("catalog refresh after DDL request %s: target "
+                                "%s / %s failed: %s", request_id, target_id,
+                                name, type(exc).__name__)
+        if live is not None and database not in live:
             return
         n_tables, n_cols = snapshot_database(target, password, database)
         log.info("catalog refresh after DDL request %s: target %s / %s, "
@@ -1078,9 +1148,9 @@ def catalog_stamp(target_id: int, database: str) -> dict:
 
 
 #: Engines whose database list is a plain and complete answer, so a database
-#: that is missing from it is gone. Athena and ClickHouse are read in their own
-#: ways and are left alone.
-PRUNABLE_ENGINES = ("postgres", "mssql")
+#: that is missing from it is gone. ClickHouse lists `system.databases`, which
+#: its RO login reads whole. Athena is read in its own way and is left alone.
+PRUNABLE_ENGINES = ("postgres", "mssql", "clickhouse")
 
 
 def plan_prune(catalog_databases: list[str], live_databases: list[str]) -> list[str]:
@@ -1131,6 +1201,9 @@ def prune_databases(target, databases: list[str]) -> dict:
                     " WHERE target_server_id = %s AND database_name = ANY(%s)",
                     (target.id, list(databases)))
         cur.execute("DELETE FROM schema_objects "
+                    " WHERE target_server_id = %s AND database_name = ANY(%s)",
+                    (target.id, list(databases)))
+        cur.execute("DELETE FROM schema_databases "
                     " WHERE target_server_id = %s AND database_name = ANY(%s)",
                     (target.id, list(databases)))
         audit.log_in(cur, None, None, None, "schema_catalog_pruned",
@@ -1187,6 +1260,10 @@ def _clear_replica(replica: dict) -> dict | None:
             "   AND t.replica_of IS NOT NULL", (rid,))
         tables = cur.rowcount
         cur.execute(
+            "DELETE FROM schema_databases d USING target_servers t "
+            " WHERE d.target_server_id = t.id AND t.id = %s "
+            "   AND t.replica_of IS NOT NULL", (rid,))
+        cur.execute(
             "DELETE FROM schema_functions f USING target_servers t "
             " WHERE f.target_server_id = t.id AND t.id = %s "
             "   AND t.replica_of IS NOT NULL", (rid,))
@@ -1236,10 +1313,13 @@ def list_snapshot_databases(target_id: int) -> list[str]:
     older snapshot can never surface in a picker."""
     with db.connection() as conn, conn.cursor() as cur:
         cur.execute(
-            "SELECT DISTINCT database_name FROM schema_tables "
-            "WHERE target_server_id = %s AND database_name <> ALL(%s) "
+            "SELECT database_name FROM schema_tables "
+            " WHERE target_server_id = %s AND database_name <> ALL(%s) "
+            "UNION SELECT database_name FROM schema_databases "
+            " WHERE target_server_id = %s AND database_name <> ALL(%s) "
             "ORDER BY database_name",
-            (target_id, list(_HIDDEN_DATABASES)),
+            (target_id, list(_HIDDEN_DATABASES), target_id,
+             list(_HIDDEN_DATABASES)),
         )
         return [r["database_name"] for r in cur.fetchall()]
 

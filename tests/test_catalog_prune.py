@@ -141,7 +141,7 @@ def test_a_run_that_names_one_database_removes_nothing(refresh, monkeypatch):
     assert refresh.calls["pruned"] == []
 
 
-@pytest.mark.parametrize("engine", ["athena", "clickhouse"])
+@pytest.mark.parametrize("engine", ["athena"])
 def test_engines_that_are_read_in_their_own_way_are_left_alone(refresh, monkeypatch, engine):
     monkeypatch.setattr(refresh.schema_catalog, "list_target_databases",
                         lambda t, pw: ["a"])
@@ -169,3 +169,12 @@ def test_the_report_changes_nothing(refresh, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "example-rds: would remove old" in out and "1 database(s) would be removed" in out
     assert refresh.calls["pruned"] == [] and refresh.calls["snapshots"] == []
+
+
+def test_clickhouse_lists_system_databases_so_it_is_pruned(refresh, monkeypatch):
+    monkeypatch.setattr(refresh.schema_catalog, "list_target_databases",
+                        lambda t, pw: ["a"])
+    monkeypatch.setattr(refresh.engines, "spec",
+                        lambda e: type("S", (), {"requires_credentials": False})())
+    refresh.refresh_target(_target(engine="clickhouse"))
+    assert refresh.calls["pruned"] == [["old"]]

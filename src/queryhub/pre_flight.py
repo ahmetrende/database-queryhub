@@ -220,7 +220,7 @@ def explain(
             password=password,
             connect_timeout=2,
             **cfg.target_ssl_kwargs(target.host),
-            application_name=f"dba-slack-bot:explain target={target.alias}"[:63],
+            application_name=f"queryhub:explain target={target.alias}"[:63],
             # Tight 2s caps so the whole pre-flight fits inside Slack's
             # 3s ack() deadline on view_submission. Planner-slow queries
             # (e.g. heavily-partitioned tables) trip statement_timeout
@@ -343,7 +343,7 @@ def explain_write_estimate(
             password=password,
             connect_timeout=2,
             **cfg.target_ssl_kwargs(target.host),
-            application_name=f"dba-slack-bot:explain-write target={target.alias}"[:63],
+            application_name=f"queryhub:explain-write target={target.alias}"[:63],
             options="-c statement_timeout=2000 -c idle_in_transaction_session_timeout=3000",
         ) as conn, conn.cursor() as cur:
             # The write never executes: EXPLAIN-only plus a READ ONLY txn.
@@ -522,7 +522,7 @@ def validate_statements(
             password=password,
             connect_timeout=2,
             **cfg.target_ssl_kwargs(target.host),
-            application_name=f"dba-slack-bot:validate target={target.alias}"[:63],
+            application_name=f"queryhub:validate target={target.alias}"[:63],
             # A planned write takes a brief row-exclusive lock on its table.
             # Do not queue behind DDL for longer than a second, and do not hold
             # an idle transaction open if this process stalls.

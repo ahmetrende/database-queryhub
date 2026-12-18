@@ -26,7 +26,7 @@ from . import pii, targets
 
 log = logging.getLogger(__name__)
 
-APP_NAME = "queryhub-session-viewer"
+APP_NAME = "queryhub:session-viewer"
 TIMEOUT_SEC = 10
 MAX_SESSIONS = 500
 MAX_LOCKS = 2000

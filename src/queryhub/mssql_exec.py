@@ -233,7 +233,7 @@ def odbc_connection_string(
     encrypt: bool = True,
     trust_server_cert: bool = False,
     connect_timeout: int = _CONNECT_TIMEOUT,
-    app_name: str = "QueryHub",
+    app_name: str = "queryhub",
     application_intent: str | None = None,
     multi_subnet_failover: bool = True,
 ) -> str:
@@ -457,7 +457,7 @@ def connect(
     read_only: bool = False,
     trust_server_cert: bool | None = None,
     multi_subnet_failover: bool | None = None,
-    app_name: str = "QueryHub",
+    app_name: str = "queryhub",
 ):
     """Open a SQL Server connection (autocommit off, so the caller controls
     the transaction like the Postgres path). `timeout_sec` is the per-query

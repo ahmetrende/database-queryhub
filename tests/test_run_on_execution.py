@@ -697,7 +697,7 @@ def test_the_audit_comment_of_the_request_reaches_the_statement_path(
         return inner(cur, *a, **k)
     monkeypatch.setattr(executor, "_execute_main_statement", spy)
     _run(run_env)
-    assert seen == ["/* QueryHub (slack) req_id=1 by=ex@example.test */ "]
+    assert seen == ["/* queryhub (slack) req_id=1 by=ex@example.test */ "]
 
 
 def test_without_the_switch_the_statement_path_gets_no_comment(run_env, monkeypatch):

@@ -350,7 +350,7 @@ def _live_postgres(t, database: str, schema: str, table: str, login) -> dict:
     with psycopg.connect(
         host=t.host, port=t.port, dbname=database,
         user=user, password=password, connect_timeout=3,
-        **cfg.target_ssl_kwargs(t.host), application_name="dba-slack-bot:schema-tools",
+        **cfg.target_ssl_kwargs(t.host), application_name="queryhub:schema-tools",
         options="-c statement_timeout=5000",
     ) as cn, cn.cursor() as cur:
         cur.execute("SET TRANSACTION READ ONLY")

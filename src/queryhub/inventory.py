@@ -32,7 +32,7 @@ def list_databases_for_endpoint(endpoint: str) -> list[str]:
             user=ENV.bot_db_user,
             password=ENV.bot_db_password,
             connect_timeout=5,
-            application_name="dba-slack-bot:inventory-lookup",
+            application_name="queryhub:inventory-lookup",
             **ENV.bot_db_ssl_kwargs(),
         ) as conn, conn.cursor() as cur:
             cur.execute(

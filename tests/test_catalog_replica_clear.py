@@ -101,7 +101,8 @@ def test_a_replica_loses_its_rows_in_one_transaction_with_one_audit_row(one_tran
     cur = one_transaction["cur"]
     assert one_transaction["transactions"] == 1
     deletes = [s for s, _ in cur.sql if s.startswith("DELETE")]
-    assert [d.split()[2] for d in deletes] == ["schema_tables", "schema_functions",
+    assert [d.split()[2] for d in deletes] == ["schema_tables", "schema_databases",
+                                                "schema_functions",
                                                 "schema_partitions", "schema_objects"]
     assert len(one_transaction["audits"]) == 1
     assert one_transaction["audits"][0][0] is cur        # same transaction
@@ -118,7 +119,7 @@ def test_every_delete_names_the_replica_condition(one_transaction):
     """A wrong id must never remove the rows of a target that people can pick."""
     sc._clear_replica(REPLICA)
     deletes = [s for s, _ in one_transaction["cur"].sql if s.startswith("DELETE")]
-    assert len(deletes) == 4
+    assert len(deletes) == 5
     assert all("t.replica_of IS NOT NULL" in d for d in deletes)
 
 

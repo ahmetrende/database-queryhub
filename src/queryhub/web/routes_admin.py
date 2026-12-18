@@ -2054,6 +2054,18 @@ def admin_schema_refresh(conn: str, database: str | None = None,
                 f"'{conn}' has no database named '{database}' "
                 f"that the read-only login can open.")
         databases = [database]
+    else:
+        # A whole-connection Refresh also removes what is gone, so a dropped
+        # database leaves the tree. `plan_prune` refuses an empty listing and a
+        # plan that would remove every database.
+        if (t.engine or "postgres") in schema_catalog.PRUNABLE_ENGINES:
+            try:
+                gone = schema_catalog.plan_prune(
+                    schema_catalog.list_snapshot_databases(t.id), databases)
+                if gone:
+                    schema_catalog.prune_databases(t, gone)
+            except Exception:
+                log.exception("schema refresh: prune failed for %s", conn)
     results: dict[str, dict] = {}
     total_tables = 0
     for dbname in databases:

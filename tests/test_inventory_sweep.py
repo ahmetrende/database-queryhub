@@ -2,7 +2,8 @@
 
 Rule A: host matches a v_server row with is_deleted=true → disable.
 Rule B: host unknown to v_server BUT its identifier (first dotted
-        segment) is alive at a different endpoint → disable.
+        segment) is alive at a different endpoint of the SAME engine
+        → disable. A live row of another engine is not a replacement.
 Plain absence (collector blind spot) must stay untouched.
 """
 import importlib.util
@@ -21,13 +22,13 @@ _spec.loader.exec_module(_mod)
 plan = _mod.plan_authoritative_disables
 
 
-def _srv(ident, endpoint, deleted=False, deleted_at=None):
+def _srv(ident, endpoint, deleted=False, deleted_at=None, engine="postgres"):
     return {"db_instance_identifier": ident, "endpoint": endpoint,
-            "is_deleted": deleted, "deleted_at": deleted_at}
+            "is_deleted": deleted, "deleted_at": deleted_at, "engine": engine}
 
 
-def _tgt(tid, alias, host):
-    return {"id": tid, "alias": alias, "host": host}
+def _tgt(tid, alias, host, engine="postgres"):
+    return {"id": tid, "alias": alias, "host": host, "engine": engine}
 
 
 def test_rule_a_soft_deleted_endpoint_is_disabled():
@@ -42,14 +43,39 @@ def test_rule_a_soft_deleted_endpoint_is_disabled():
 
 def test_rule_b_identifier_reused_at_new_endpoint():
     # The old PG endpoint vanished from v_server; the identifier now
-    # lives at a ClickHouse Cloud endpoint. The stale target must go.
-    servers = [_srv("svc-b", "abc123.region.aws.clickhouse.cloud")]
+    # lives at another PG endpoint. The stale target must go.
+    servers = [_srv("svc-b", "svc-b.y.rds.example.com",
+                    engine="aurora-postgresql")]
     targets = [_tgt(2, "svc-b", "svc-b.x.rds.example.com")]
     plans = plan(servers, targets)
     assert len(plans) == 1
     assert plans[0]["id"] == 2
     assert "different endpoint" in plans[0]["reason"]
-    assert "clickhouse.cloud" in plans[0]["detail"]
+    assert "svc-b.y.rds.example.com" in plans[0]["detail"]
+
+
+def test_rule_b_ignores_a_live_row_of_another_engine():
+    # The inventory keys its rows on the identifier alone, across clouds.
+    # A ClickHouse service with the same name as a live RDS instance
+    # replaces the RDS row, so the RDS endpoint vanishes from v_server
+    # while the instance is still up. That is not a replacement.
+    servers = [_srv("svc-b", "abc123.region.aws.clickhouse.cloud",
+                    engine="clickhouse")]
+    targets = [_tgt(2, "svc-b", "svc-b.x.rds.example.com")]
+    assert plan(servers, targets) == []
+
+
+def test_rule_b_ignores_an_engine_it_cannot_map():
+    # An engine with no family (mysql here) never proves a replacement.
+    servers = [_srv("svc-b", "svc-b.y.rds.example.com", engine="mysql")]
+    targets = [_tgt(2, "svc-b", "svc-b.x.rds.example.com")]
+    assert plan(servers, targets) == []
+
+
+def test_rule_b_matches_sqlserver_to_an_mssql_target():
+    servers = [_srv("svc-m", "svc-m.y.example.com", engine="sqlserver")]
+    targets = [_tgt(3, "svc-m", "svc-m.x.example.com", engine="mssql")]
+    assert [p["id"] for p in plan(servers, targets)] == [3]
 
 
 def test_plain_absence_is_left_alone():
@@ -112,8 +138,9 @@ def test_a_live_row_wins_over_a_deleted_row_for_the_same_endpoint():
 marks_for = _mod.plan_deletion_marks
 
 
-def _t(tid, alias, host, deleted_at=None):
-    return {"id": tid, "alias": alias, "host": host, "deleted_at": deleted_at}
+def _t(tid, alias, host, deleted_at=None, engine="postgres"):
+    return {"id": tid, "alias": alias, "host": host, "deleted_at": deleted_at,
+            "engine": engine}
 
 
 def test_a_reported_deletion_is_marked_with_the_inventorys_own_date():
@@ -127,11 +154,17 @@ def test_a_reported_deletion_is_marked_with_the_inventorys_own_date():
 
 
 def test_a_replaced_endpoint_is_marked_now_and_says_where_it_went():
-    servers = [_srv("svc-b", "abc123.region.aws.clickhouse.cloud")]
+    servers = [_srv("svc-b", "svc-b.y.rds.example.com")]
     marks, _ = marks_for(servers, [_t(2, "svc-b", "svc-b.x.rds.example.com")])
     assert marks[0]["deleted_at"] is None            # None means "now"
     assert "different endpoint" in marks[0]["reason"]
-    assert "clickhouse.cloud" in marks[0]["reason"]
+    assert "svc-b.y.rds.example.com" in marks[0]["reason"]
+
+
+def test_a_live_row_of_another_engine_marks_nothing():
+    servers = [_srv("svc-b", "abc123.region.aws.clickhouse.cloud",
+                    engine="clickhouse")]
+    assert marks_for(servers, [_t(2, "svc-b", "svc-b.x.rds.example.com")]) == ([], [])
 
 
 def test_marks_do_not_care_whether_the_target_is_enabled():

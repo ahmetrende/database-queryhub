@@ -1023,7 +1023,7 @@ def table_columns(conn: str, dbname: str, table: str = "",
         with psycopg.connect(
             host=t.host, port=t.port, dbname=dbname,
             user=user, password=password, connect_timeout=3,
-            **cfg.target_ssl_kwargs(t.host), application_name="dba-slack-bot:web-columns",
+            **cfg.target_ssl_kwargs(t.host), application_name="queryhub:web-columns",
             options="-c statement_timeout=3000",
         ) as cn, cn.cursor() as cur:
             cur.execute("SET TRANSACTION READ ONLY")
@@ -1180,7 +1180,7 @@ def _read_object_ddl(t, conn: str, dbname: str, raw: str):
             with psycopg.connect(
                 host=t.host, port=t.port, dbname=dbname,
                 user=user, password=password, connect_timeout=3,
-                **cfg.target_ssl_kwargs(t.host), application_name="dba-slack-bot:web-ddl",
+                **cfg.target_ssl_kwargs(t.host), application_name="queryhub:web-ddl",
                 options="-c statement_timeout=5000",
             ) as cn, cn.cursor() as cur:
                 cur.execute("SET TRANSACTION READ ONLY")

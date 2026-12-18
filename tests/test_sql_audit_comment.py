@@ -36,17 +36,17 @@ def switch(monkeypatch):
 
 def test_the_comment_names_the_origin_the_request_and_the_email(switch):
     assert sac.comment(origin="web", request_id=5369, principal="U0AB12CD34") == (
-        "/* QueryHub (web) req_id=5369 by=jordan.ray@example.com */")
+        "/* queryhub (web) req_id=5369 by=jordan.ray@example.com */")
 
 
 def test_without_an_email_the_comment_names_the_principal_id(switch):
     assert sac.comment(origin=None, request_id=7, principal="U0XYZ") == (
-        "/* QueryHub (slack) req_id=7 by=U0XYZ */")
+        "/* queryhub (slack) req_id=7 by=U0XYZ */")
 
 
 def test_a_local_user_id_keeps_only_safe_characters(switch):
     text = sac.comment(origin="web", request_id=8, principal="local:jordan ray")
-    assert text == "/* QueryHub (web) req_id=8 by=local_jordan_ray */"
+    assert text == "/* queryhub (web) req_id=8 by=local_jordan_ray */"
 
 
 def test_a_value_cannot_close_the_comment(switch, monkeypatch):
@@ -59,7 +59,7 @@ def test_a_value_cannot_close_the_comment(switch, monkeypatch):
 
 def test_before_the_request_exists_the_comment_says_req_id_none(switch):
     assert sac.comment(origin="mcp", request_id=None, principal="U0AB12CD34") == (
-        "/* QueryHub (mcp) req_id=none by=jordan.ray@example.com */")
+        "/* queryhub (mcp) req_id=none by=jordan.ray@example.com */")
 
 
 def test_an_email_lookup_error_falls_back_to_the_principal_id(switch, monkeypatch):
@@ -67,7 +67,7 @@ def test_an_email_lookup_error_falls_back_to_the_principal_id(switch, monkeypatc
         raise RuntimeError("metadata database is down")
     monkeypatch.setattr(profile_sync, "lookup_email", boom)
     assert sac.comment(origin="slack", request_id=2, principal="U0R") == (
-        "/* QueryHub (slack) req_id=2 by=U0R */")
+        "/* queryhub (slack) req_id=2 by=U0R */")
 
 
 def test_the_switch_is_off_by_default_and_then_no_text_changes(switch):
@@ -80,7 +80,7 @@ def test_the_switch_on_gives_the_comment_and_one_space(switch, value):
     switch["value"] = value
     assert sac.for_request({"id": 41, "origin": "idp",
                             "requester_slack_id": "U0AB12CD34"}) == (
-        "/* QueryHub (idp) req_id=41 by=jordan.ray@example.com */ ")
+        "/* queryhub (idp) req_id=41 by=jordan.ray@example.com */ ")
 
 
 # --- SQL Server modules ----------------------------------------------------
@@ -129,7 +129,7 @@ def _stmt(sql, leading):
     return type("S", (), {"rewritten": sql, "leading": leading, "raw": sql})()
 
 
-TAG = "/* QueryHub (web) req_id=9 by=jordan.ray@example.com */ "
+TAG = "/* queryhub (web) req_id=9 by=jordan.ray@example.com */ "
 
 
 def test_the_executor_sends_the_statement_with_the_comment_in_front():

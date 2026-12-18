@@ -385,6 +385,20 @@ def validate_submission(
         return Rejection("database", db_scope.no_access_message(
             target.alias, database, db_scope.usable_databases(target, grant)))
 
+    # A ClickHouse query may name another database (`db.table`). The checks
+    # above and the auto-approve and owner checks below all look at
+    # `database`, so such a query would read a database that nobody checked.
+    # The requester picks that database instead.
+    # A super-admin is not held to a database grant, so the check does not
+    # apply to them: `CREATE TABLE pnl2.t` from `default` is their call.
+    foreign = (frozenset() if unrestricted else
+               ast_safety.foreign_databases(query, database, engine=target.engine))
+    if foreign:
+        return Rejection("database", (
+            f"This query reads another database ({', '.join(sorted(foreign))}). "
+            f"Pick that database for the request and write the table name "
+            f"without the database prefix."))
+
     # Does the database the requester NAMED exist on the server they named?
     #
     # Only what they typed, never the fallback: a `default_database` that is

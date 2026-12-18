@@ -964,7 +964,6 @@ function SchemaTree({ onImportData, onOpenRoles, onScriptCreate, onOpenReports, 
   const ICN_FOLDER_DEL = <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18M8 6V4a1 1 0 011-1h6a1 1 0 011 1v2M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/></svg>;
   const ICN_FOLDER_NEW = <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><path d="M12 11v6M9 14h6"/></svg>;
   const ICN_REFRESH = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12a9 9 0 11-3-6.7M21 4v5h-5"/></svg>;
-  const ICN_RELOAD = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 0115.5-6.2L21 8M21 3v5h-5M21 12a9 9 0 01-15.5 6.2L3 16M3 21v-5h5"/></svg>;
   const ICN_EYE_OFF = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M10.6 5.1A10 10 0 0112 5c6 0 10 7 10 7a17 17 0 01-3.2 4M6.6 6.6A17 17 0 002 12s4 7 10 7a9.7 9.7 0 005.4-1.6M9.9 9.9a3 3 0 004.2 4.2M3 3l18 18"/></svg>;
   const ICN_COPY = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>;
   // host:port — plus /database when the gesture started on a database row, since
@@ -1192,13 +1191,12 @@ function SchemaTree({ onImportData, onOpenRoles, onScriptCreate, onOpenReports, 
                     requires the `review` capability, so the item is hidden
                     rather than shown-and-refused. From a server row it is every
                     database on it; the database row below refreshes one. */}
-                {canRefresh && <button onClick={() => { onRefreshSchema && onRefreshSchema(menu.conn.id, null); setMenu(null); }}>
-                  {ICN_REFRESH}Refresh schema · all {(menu.conn.databases || []).length} databases
-                </button>}
-                {/* Every role: read QueryHub's copy of the catalog again.
-                    Nothing reaches the server. */}
-                {onReloadCatalog && <button onClick={() => { onReloadCatalog(menu.conn.id, null); setMenu(null); }}>
-                  {ICN_RELOAD}Reload catalog
+                {/* One "Refresh" for every role (2026-12-16). An admin's click
+                    reads the target first (`onRefreshSchema`), then the tree.
+                    Every other role reads QueryHub's copy again
+                    (`onReloadCatalog`). Nothing else reaches the server. */}
+                {(canRefresh ? onRefreshSchema : onReloadCatalog) && <button onClick={() => { (canRefresh ? onRefreshSchema : onReloadCatalog)(menu.conn.id, null); setMenu(null); }}>
+                  {ICN_REFRESH}Refresh · {qhCount((menu.conn.databases || []).length, 'database')}
                 </button>}
                 <div className="qh-ctx-sep" />
                 <button onClick={() => { toggleFav(menu.conn.id); setMenu(null); }}>
@@ -1238,11 +1236,8 @@ function SchemaTree({ onImportData, onOpenRoles, onScriptCreate, onOpenReports, 
                 {menu.c.host && <button onClick={() => { copyEndpoint(menu.c, menu.db); setMenu(null); }}>
                   {ICN_COPY}Copy endpoint
                 </button>}
-                {canRefresh && menu.db && <button onClick={() => { onRefreshSchema && onRefreshSchema(menu.c.id, menu.db.name); setMenu(null); }}>
-                  {ICN_REFRESH}Refresh schema · this database
-                </button>}
-                {onReloadCatalog && menu.db && <button onClick={() => { onReloadCatalog(menu.c.id, menu.db.name); setMenu(null); }}>
-                  {ICN_RELOAD}Reload catalog{asOf(menu.c, menu.db)}
+                {menu.db && (canRefresh ? onRefreshSchema : onReloadCatalog) && <button onClick={() => { (canRefresh ? onRefreshSchema : onReloadCatalog)(menu.c.id, menu.db.name); setMenu(null); }}>
+                  {ICN_REFRESH}Refresh{asOf(menu.c, menu.db)}
                 </button>}
                 {/* Data import into the dba schema (2026-12-10). The app passes
                     onImportData only when GET /me says canImport, and it

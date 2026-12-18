@@ -37,7 +37,7 @@ def test_connstring_app_name_is_braced():
     cs = mx.odbc_connection_string(
         "h", 1433, "d", "u", "p", app_name="queryhub req=42 by=a.b@example.com")
     assert "APP={queryhub req=42 by=a.b@example.com};" in cs
-    assert "APP={QueryHub};" in mx.odbc_connection_string("h", 1433, "d", "u", "p")
+    assert "APP={queryhub};" in mx.odbc_connection_string("h", 1433, "d", "u", "p")
 
 
 def test_connstring_trust_cert_opt_in():

@@ -130,6 +130,57 @@ def _silences_audit(sql: str) -> str | None:
     return "ALL" if _RESET_ALL_RE.search(sql) else None
 
 
+# ClickHouse: a setting that turns off the server's own query log. A user,
+# role or settings profile can carry it (`SETTINGS log_queries = 0`), and a
+# query can too. Text match, for the reason in `_silences_audit`.
+_CH_LOG_SETTING_RE = re.compile(
+    r"\b(log_queries\w*|log_query_threads|log_query_views|log_processors_profiles"
+    r"|log_profile_events)\s*=", re.IGNORECASE)
+
+# ClickHouse: a statement that deletes or changes the server's own query and
+# session logs.
+_CH_LOG_TABLE_RE = re.compile(
+    r"\b(?:DROP|TRUNCATE|ALTER|DELETE|RENAME|DETACH|EXCHANGE)\b[^;]*?"
+    r"\bsystem\s*\.\s*`?(query_log|query_thread_log|query_views_log|session_log"
+    r"|text_log|processors_profile_log)\b", re.IGNORECASE | re.DOTALL)
+
+# ClickHouse: a password in the statement text. QueryHub keeps the text in its
+# audit trail, so a CREATE USER or ALTER USER must give a hash. `IDENTIFIED BY`
+# alone means a plaintext password, and so do the `*_password` methods.
+_CH_PLAIN_PASSWORD_RE = re.compile(
+    r"\bIDENTIFIED\s+(?:WITH\s+(?:plaintext_password|sha256_password"
+    r"|double_sha1_password|bcrypt_password|scram_sha256_password)\s+)?BY\b",
+    re.IGNORECASE)
+
+
+def _clickhouse_blocker(sql: str) -> str | None:
+    """What ClickHouse refuses for every user, super-admins included.
+
+    Reads every statement, with comments and string literals blanked out. A
+    text too large for sqlparse returns None here: the parse in `analyze`
+    refuses it right after."""
+    try:
+        text = "\n".join(code_text(s) for s in sqlparse.split(sql or ""))
+    except SQLParseError:
+        return None
+    m = _CH_LOG_SETTING_RE.search(text)
+    if m:
+        return (f"Changing the `{m.group(1).lower()}` logging setting is blocked "
+                f"for every user, super-admins included. The audit trail is the "
+                f"reason to run SQL through QueryHub. If you intend this change, "
+                f"make it outside QueryHub.")
+    m = _CH_LOG_TABLE_RE.search(text)
+    if m:
+        return (f"Changing or deleting `system.{m.group(1).lower()}` is blocked "
+                f"for every user, super-admins included. That table is the "
+                f"server's own audit trail.")
+    if _CH_PLAIN_PASSWORD_RE.search(text):
+        return ("This statement puts a password in the SQL text. QueryHub keeps "
+                "the text in its audit trail. Give a hash instead: IDENTIFIED "
+                "WITH sha256_hash BY '<hex>' SALT '<salt>'.")
+    return None
+
+
 # Strict allow-list for the leading word of a non-SET statement.
 ALLOWED_LEADING = {
     # Read
@@ -573,6 +624,12 @@ def analyze(sql: str, engine: str = "postgres",
             f"that trail optional. If you intend this change, make it outside "
             f"QueryHub.")
         return report
+    spec = engines.spec(engine)
+    if spec.name == "clickhouse":
+        ch_blocker = _clickhouse_blocker(sql)
+        if ch_blocker:
+            report.blockers.append(ch_blocker)
+            return report
     # Per-engine classification. Each spec field that is None falls back to
     # the Postgres module constant below, so the postgres path is
     # byte-identical to the pre-engine code. A non-Postgres three-tier
@@ -702,7 +759,11 @@ def analyze(sql: str, engine: str = "postgres",
         # rejected BEFORE tier classification — the load-bearing guard that
         # keeps a read-only target read-only even if a write keyword slips
         # past the per-engine allow-list.
-        if read_only and upper not in _READ_ONLY_LEADING:
+        # A super-admin on an engine with `super_admin_writes` passes for the
+        # words in `super_admin_leading`, which are classified ddl below.
+        super_write = (unrestricted and spec.super_admin_writes
+                       and upper in spec.super_admin_leading)
+        if read_only and upper not in _READ_ONLY_LEADING and not super_write:
             report.blockers.append(
                 f"This target's engine is read-only. It accepts only SELECT "
                 f"and WITH queries, and this statement starts with `{leading}`."

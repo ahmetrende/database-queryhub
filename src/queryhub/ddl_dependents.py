@@ -310,7 +310,7 @@ def _read_postgres(target, database: str, objects: list[dict],
         password=password,
         connect_timeout=2,
         **cfg.target_ssl_kwargs(target.host),
-        application_name=f"dba-slack-bot:dependents target={target.alias}"[:63],
+        application_name=f"queryhub:dependents target={target.alias}"[:63],
         options="-c statement_timeout=2000 -c idle_in_transaction_session_timeout=3000",
     ) as conn, conn.cursor() as cur:
         cur.execute("SET TRANSACTION READ ONLY")
@@ -370,7 +370,7 @@ def _read_mssql(target, database: str, objects: list[dict]) -> dict | None:
     db_user, password = targets.get_credentials(target.id, "ro")
     conn = mssql_exec.connect(
         target.host, target.port, database, db_user, password,
-        timeout_sec=3, read_only=True, app_name="QueryHub dependents")
+        timeout_sec=3, read_only=True, app_name="queryhub:dependents")
     try:
         cur = conn.cursor()
         # sys.sql_expression_dependencies shows rows only to a login with

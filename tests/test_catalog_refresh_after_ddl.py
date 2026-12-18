@@ -83,12 +83,19 @@ def test_a_second_trigger_while_one_runs_does_nothing(env):
 
 
 @pytest.mark.parametrize("target", [
-    None, _target(enabled=False), _target(replica_of=3), _target(engine="clickhouse")])
+    None, _target(enabled=False), _target(replica_of=3)])
 def test_targets_the_hourly_run_skips_are_skipped(env, target):
     env["target"] = target
     assert schema_catalog.refresh_after_ddl(1, "ddl", 7, "shop", start=inline) is True
     assert env["snaps"] == []
     assert schema_catalog._refreshing == set()
+
+
+def test_a_clickhouse_target_is_refreshed_after_ddl(env):
+    """A super-admin's DDL on ClickHouse has woken the service already."""
+    env["target"] = _target(engine="clickhouse")
+    assert schema_catalog.refresh_after_ddl(1, "ddl", 7, "shop", start=inline) is True
+    assert len(env["snaps"]) == 1
 
 
 def test_no_ro_password_skips_and_logs(env, caplog):

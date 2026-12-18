@@ -61,7 +61,7 @@ def _conninfo() -> str:
     return (
         f"host={ENV.bot_db_host} port={ENV.bot_db_port} "
         f"dbname={ENV.bot_db_name} user={ENV.bot_db_user} "
-        f"application_name=dba-slack-bot"
+        f"application_name=queryhub"
     )
 
 
