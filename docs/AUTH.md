@@ -892,7 +892,15 @@ details carry `on_behalf_of_name`, `request_ref`, `idempotency_key` and
 
 A team owns a target or a database on it. The lead of that team approves the
 requests to it, from any requester, up to the fleet ceiling (default RO).
-Ownership grants no access. `src/queryhub/ownership.py` holds the rules.
+Ownership gives the owner team read access, and nothing above it. A
+trigger (migration 236) keeps one RO team grant (`owner_derived`) for each
+ownership row. A target owner gets RO on every database. A database owner
+gets RO on that database. When the ownership row goes, the trigger revokes
+only that grant. It never touches a hand-made grant. The trigger runs at
+commit, so "set the owner" keeps the grant of a team that stays owner. A
+target that had an owner keeps a revoked grant row: disable it, do not
+delete it.
+`src/queryhub/ownership.py` holds the rules.
 `src/queryhub/owner_approvers.py` turns them into approver rows.
 
 ### 11.1 The rules

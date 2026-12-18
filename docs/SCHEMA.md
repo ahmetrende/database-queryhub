@@ -248,6 +248,7 @@ The resolver decides who may run what from the tables that migrations
 | `db_role` | A database role that the session assumes after it connects. No row sets it today. |
 | `valid_from`, `valid_until` | The planned window. |
 | `revoked_at`, `revoked_by` | The unplanned end. Scope and tier are never edited in place. A change is a revoke plus a new row, so each request still points to the rule that it ran under (`requests.access_grant_id`). |
+| `owner_derived` | True on the RO team grant that ownership gives (migration 236). The owner triggers add and revoke only these rows. |
 | `mirrored_from` | The older table this row is a projection of (see [Who writes where](#who-writes-where)), or NULL when the row was written here directly. |
 | `reason`, `created_by`, `is_deleted`, `deleted_at` | Audit and soft delete. |
 

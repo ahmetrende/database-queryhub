@@ -48,6 +48,10 @@ def _wipe():
                "   OR scope_target_id = ANY(%s)", (p, t))
     db.execute("DELETE FROM target_team WHERE target_id = ANY(%s) OR team_id = ANY(%s)",
                (t, tm))
+    # Ownership gives the team an RO grant (migration 236). Its revoked row
+    # still points at the team and the target, so remove it too.
+    db.execute("DELETE FROM access_grant WHERE owner_derived "
+               "  AND (target_id = ANY(%s) OR team_id = ANY(%s))", (t, tm))
     db.execute("DELETE FROM team_member WHERE team_id = ANY(%s) OR principal_id = ANY(%s)",
                (tm, p))
     db.execute("DELETE FROM web_sessions WHERE slack_user_id = ANY(%s)",

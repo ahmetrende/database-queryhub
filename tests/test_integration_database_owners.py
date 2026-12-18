@@ -51,6 +51,10 @@ def _wipe():
                "   OR team_id = ANY(%s)", (t, tm))
     db.execute("DELETE FROM target_team WHERE target_id = ANY(%s) "
                "   OR team_id = ANY(%s)", (t, tm))
+    # Ownership gives the team an RO grant (migration 236). Its revoked row
+    # still points at the team and the target, so remove it too.
+    db.execute("DELETE FROM access_grant WHERE owner_derived "
+               "  AND (target_id = ANY(%s) OR team_id = ANY(%s))", (t, tm))
     db.execute("DELETE FROM schema_tables WHERE target_server_id = ANY(%s)", (t,))
     db.execute("DELETE FROM team_member WHERE team_id = ANY(%s)", (tm,))
     db.execute("DELETE FROM principal_identity WHERE principal_id = ANY(%s)", (p,))
@@ -170,7 +174,12 @@ def test_the_trigger_refuses_an_owner_that_has_an_override(world):
 
 def _stage_two_owners(cur, t, tm):
     """Insert two owner teams for one target with the guard trigger off. The
-    trigger is turned back on even when the insert fails."""
+    trigger is turned back on even when the insert fails.
+
+    The owner-access trigger (migration 236) is deferred, and ALTER TABLE
+    refuses a table with pending trigger events. IMMEDIATE runs it at the
+    end of the INSERT instead."""
+    cur.execute("SET CONSTRAINTS target_team_owner_access IMMEDIATE")
     cur.execute("ALTER TABLE target_team DISABLE TRIGGER target_team_guard")
     try:
         cur.execute("INSERT INTO target_team (target_id, team_id, source) "
