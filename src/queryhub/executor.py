@@ -1340,6 +1340,7 @@ def _run(request: dict, client: WebClient) -> None:
                             cur.execute(set_role)
 
                         t_start = time.monotonic()
+                        _db_clock_start(request_id)
 
                         # Prelude SET LOCAL statements (auto-rewritten to LOCAL by
                         # query_safety). Empty in the autocommit path by construction.
@@ -1393,6 +1394,7 @@ def _run(request: dict, client: WebClient) -> None:
                         if not autocommit:
                             conn.commit()
                         elapsed = time.monotonic() - t_start
+                        _db_clock_stop(request_id)
                 break
             except psycopg.OperationalError as e:
                 # Not retried when its owner asked to stop it meanwhile.
@@ -1423,6 +1425,7 @@ def _run(request: dict, client: WebClient) -> None:
                       or (not autocommit and mode in ("rw", "ddl"))))
 
     except psycopg.errors.QueryCanceled as e:
+        _db_clock_error(request_id, e)
         # A Stop (pg_cancel_backend) raises this too, and this thread sees it
         # before `cancellation.cancel` does. Without this check every Stop on
         # Postgres read as a statement timeout and had no `cancelled_running`
@@ -1460,6 +1463,7 @@ def _run(request: dict, client: WebClient) -> None:
         return
 
     except psycopg.errors.InsufficientPrivilege as e:
+        _db_clock_error(request_id, e)
         # DDL-tier requests can hit "permission denied" / "must be owner"
         # (SQLSTATE 42501) when our queryhub_ddl role lacks
         # ownership / superuser for the operation. Escalate to DBA
@@ -1480,6 +1484,9 @@ def _run(request: dict, client: WebClient) -> None:
             # hit owner-required ops). Surface as fail.
             _fail(client, request, errors.scrub(e, query=request.get("query")))
     except Exception as e:  # noqa: BLE001 — surface any exec error back to the user
+        # Stops a running clock only. The code further down keeps the error
+        # when it knows that the run itself failed (not the delivery after it).
+        _db_clock_stop(request_id)
         log.exception("Request %s failed during execution", request_id)
         # Ordering guard: a completion transaction commits 'completed' BEFORE
         # the Slack delivery / file bookkeeping that follows it. If that
@@ -1536,6 +1543,7 @@ def _run(request: dict, client: WebClient) -> None:
         if stopper is not None:
             _fail_stopped(client, request, stopper)
             return
+        _db_clock_error(request_id, e)
         if isinstance(e, psycopg.Error):
             user_msg = errors.scrub(e, query=request.get("query"))
         else:
@@ -1674,6 +1682,101 @@ def _run_notes(stmt_results: list, replica: dict | None = None) -> dict:
     return out
 
 
+#: We cut the database error text of one request to this many characters.
+_MAX_DB_ERROR_CHARS = 4000
+
+# The run on the database of each request that is running in this process:
+# request id -> {"start": datetime, "end": datetime | None, "error": str}. It is
+# kept here, not in the request dict, because some paths serialise that dict.
+# _store_db_clock writes it to the request row and removes the entry.
+_db_clock: dict[int, dict] = {}
+_db_clock_lock = threading.Lock()
+
+
+def _db_clock_start(request_id: int) -> None:
+    """The first statement is about to go to the database. A retry on another
+    node starts the clock again."""
+    with _db_clock_lock:
+        _db_clock[request_id] = {"start": datetime.now(timezone.utc),
+                                 "end": None, "error": None}
+
+
+def _db_clock_stop(request_id: int) -> None:
+    """The last statement returned, or the database raised an error. Only the
+    first stop counts."""
+    with _db_clock_lock:
+        c = _db_clock.get(request_id)
+        if c is not None and c["end"] is None:
+            c["end"] = datetime.now(timezone.utc)
+
+
+def _db_error_text(error: BaseException) -> str:
+    """The error as the database gave it, for admins: the PostgreSQL fields
+    (severity, message, detail, hint, context, SQLSTATE) when there are any,
+    else the driver's own text. Password literals are masked."""
+    diag = getattr(error, "diag", None)
+    primary = getattr(diag, "message_primary", None) if diag is not None else None
+    if primary:
+        sev = (getattr(diag, "severity_nonlocalized", None)
+               or getattr(diag, "severity", None) or "ERROR")
+        lines = [f"{sev}:  {primary}"]
+        for label, attr in (("DETAIL", "message_detail"),
+                            ("HINT", "message_hint"),
+                            ("CONTEXT", "context")):
+            value = getattr(diag, attr, None)
+            if value:
+                lines.append(f"{label}:  {value}")
+        state = getattr(diag, "sqlstate", None)
+        if state:
+            lines.append(f"SQLSTATE: {state}")
+        text = "\n".join(lines)
+    else:
+        text = f"{type(error).__name__}: {error}"
+    return query_safety.mask_password_literals(text)[:_MAX_DB_ERROR_CHARS]
+
+
+def _db_clock_error(request_id: int, error: BaseException) -> None:
+    """Stop the clock and keep the database error of a failed run. A request
+    that failed before it reached the database gets an entry with the error
+    only, and no times."""
+    try:
+        text = _db_error_text(error)
+    except Exception:   # pragma: no cover - defensive
+        log.debug("request %s: could not format the database error",
+                  request_id, exc_info=True)
+        return
+    with _db_clock_lock:
+        c = _db_clock.setdefault(request_id,
+                                 {"start": None, "end": None, "error": None})
+        if c["start"] is not None and c["end"] is None:
+            c["end"] = datetime.now(timezone.utc)
+        if c["error"] is None:
+            c["error"] = text
+
+
+def _store_db_clock(request_id: int) -> None:
+    """Write the run on the database to the request row, and forget it. A
+    clock that was started and not stopped stops now. Best effort: a lost
+    time must never change how the request ends."""
+    with _db_clock_lock:
+        c = _db_clock.pop(request_id, None)
+    if c is None:
+        return
+    end = c["end"]
+    if c["start"] is not None and end is None:
+        end = datetime.now(timezone.utc)
+    try:
+        with db.transaction() as cur:
+            cur.execute(
+                "UPDATE requests SET db_started_at = %s, db_finished_at = %s, "
+                " db_error = COALESCE(%s, db_error) WHERE id = %s",
+                (c["start"], end if c["start"] is not None else None,
+                 c["error"], request_id))
+    except Exception:
+        log.warning("request %s: could not store the database run times",
+                    request_id, exc_info=True)
+
+
 def _finalize(client: WebClient, request: dict, stmt_results: list,
               csv_paths_to_cleanup: list, *,
               max_csv_bytes: int, target, elapsed: float,
@@ -1688,6 +1791,7 @@ def _finalize(client: WebClient, request: dict, stmt_results: list,
     before this call. A size-cap hit then completes the request with a
     delivery warning instead of failing it, because the change is applied."""
     request_id = request["id"]
+    _store_db_clock(request_id)
     # Size truncation -> fail the whole request, clean every CSV.
     if any(r.truncated_size for r in stmt_results):
         for p in csv_paths_to_cleanup:
@@ -1804,6 +1908,7 @@ def _run_athena(client: WebClient, request: dict, target, mode: str, report,
     result_format = request.get("result_format") or "csv"
 
     t_start = time.monotonic()
+    _db_clock_start(request_id)
     stmt_results: list[_StmtResult] = []
     for i, stmt in enumerate(main_stmts, start=1):
         cur = athena_exec.AthenaCursor(
@@ -1826,6 +1931,7 @@ def _run_athena(client: WebClient, request: dict, target, mode: str, report,
             cur.close()
         stmt_results.append(res)
     elapsed = time.monotonic() - t_start
+    _db_clock_stop(request_id)
 
     csv_paths = [r.csv_path for r in stmt_results if r.csv_path is not None]
     _finalize(client, request, stmt_results, csv_paths,
@@ -1860,6 +1966,7 @@ def _run_clickhouse(client: WebClient, request: dict, target, report,
     audit_tag = sql_audit_comment.for_request(request)
 
     t_start = time.monotonic()
+    _db_clock_start(request_id)
     stmt_results: list[_StmtResult] = []
     for i, stmt in enumerate(main_stmts, start=1):
         cur = clickhouse_exec.ClickHouseCursor(
@@ -1887,6 +1994,7 @@ def _run_clickhouse(client: WebClient, request: dict, target, report,
             cur.close()
         stmt_results.append(res)
     elapsed = time.monotonic() - t_start
+    _db_clock_stop(request_id)
 
     csv_paths = [r.csv_path for r in stmt_results if r.csv_path is not None]
     _finalize(client, request, stmt_results, csv_paths,
@@ -2017,6 +2125,7 @@ def _run_mssql(client: WebClient, request: dict, target, mode: str, report,
     write_run = mode in ("rw", "ddl")
     try:
         t_start = time.monotonic()
+        _db_clock_start(request_id)
         if kill_spid is not None:
             # Autocommit is set before EXECUTE AS, so no statement of this
             # session runs in a transaction.
@@ -2057,6 +2166,7 @@ def _run_mssql(client: WebClient, request: dict, target, mode: str, report,
                     raise
                 conn.commit()
         elapsed = time.monotonic() - t_start
+        _db_clock_stop(request_id)
     finally:
         conn.close()
 
@@ -2210,6 +2320,8 @@ def _mssql_statements(cur, run, main_stmts, request: dict, target, mode: str,
                 exemptions=s.leading.upper() not in _MSSQL_NO_EXEMPTION,
                 **guard_kw,
             )
+        # PRINT output of this statement, before nextset() clears it.
+        _add_mssql_messages(res, cur)
         stmt_results.append(res)
         # One statement can send more than one result: read them all
         # here, before the next statement or the commit discards them.
@@ -2594,6 +2706,49 @@ def _file_size(path: Path | None) -> int:
         return 0
 
 
+# "[Microsoft][ODBC Driver 18 for SQL Server][SQL Server]" in front of a message.
+_MSSQL_MSG_PREFIX_RE = re.compile(r"^(?:\[[^\]]*\])+")
+# The native number in the state part of a message: "[01000] (5701)".
+_MSSQL_MSG_NUMBER_RE = re.compile(r"\((\d+)\)")
+# "Changed database context" and "Changed language setting": the driver's own
+# connect chatter, not the script's output.
+_MSSQL_MSG_SKIP = {5701, 5703}
+
+
+def _mssql_messages(cur) -> list[dict]:
+    """What SQL Server said since the last execute or nextset: PRINT, and
+    RAISERROR with a severity of 10 or less. pyodbc keeps them in
+    `cursor.messages` as (state, text) pairs and clears them on the next
+    execute or nextset, so read them before either. Never raises."""
+    out: list[dict] = []
+    try:
+        for item in getattr(cur, "messages", None) or []:
+            if isinstance(item, (tuple, list)) and len(item) >= 2:
+                state, text = str(item[0]), str(item[1])
+            else:
+                state, text = "", str(item)
+            m = _MSSQL_MSG_NUMBER_RE.search(state)
+            if m and int(m.group(1)) in _MSSQL_MSG_SKIP:
+                continue
+            text = _MSSQL_MSG_PREFIX_RE.sub("", text).strip()
+            if not text:
+                continue
+            out.append({"severity": "INFO",
+                        "text": query_safety.mask_password_literals(text)[:_MAX_NOTICE_CHARS]})
+    except Exception:   # pragma: no cover - defensive
+        log.debug("could not read the SQL Server messages", exc_info=True)
+    return out
+
+
+def _add_mssql_messages(res, cur) -> None:
+    """Append the messages of `cur` to the notices of `res`, up to
+    _MAX_NOTICES. A result without a notices list is left alone."""
+    notices = getattr(res, "notices", None)
+    if not isinstance(notices, list):
+        return
+    notices.extend(_mssql_messages(cur)[:max(0, _MAX_NOTICES - len(notices))])
+
+
 def _rows_affected_note(n: int) -> dict:
     """The Messages line for a row count that is not the statement's own,
     in the words SQL Server Management Studio uses."""
@@ -2652,6 +2807,8 @@ def _more_mssql_results(cur, first: _StmtResult, stmt, *, request_id: int,
     used = _file_size(first.csv_path)
     full = first.truncated_size
     while cur.nextset():
+        # PRINT output that came with this result.
+        _add_mssql_messages(first, cur)
         if cur.description is None:
             rc = cur.rowcount
             if isinstance(rc, int) and rc >= 0:
@@ -3559,6 +3716,7 @@ def _escalate_to_dba(client: WebClient, request: dict, pg_error: str) -> None:
     """Move a DDL request to 'awaiting_dba_manual'. Notifies the admin
     DMs (with [Mark completed] / [Mark failed] buttons) and the
     requester. From here, only an admin click finalizes the request."""
+    _store_db_clock(request["id"])
     with db.transaction() as cur:
         cur.execute(
             "UPDATE requests SET status = 'awaiting_dba_manual', "
@@ -3666,6 +3824,7 @@ def _fail(client: WebClient, request: dict, message: str, *,
     `stopped` is (action, actor id, actor name) for a request that was stopped
     while it ran. `cancellation` writes the same action when it marks the row
     first, so the row is written only when it is not there yet."""
+    _store_db_clock(request["id"])
     with db.transaction() as cur:
         cur.execute(
             "UPDATE requests SET status = 'failed', completed_at = NOW(), "
@@ -3731,6 +3890,7 @@ def _complete_with_delivery_warning(
     row 'completed' — never 'failed', which would imply nothing happened and
     could prompt a duplicate re-run — and warn the requester that the change
     went through but the result could not be delivered."""
+    _store_db_clock(request["id"])
     with db.transaction() as cur:
         cur.execute(
             "UPDATE requests SET status = 'completed', completed_at = NOW(), "

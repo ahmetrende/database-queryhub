@@ -2451,14 +2451,27 @@ function qhGrantEnd(grantEndsAt, now) {
 // instant in the display timezone, in the format of the Messages lines. Steps
 // that the UI does not know are dropped. No list, or an empty one, gives [].
 // The last row is the strong one. A row after the first also carries the wait
-// since the step before it.
-const QH_STEP_WORDS = { sent: 'Sent', decided: 'Decided', started: 'Started', finished: 'Finished' };
+// since the step before it (`gap`). The card does not show the wait since
+// 2026-12-18: the execution time row replaced it.
+// `started` and `finished` are the run on the database when the server has it.
+const QH_STEP_WORDS = { sent: 'Requested', decided: 'Decided', started: 'Query started', finished: 'Query finished' };
 const QH_STEP_OUTCOMES = { approved: 'Approved', denied: 'Denied', changes_requested: 'Changes requested',
-  withdrawn: 'Withdrawn', expired: 'Expired', completed: 'Completed', failed: 'Failed' };
+  withdrawn: 'Withdrawn', expired: 'Expired', completed: 'Succeeded', failed: 'Failed' };
 // The word and the colour of an outcome always go together: a chip never
-// shows state by colour alone.
-const QH_STEP_TONES = { approved: 'ok', completed: 'ok', denied: 'bad', failed: 'bad',
+// shows state by colour alone. A person's approval is neutral, so that only
+// the end of the run is green (2026-12-18). An approval by QueryHub has a
+// colour of its own (`auto`), so it never reads as the end of the run.
+const QH_STEP_TONES = { approved: 'neutral', completed: 'ok', denied: 'bad', failed: 'bad',
   changes_requested: 'warn', withdrawn: 'warn', expired: 'warn' };
+
+// The execution time on the database as HH:mm:ss.fff: 359 -> "00:00:00.359".
+// '' for a value that is missing or negative.
+function qhExecTime(ms) {
+  if (typeof ms !== 'number' || !(ms >= 0) || !isFinite(ms)) return '';
+  const t = Math.round(ms);
+  const p = (n, w) => String(n).padStart(w || 2, '0');
+  return p(Math.floor(t / 3600000)) + ':' + p(Math.floor(t / 60000) % 60) + ':' + p(Math.floor(t / 1000) % 60) + '.' + p(t % 1000, 3);
+}
 
 // A wait as short text: "52 ms", "1.4 s", "42 s", "2 min 14 s", "1 h 5 min",
 // "2 d 3 h". Milliseconds in. A negative or missing value gives ''.
@@ -2510,8 +2523,12 @@ function qhTimelineRows(timeline) {
     const word = auto ? 'Auto-approved'
       : (QH_STEP_OUTCOMES[o] || (o ? o.charAt(0).toUpperCase() + o.slice(1).replace(/_/g, ' ').toLowerCase() : ''));
     const ms = s.at ? new Date(s.at).getTime() : NaN;
-    return { key: s.step + i, step: s.step, label: QH_STEP_WORDS[s.step], outcome: word, tone: QH_STEP_TONES[o] || '',
-      by, detail: s.detail ? String(s.detail) : '',
+    // "by a DBA (Jordan Ray)" when the server says that the approver is a DBA.
+    const byText = by && !auto && s.step === 'decided' && s.role === 'dba' ? 'a DBA (' + by + ')' : by;
+    return { key: s.step + i, step: s.step, label: QH_STEP_WORDS[s.step], outcome: word,
+      tone: auto ? 'auto' : (QH_STEP_TONES[o] || ''), auto,
+      by: byText, detail: s.detail ? String(s.detail) : '',
+      execMs: s.step === 'finished' && typeof s.ms === 'number' && s.ms >= 0 ? s.ms : null,
       at: s.at || '', time: qhStepClock(s), ago: isNaN(ms) ? '' : qhAgo(s.at), ms, gap: '', gapTitle: '', strong: false };
   });
   rows.forEach((r, i) => {
@@ -2528,10 +2545,14 @@ function qhTimelineRows(timeline) {
 // step's row. The rest are the lines only Messages has: server notices,
 // warnings, errors, masking, a hand-off to a DBA. An older server tags
 // nothing, and the tab keeps its old layout (`tagged` is false).
+// A line with `db: true` is the database's own output (PostgreSQL NOTICE,
+// SQL Server PRINT). It goes to `db`, which the card shows as one block
+// (2026-12-18).
 function qhMessagesSplit(messages) {
   const list = Array.isArray(messages) ? messages : [];
   const details = {};
   const rest = [];
+  const dbLines = [];
   let tagged = false;
   list.forEach(m => {
     if (!m) return;
@@ -2540,9 +2561,10 @@ function qhMessagesSplit(messages) {
       if (m.detail) (details[m.step] = details[m.step] || []).push(String(m.text == null ? '' : m.text));
       return;
     }
+    if (m.db) { dbLines.push(String(m.text == null ? '' : m.text)); return; }
     rest.push(m);
   });
-  return { tagged, details, rest };
+  return { tagged, details, rest, db: dbLines };
 }
 
 // The number on the Messages tab. With the one list it counts only the lines
@@ -2550,7 +2572,7 @@ function qhMessagesSplit(messages) {
 function qhMessagesCount(messages, timeline) {
   const list = Array.isArray(messages) ? messages : [];
   const split = qhMessagesSplit(list);
-  return split.tagged && qhTimelineRows(timeline).length ? split.rest.length : list.length;
+  return split.tagged && qhTimelineRows(timeline).length ? split.rest.length + split.db.length : list.length;
 }
 
 // "2026-12-07" -> "7 Dec 2026". Anything else gives ''.
@@ -3412,5 +3434,5 @@ Object.assign(window, { qhFoldText, qhHistoryRunTab, qhPollDelay, QH_POLL_FAST_M
   qhPendingRequests, qhResubmitOver, qhSubmittedOf, qhResultTarget, qhTargetKey, qhFleetTabKey, qhNotifSubject, qhEndNote,
   qhBrowserNotifStored, qhBrowserNotifStore, qhRaisedLoad, qhRaisedSave, qhBrowserNotifPermission, qhBrowserNotifEnable, qhRaiseBrowserNotifs,
   QH_LONGRUN_KEY, QH_LONGRUN_CHOICES, QH_LONGRUN_DEFAULT, qhLongRunLoad, qhLongRunStore, qhLongRunNotice, qhRaiseRunNotif,
-  qhAccessSummary, qhGrantEnd, qhTimelineRows, qhTimelineTotal, qhMessagesSplit, qhMessagesCount, qhDateWords, qhStepRows, qhStepsHead, qhSpanText, qhStepClock, qhRunStartedAt, qhRunClock, QH_STEP_WORDS, QH_STEP_OUTCOMES, QH_STEP_TONES,
+  qhAccessSummary, qhGrantEnd, qhTimelineRows, qhTimelineTotal, qhMessagesSplit, qhMessagesCount, qhDateWords, qhStepRows, qhStepsHead, qhSpanText, qhExecTime, qhStepClock, qhRunStartedAt, qhRunClock, QH_STEP_WORDS, QH_STEP_OUTCOMES, QH_STEP_TONES,
 });

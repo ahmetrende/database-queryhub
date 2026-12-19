@@ -1416,7 +1416,13 @@ def query_status(request_id: int, claims: dict = Depends(deps.current_user)):
             row.get("status"), {a.get("action") for a in audit_rows}),
         # The steps that happened: sent, decided, started, finished.
         "timeline": mapping.timeline(row, audit_rows, people.display_name,
-                                     claims["sub"]),
+                                     claims["sub"], is_dba=admins.is_admin),
+        # The database error as the driver gave it, for an admin only. It
+        # can hold a row value (a unique violation's DETAIL) or a host name,
+        # so everybody else keeps the scrubbed text in `messages`.
+        "dbError": (row.get("db_error") or None)
+        if row.get("status") == "failed" and admins.is_admin(claims["sub"])
+        else None,
     }
 
 

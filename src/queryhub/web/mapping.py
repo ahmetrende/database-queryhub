@@ -1171,8 +1171,12 @@ def _run_note_messages(row: dict, when: str,
         text = note.get("text") or ""
         idx = note.get("i")
         where = f" (statement {idx})" if idx and len(stmts) > 1 else ""
+        # `db`: the database's own output. The web UI shows these lines in
+        # their own block on the request card. An older client shows them as
+        # plain lines, as before.
         out.append({"time": when,
                     "kind": "err" if sev in ("WARNING", "EXCEPTION") else "info",
+                    "db": True,
                     "text": f"{sev}{where}: {text}"})
     if notes.get("truncated"):
         out.append({"time": when, "kind": "info",
@@ -1439,9 +1443,20 @@ def status_messages(row: dict, audit_rows: list[dict] | None = None,
     return msgs
 
 
+def db_run_ms(row: dict) -> int | None:
+    """How long the query ran on the database, in milliseconds: from the first
+    statement sent to the last one returned. None for a request that has no
+    such record (older requests, or a run that never reached the database)."""
+    a, b = row.get("db_started_at"), row.get("db_finished_at")
+    if a and b and b >= a:
+        return int((b - a).total_seconds() * 1000)
+    return None
+
+
 def timeline(row: dict, audit_rows: list[dict] | None = None,
              name_of: Callable[[str], str | None] | None = None,
-             requester_slack_id: str | None = None) -> list[dict]:
+             requester_slack_id: str | None = None,
+             is_dba: Callable[[str], bool] | None = None) -> list[dict]:
     """The steps of one request: sent, decided, started, finished.
 
     A step is present when its timestamp is set, in that order. Every value is
@@ -1455,6 +1470,13 @@ def timeline(row: dict, audit_rows: list[dict] | None = None,
     `detail` is short plain text for the row, when there is one: the reason
     for an automatic approval ("super-admin access"), and for a completed run
     the statements by keyword ("4 GRANT, 2 ALTER, DO").
+
+    `started` and `finished` are the run on the database when the executor
+    recorded it (`db_started_at`, `db_finished_at`). An older request keeps
+    the executor's own times. `finished` then carries `ms`, the execution
+    time on the database, only when both database times are there.
+    `decided` carries `role: "dba"` when the approver is an admin
+    (`is_dba`), so the card can say "by a DBA (name)".
 
     The detail route serves it. The list routes do not, to keep them small."""
     def stamp(name: str, dt: datetime) -> dict:
@@ -1483,11 +1505,23 @@ def timeline(row: dict, audit_rows: list[dict] | None = None,
                                  requester_slack_id)
             if who and who != row.get("decided_by_slack_id"):
                 step["by"] = str(who)
+                decider = row.get("decided_by_slack_id")
+                try:
+                    if decider and is_dba and is_dba(decider):
+                        step["role"] = "dba"
+                except Exception:
+                    pass
         steps.append(step)
-    if row.get("executed_at"):
-        steps.append(stamp("started", row["executed_at"]))
-    if row.get("completed_at"):
-        step = stamp("finished", row["completed_at"])
+    started = row.get("db_started_at") or row.get("executed_at")
+    if started:
+        steps.append(stamp("started", started))
+    finished = ((row.get("db_finished_at") if row.get("db_started_at") else None)
+                or row.get("completed_at"))
+    if finished:
+        step = stamp("finished", finished)
+        ms = db_run_ms(row)
+        if ms is not None:
+            step["ms"] = ms
         if row.get("status") in ("completed", "failed"):
             step["outcome"] = row["status"]
         if row.get("status") == "completed":

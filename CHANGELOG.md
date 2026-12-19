@@ -11,6 +11,10 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Upgrading
 
+- **Apply migration 234 before you restart.** It adds `requests.db_started_at`,
+  `db_finished_at` and `db_error`. Older requests keep NULL and show no execution time.
+  Restart both `queryhub` and `queryhub-web`: each process runs queries and writes the
+  new columns.
 - **Apply migration 231 before you restart.** It adds the setting
   `superadmin_owner_grant_sync` (report). To run the sync every day, add
   `scripts/sync_superadmin_owner_roles.py --commit` to the host scheduler. See
@@ -53,6 +57,20 @@ frontend and the endpoints it calls are explicitly outside it.
   is off on every install, so a deploy never opens the door.
 
 ### Changed
+
+- **The request card shows the run on the database.** The steps are now Requested,
+  Decided, Query started and Query finished. The executor records the start and the end
+  of the run on the database, and the card ends with a "Query execution time" row
+  (HH:mm:ss.fff). The wait after each step and the total in the head are gone. The
+  database's own lines (PostgreSQL NOTICE, SQL Server PRINT) show in one box. An
+  automatic approval has a purple chip, and a DBA approval reads "by a DBA (name)". On a
+  failed request, an admin also sees the full database error (`dbError` of
+  `GET /api/queries/{id}`). Other users keep the scrubbed error. All API fields are
+  additive.
+
+  | Before | After |
+  |---|---|
+  | ![The Messages tab with Sent, Started and Finished and a wait after each step.](docs/whatsnew/request-card-db-time-before.png) | ![The Messages tab with Query started, Query finished, a database message box and the execution time.](docs/whatsnew/request-card-db-time-after.png) |
 
 - **The Every server grants on the Grants page are a standard table.** Each grant is a
   row with Person or team, Kind, Tier, Auto-approve, Ends and Reason columns. Every

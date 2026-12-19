@@ -2115,10 +2115,11 @@ function mockTimelineSteps(rec, s) {
     out.push(d);
     return out;
   }
-  out.push({ step: 'decided', at: at(gap), outcome: 'approved', ...(rec.auto ? {} : { by: 'dba.amara' }) });
+  out.push({ step: 'decided', at: at(gap), outcome: 'approved', ...(rec.auto ? {} : { by: 'dba.amara', role: 'dba' }) });
   out.push({ step: 'started', at: at(gap + 600) });
   if (s.status === 'done' || (s.status === 'failed' && !s.awaitingDba)) {
-    out.push({ step: 'finished', at: at(gap + 600 + (s.runMs || 800)), outcome: s.status === 'done' ? 'completed' : 'failed' });
+    out.push({ step: 'finished', at: at(gap + 600 + (s.runMs || 800)), outcome: s.status === 'done' ? 'completed' : 'failed',
+      ms: s.runMs || 800 });
   }
   return out;
 }

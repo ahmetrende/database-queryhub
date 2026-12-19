@@ -120,11 +120,11 @@ const rowsText = (ui) => ui.all('.qh-step').map(r => ['.qh-step-word', '.qh-step
 
 test('Steps lists the words and outcomes for each status', opts, () => {
   const want = {
-    pending: ['Sent'], approved: ['Sent', 'Decided Approved by Jordan Ray', 'Started'],
-    completed: ['Sent', 'Decided Approved', 'Started', 'Finished Completed'],
-    failed: ['Sent', 'Decided Approved', 'Started', 'Finished Failed'],
-    denied: ['Sent', 'Decided Denied by Jordan Ray'], changes: ['Sent', 'Decided Changes requested'],
-    withdrawn: ['Sent', 'Decided Withdrawn'], expired: ['Sent', 'Decided Expired'],
+    pending: ['Requested'], approved: ['Requested', 'Decided Approved by Jordan Ray', 'Query started'],
+    completed: ['Requested', 'Decided Approved', 'Query started', 'Query finished Succeeded'],
+    failed: ['Requested', 'Decided Approved', 'Query started', 'Query finished Failed'],
+    denied: ['Requested', 'Decided Denied by Jordan Ray'], changes: ['Requested', 'Decided Changes requested'],
+    withdrawn: ['Requested', 'Decided Withdrawn'], expired: ['Requested', 'Decided Expired'],
   };
   for (const [k, tl] of Object.entries(CASES)) {
     const ui = mount('MessagesView', () => ({ messages: MSGS, timeline: tl }));
@@ -149,7 +149,13 @@ test('by shows only when present', opts, () => {
   assert.equal(ui.all('.qh-step-by')[0].textContent, 'by Jordan Ray');
 });
 
-// ---------- the columns: clock, dot, step, what happened, wait ----------
+test('an approval by a DBA names the DBA', opts, () => {
+  const tl = [{ step: 'sent', at: T(5) }, { step: 'decided', at: T(4), outcome: 'approved', by: 'Jordan Ray', role: 'dba' }];
+  const ui = mount('MessagesView', () => ({ messages: MSGS, timeline: tl }));
+  assert.equal(ui.all('.qh-step-by')[0].textContent, 'by a DBA (Jordan Ray)');
+});
+
+// ---------- the columns: clock, dot, step, what happened ----------
 
 const CLOCK = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}$/;
 const AT0 = Date.parse('2026-10-31T02:41:30.792Z');
@@ -169,38 +175,47 @@ test('a server that sends no time gets the same layout from at', opts, () => {
   for (const t of ui.all('.qh-step-time')) assert.match(t.textContent, CLOCK);
 });
 
-test('every row has the five columns in one order', opts, () => {
+test('every row has the four columns in one order, and no wait column', opts, () => {
   const ui = mount('MessagesView', () => ({ messages: MSGS, timeline: CASES.completed }));
   for (const r of ui.all('.qh-step')) {
     assert.deepEqual([...r.children].map(c => c.className.split(' ')[0]),
-      ['qh-step-time', 'qh-step-rail', 'qh-step-word', 'qh-step-what', 'qh-step-gap']);
+      ['qh-step-time', 'qh-step-rail', 'qh-step-word', 'qh-step-what']);
   }
-});
-
-test('the wait since the step before shows on every row but the first', opts, () => {
-  const tl = [{ step: 'sent', at: stepAt(0) }, { step: 'decided', at: stepAt(134000), outcome: 'approved', by: 'Jordan Ray' },
-    { step: 'started', at: stepAt(134052) }, { step: 'finished', at: stepAt(134480), outcome: 'completed' }];
-  const ui = mount('MessagesView', () => ({ messages: MSGS, timeline: tl }));
-  const gaps = ui.all('.qh-step-gap').map(g => g.textContent);
-  assert.deepEqual(gaps, ['', '+2 min 14 s', '+52 ms', '+428 ms']);
-  assert.equal(ui.all('.qh-step-gap')[1].getAttribute('title'), 'Time since Sent');
-  assert.equal(ui.all('.qh-step-gap')[3].getAttribute('title'), 'Time since Started');
-});
-
-test('a wait that goes backwards or cannot be read shows nothing', opts, () => {
-  const tl = [{ step: 'sent', at: stepAt(5000) }, { step: 'decided', at: stepAt(0), outcome: 'approved' },
-    { step: 'started', at: 'not a time' }];
-  const ui = mount('MessagesView', () => ({ messages: MSGS, timeline: tl }));
-  assert.deepEqual(ui.all('.qh-step-gap').map(g => g.textContent), ['', '', '']);
+  assert.equal(ui.all('.qh-step-gap').length, 0);
   assert.equal(ui.all('.qh-steps-total').length, 0);
 });
 
-test('the head says how long the whole run took, from which step to which', opts, () => {
-  const tl = [{ step: 'sent', at: stepAt(0) }, { step: 'decided', at: stepAt(134000), outcome: 'approved' }];
+test('a finished run timed on the database shows the execution time', opts, () => {
+  const tl = [{ step: 'sent', at: stepAt(0) }, { step: 'decided', at: stepAt(10), outcome: 'approved' },
+    { step: 'started', at: stepAt(20) }, { step: 'finished', at: stepAt(379), outcome: 'completed', ms: 359 }];
   const ui = mount('MessagesView', () => ({ messages: MSGS, timeline: tl }));
-  assert.equal(ui.all('.qh-steps-total')[0].textContent, '2 min 14 s from Sent to Decided');
-  const one = mount('MessagesView', () => ({ messages: MSGS, timeline: CASES.pending }));
-  assert.equal(one.all('.qh-steps-total').length, 0);
+  assert.equal(ui.all('.qh-step-exec-value')[0].textContent, '00:00:00.359');
+  assert.equal(ui.all('.qh-step-exec-label')[0].textContent, 'Query execution time');
+  const old = mount('MessagesView', () => ({ messages: MSGS, timeline: CASES.completed }));
+  assert.equal(old.all('.qh-step-exec').length, 0, 'an older request has no execution time');
+});
+
+test('the execution time reads as HH:mm:ss.fff', () => {
+  const f = pure.qhExecTime;
+  const table = [[0, '00:00:00.000'], [359, '00:00:00.359'], [30002, '00:00:30.002'],
+    [3723004, '01:02:03.004'], [90000000, '25:00:00.000']];
+  for (const [ms, want] of table) assert.equal(f(ms), want, String(ms));
+  for (const bad of [-1, NaN, undefined, null, '5', Infinity]) assert.equal(f(bad), '', String(bad));
+});
+
+test('the database messages and the database error get their own blocks', opts, () => {
+  const msgs = [{ kind: 'info', time: '10:00:00', text: 'First line.', step: 'sent' },
+    { kind: 'info', time: '10:00:01', text: 'NOTICE: table "t" does not exist, skipping', db: true }];
+  const ui = mount('MessagesView', () => ({ messages: msgs, timeline: CASES.failed, dbError: 'ERROR:  boom\nSQLSTATE: 57014' }));
+  const blocks = ui.all('.qh-step-db');
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0].querySelector('.qh-step-db-head').textContent, 'Messages from the database');
+  assert.match(blocks[0].querySelector('.qh-step-db-text').textContent, /^NOTICE: table "t"/);
+  assert.ok(blocks[1].classList.contains('is-err'));
+  assert.equal(blocks[1].querySelector('.qh-step-db-text').textContent, 'ERROR:  boom\nSQLSTATE: 57014');
+  assert.equal(ui.all('.qh-msg').length, 0, 'a database line is not listed twice');
+  const none = mount('MessagesView', () => ({ messages: msgs, timeline: CASES.failed }));
+  assert.equal(none.all('.qh-step-db.is-err').length, 0, 'no error block without dbError');
 });
 
 test('the span text reads as a short phrase at every size', () => {
@@ -215,19 +230,19 @@ test('the span text reads as a short phrase at every size', () => {
 // ---------- outcome: the word, the chip colour and the last dot ----------
 
 test('each outcome has a chip with its word and its tone', opts, () => {
-  const tone = { approved: 'ok', completed: 'ok', denied: 'bad', failed: 'bad',
+  const tone = { approved: 'neutral', completed: 'ok', denied: 'bad', failed: 'bad',
     changes: 'warn', withdrawn: 'warn', expired: 'warn' };
   for (const [k, want] of Object.entries(tone)) {
     const ui = mount('MessagesView', () => ({ messages: MSGS, timeline: CASES[k] }));
     const chips = ui.all('.qh-step-outcome');
     assert.ok(chips.length >= 1, k);
-    // The last chip is the end of the request. An earlier "Approved" stays ok.
     const last = chips[chips.length - 1];
     assert.ok(last.classList.contains('tone-' + want), k + ' ' + last.textContent);
     for (const c of chips) assert.ok(c.textContent.length > 3, 'a chip has text, never colour alone');
   }
-  const failed = mount('MessagesView', () => ({ messages: MSGS, timeline: CASES.failed })).all('.qh-step-outcome');
-  assert.deepEqual(failed.map(c => c.className.split(' ').pop()), ['tone-ok', 'tone-bad']);
+  // A person's approval is neutral: only the end of the run is green.
+  const done = mount('MessagesView', () => ({ messages: MSGS, timeline: CASES.completed })).all('.qh-step-outcome');
+  assert.deepEqual(done.map(c => c.className.split(' ').pop()), ['tone-neutral', 'tone-ok']);
 });
 
 test('the last dot turns red for a refusal or a failure and amber for the rest', opts, () => {
@@ -240,11 +255,13 @@ test('the last dot turns red for a refusal or a failure and amber for the rest',
   assert.doesNotMatch(cls('pending'), /tone-/);
 });
 
-test('an approval by QueryHub reads as an auto-approval, like the Messages line', opts, () => {
-  const tl = [{ step: 'sent', at: stepAt(0) }, { step: 'decided', at: stepAt(50), outcome: 'approved', by: 'QueryHub' }];
+test('an approval by QueryHub reads as an auto-approval, in a colour of its own', opts, () => {
+  const tl = [{ step: 'sent', at: stepAt(0) }, { step: 'decided', at: stepAt(50), outcome: 'approved', by: 'QueryHub', role: 'dba' }];
   const ui = mount('MessagesView', () => ({ messages: MSGS, timeline: tl }));
-  assert.deepEqual(rowsText(ui), ['Sent', 'Decided Auto-approved by QueryHub']);
-  assert.ok(ui.all('.qh-step-outcome')[0].classList.contains('tone-ok'));
+  assert.deepEqual(rowsText(ui), ['Requested', 'Decided Auto-approved by QueryHub']);
+  const chip = ui.all('.qh-step-outcome')[0];
+  assert.ok(chip.classList.contains('tone-auto'));
+  assert.ok(!chip.classList.contains('tone-ok'), 'never the colour of Succeeded');
 });
 
 // ---------- the CSS: the traps the old rules fell into ----------
@@ -256,15 +273,12 @@ test('the Steps CSS keeps its columns together and uses real tokens', () => {
     assert.ok(m, 'no rule for ' + sel);
     return m[1];
   };
-  // A time pushed to the far edge of a wide panel was the defect.
   assert.doesNotMatch(rule('.qh-step-time'), /margin-left:\s*auto/);
-  assert.doesNotMatch(rule('.qh-step-gap'), /margin-left:\s*auto/);
-  // --qh-sans never existed: the var() fell back to the mono of the log.
   assert.doesNotMatch(html, /var\(\s*--qh-sans/);
   assert.match(rule('.qh-steps'), /font-family:\s*var\(--font-sans\)/);
   assert.match(rule('.qh-step-time'), /font-family:\s*var\(--qh-mono\)/);
-  assert.match(rule('.qh-step'), /grid-template-columns:\s*max-content 24px 72px minmax\(0, 440px\) max-content/);
-  // Every custom property the Steps rules read exists in the tokens or the page.
+  assert.match(rule('.qh-step'), /grid-template-columns:\s*max-content 24px 104px minmax\(0, 520px\);/);
+  assert.match(rule('.qh-step-exec-value'), /font-size:\s*13px/);
   const a = html.indexOf('.qh-steps {'), b = html.indexOf('/* Bell menu footer');
   const known = tokensCss() + html;
   for (const name of new Set([...html.slice(a, b).matchAll(/var\((--[a-z0-9-]+)/g)].map(m => m[1]))) {
