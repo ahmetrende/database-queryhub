@@ -56,7 +56,7 @@ def test_the_question_says_what_each_one_costs():
 
 @pytest.mark.parametrize("sql", [
     "SELECT pg_read_file('/etc/passwd')",
-    "SELECT pg_drop_replication_slot('dms_slot')",
+    "SELECT pg_create_logical_replication_slot('s', 'pgoutput')",
     "SELECT pg_reload_conf()",
     "SELECT * FROM dblink('host=x', 'select 1') AS t(a int)",
     "EXPLAIN SELECT pg_terminate_backend(1)",

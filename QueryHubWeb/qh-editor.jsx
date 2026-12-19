@@ -3521,7 +3521,9 @@ function qhLintFindings(sql, engineId) {
   if (!text.trim()) return [];
   const eng = String(engineId || 'postgres');
   const info = (typeof QH_ENGINES !== 'undefined' && QH_ENGINES[eng]) || null;
-  const readOnly = info ? !!info.readOnly : (eng === 'clickhouse' || eng === 'athena');
+  // A super-admin may write on ClickHouse (`superWrites`), so the write rules
+  // run there too. A write from anybody else is refused at submit.
+  const readOnly = info ? !!info.readOnly && !info.superWrites : eng === 'athena';
   const rules = QH_LINT_RULES.filter(r => (!r.engines || r.engines.includes(eng)) && !(r.write && readOnly));
   const all = qhSqlTokens(text);
   // Split into statements at a top-level `;`, with the depth of each token.

@@ -4476,6 +4476,17 @@ def admin_add_person(body: NewPersonIn, claims: dict = Depends(deps.current_user
             "copied": copied, "notified": bool(body.notify)}
 
 
+
+def _read_only_for(engine: str | None, is_super) -> bool:
+    """True when the engine refuses every write for this person.
+
+    `is_super` is a callable, so the super-admin lookup runs only for a
+    read-only engine that lets a super-admin write."""
+    spec = engines.spec(engine)
+    if not spec.read_only:
+        return False
+    return not (spec.super_admin_writes and is_super())
+
 @router.post("/people/{slack_id}/copy-access", status_code=201)
 def admin_copy_access(slack_id: str, body: CopyAccessIn,
                       claims: dict = Depends(deps.current_user)):
@@ -5026,8 +5037,10 @@ def _effective_access_v2(slack_id: str) -> tuple[list, list, dict | None]:
                  "allDatabases": g.get("allowed_databases") is None,
                  # Why a row reads differently from its neighbours: the
                  # engine refuses every write, or only a grant that names
-                 # this target counts here.
-                 "readOnlyEngine": bool(engines.spec(getattr(t, "engine", None)).read_only),
+                 # this target counts here. A super-admin may write on an
+                 # engine with `super_admin_writes` (ClickHouse), so the row
+                 # of a super-admin is not read-only there.
+                 "readOnlyEngine": _read_only_for(getattr(t, "engine", None), is_super),
                  "superAdminOnly": bool((flags.get(t.id) or {}).get("super_admin_only")),
                  # The tiers QueryHub holds a login for. A tier above them
                  # is refused at submit (`targets.configured_tiers`).

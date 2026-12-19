@@ -161,11 +161,14 @@ test('a rule runs only on its own engines', () => {
 });
 
 test('a write rule skips a read-only engine', () => {
-  for (const eng of ['clickhouse', 'athena']) {
-    assert.deepEqual(ids("DELETE FROM t", eng), [], eng);
-    assert.deepEqual(ids("INSERT INTO t VALUES (1)", eng), [], eng);
-  }
+  assert.deepEqual(ids("DELETE FROM t", 'athena'), []);
+  assert.deepEqual(ids("INSERT INTO t VALUES (1)", 'athena'), []);
   assert.deepEqual(ids("DELETE FROM t", 'mysql'), ['QA111'], 'an engine with no rules of its own gets the common ones');
+});
+
+test('a write rule runs on ClickHouse, where a super-admin may write', () => {
+  assert.deepEqual(ids("DELETE FROM t", 'clickhouse'), ['QA111']);
+  assert.deepEqual(ids("DELETE FROM t WHERE id = 1", 'clickhouse'), []);
 });
 
 test('each statement is read on its own', () => {
