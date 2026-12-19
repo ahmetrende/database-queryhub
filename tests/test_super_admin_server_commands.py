@@ -66,6 +66,29 @@ def test_nothing_can_hide_next_to_them(sql):
     assert _super(sql).blocked, sql
 
 
+# sqlglot 30.41 reads a postgres LOCK as a Command and does not look inside
+# it. These must stay refused on every sqlglot version, so the check runs
+# before the parser.
+@pytest.mark.parametrize("sql,word", [
+    ("LOCK TABLE (SELECT 1); SELECT 1", "LOCK"),
+    ("LOCK TABLE t, pg_read_file('x'); SELECT 1", "LOCK"),
+    ("/* note */ LOCK TABLE (SELECT pg_read_file('x')); SELECT 1", "LOCK"),
+    ("SECURITY LABEL ON TABLE t IS pg_read_file('x'); SELECT 1", "SECURITY LABEL"),
+    ("REASSIGN OWNED BY a TO pg_read_file('x')", "REASSIGN OWNED"),
+])
+def test_an_unreadable_opaque_statement_is_refused_before_the_parser(sql, word):
+    from queryhub import ast_safety
+    blockers = ast_safety._postgres_opaque_blockers(sql)
+    assert blockers and word in blockers[0], (sql, blockers)
+    assert _super(sql).blocked, sql
+
+
+def test_a_well_formed_lock_passes_the_early_check():
+    from queryhub import ast_safety
+    sql = "BEGIN; LOCK TABLE public.t IN ACCESS EXCLUSIVE MODE NOWAIT; UPDATE t SET a = 1; COMMIT"
+    assert ast_safety._postgres_opaque_blockers(sql) == []
+
+
 # --- 2. server control functions -----------------------------------------------
 
 @pytest.mark.parametrize("sql,word", [

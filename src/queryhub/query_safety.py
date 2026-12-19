@@ -285,6 +285,19 @@ _SCRIPT_AUTOCOMMIT_COST = (
     "on its own and commits it. If one statement fails, the statements before "
     "it stay committed.")
 
+# What a ClickHouse super-admin reads instead of "this engine is read-only"
+# for a statement that QueryHub does not run there.
+_CH_SUPER_MSG: dict[str, str] = {
+    "SET": ("On ClickHouse, give a setting in a SETTINGS clause at the end of "
+            "the statement, for example `SELECT ... SETTINGS max_threads = 8`."),
+    "USE": ("On ClickHouse, name the database in the table name, for example "
+            "`SELECT * FROM db.t`."),
+    "BACKUP": ("BACKUP is not available in QueryHub. Use the backups of the "
+               "ClickHouse Cloud console."),
+    "RESTORE": ("RESTORE is not available in QueryHub. Use the backups of the "
+                "ClickHouse Cloud console."),
+}
+
 _LOCK_ALONE_MSG = ("LOCK works only inside a transaction. Put it in the same "
                    "request as the statements that need the lock.")
 
@@ -762,7 +775,9 @@ def analyze(sql: str, engine: str = "postgres",
         if upper == "SET":
             if not spec.set_local_supported:
                 report.blockers.append(
-                    "SET statements are not supported on this engine."
+                    _CH_SUPER_MSG["SET"]
+                    if unrestricted and spec.name == "clickhouse"
+                    else "SET statements are not supported on this engine."
                 )
                 return report
             if seen_main:
@@ -800,6 +815,10 @@ def analyze(sql: str, engine: str = "postgres",
         # words in `super_admin_leading`, which are classified ddl below.
         super_write = (unrestricted and spec.super_admin_writes
                        and upper in spec.super_admin_leading)
+        if (read_only and unrestricted and spec.super_admin_writes
+                and upper in _CH_SUPER_MSG):
+            report.blockers.append(_CH_SUPER_MSG[upper])
+            return report
         if read_only and upper not in _READ_ONLY_LEADING and not super_write:
             report.blockers.append(
                 f"This target's engine is read-only. It accepts only SELECT "
@@ -1095,6 +1114,20 @@ def analyze(sql: str, engine: str = "postgres",
                 and _ast_module().sequence_write_calls(stmt.value, engine)):
             tier = "rw"
 
+        # A ClickHouse super-admin's table function, dictionary read or other
+        # blocked function. The read-only login lacks the grants (READ ON URL,
+        # measured 2026-12-19), so it runs at the ddl tier, in the elevated
+        # role. Object storage asks first: a key in the text stays in the audit.
+        if unrestricted and spec.name == "clickhouse" and upper != "EXPLAIN":
+            ch_calls = _ast_module().clickhouse_elevated_calls(stmt.value)
+            if ch_calls:
+                tier = "ddl"
+                storage = sorted(ch_calls & _ast_module().CH_STORAGE_FUNCS)
+                if storage:
+                    cost = _ch_storage_cost(storage)
+                    if cost not in report.confirmations:
+                        report.confirmations.append(cost)
+
         main_tier_set.add(tier)
         report.statements.append(StatementInfo(
             raw=stmt.value.strip().rstrip(";").strip(),
@@ -1167,6 +1200,14 @@ def _ast_module():
     # branches, which makes that name local to the whole function.
     from . import ast_safety  # local to keep the import boundary clean
     return ast_safety
+
+
+def _ch_storage_cost(functions: list[str]) -> str:
+    """The confirmation a ClickHouse super-admin reads before an object
+    storage or URL table function."""
+    return (f"This calls {', '.join(functions)}. QueryHub keeps the statement "
+            f"text in its audit trail. Do not put an access key in it: use a "
+            f"named collection.")
 
 
 def _session_control_cost(functions: list[str]) -> str:
