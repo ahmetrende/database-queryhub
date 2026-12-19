@@ -56,8 +56,7 @@ def test_the_question_says_what_each_one_costs():
 
 @pytest.mark.parametrize("sql", [
     "SELECT pg_read_file('/etc/passwd')",
-    "SELECT pg_create_logical_replication_slot('s', 'pgoutput')",
-    "SELECT pg_reload_conf()",
+    "SELECT pg_promote()",
     "SELECT * FROM dblink('host=x', 'select 1') AS t(a int)",
     "EXPLAIN SELECT pg_terminate_backend(1)",
 ])
@@ -130,7 +129,6 @@ def test_everyone_else_is_still_refused_search_path():
     "SET search_path = app, (SELECT 1); SELECT 1",
     "SET search_path = app, public, pg_catalog_x' ; SELECT 1",
     "SET search_path = " + ", ".join(f"s{i}" for i in range(20)) + "; SELECT 1",
-    "SET SESSION search_path = app; SELECT 1",
 ])
 def test_only_a_list_of_names_is_accepted(sql):
     assert _super(sql).blocked, sql

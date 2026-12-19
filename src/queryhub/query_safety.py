@@ -246,14 +246,47 @@ BANNED_LEADING_REASONS: dict[str, str] = {
 #                     stop being the executed text.
 #                 These stay refused for everyone, super-admin included.
 #
-# So only the capability half lifts. A super-admin who needs COPY TO a server
-# file or a CHECKPOINT is asking for something outside SQL, and that stays a
-# deliberate out-of-band act.
+# So only the capability half lifts. LOCK, CHECKPOINT and SECURITY LABEL are
+# capability refusals too, and they lift for a super-admin (operator,
+# 2026-12-19). A LOCK needs a transaction, so it must share the request with
+# the statements it protects. COPY reaches a server file or the client
+# protocol, which the executor does not speak, so it stays refused.
 #
 # The list is per engine: `engines.EngineSpec.super_admin_leading`, which
 # analyze() reads. This constant is the PostgreSQL list, kept for code that
 # imports it.
-SUPER_ADMIN_LEADING: frozenset[str] = frozenset({"DO", "CALL"})
+SUPER_ADMIN_LEADING: frozenset[str] = frozenset({"DO", "CALL", "LOCK",
+                                                 "CHECKPOINT", "SECURITY"})
+
+# Statements PostgreSQL refuses inside a transaction block. The executor runs
+# one of them alone in autocommit. A super-admin's script that holds one runs
+# in autocommit, one statement at a time. Anyone else's goes to the DBA team.
+TXN_INCOMPATIBLE_RE = re.compile(
+    r"\bCONCURRENTLY\b"
+    r"|\bVACUUM\b"
+    r"|\bCREATE\s+DATABASE\b"
+    r"|\bDROP\s+DATABASE\b"
+    r"|\bCREATE\s+TABLESPACE\b"
+    r"|\bDROP\s+TABLESPACE\b"
+    r"|\bALTER\s+SYSTEM\b",
+    re.IGNORECASE,
+)
+
+
+def is_txn_incompatible(sql: str) -> bool:
+    """True when the code of `sql` (no comments, no string literals) holds a
+    statement that cannot run in a transaction block."""
+    return bool(TXN_INCOMPATIBLE_RE.search(code_text(sql)))
+
+
+_SCRIPT_AUTOCOMMIT_COST = (
+    "This script holds a statement that cannot run in a transaction, for "
+    "example VACUUM or CREATE INDEX CONCURRENTLY. QueryHub runs each statement "
+    "on its own and commits it. If one statement fails, the statements before "
+    "it stay committed.")
+
+_LOCK_ALONE_MSG = ("LOCK works only inside a transaction. Put it in the same "
+                   "request as the statements that need the lock.")
 
 # ---------------------------------------------------------------------------
 # SQL Server: a super-admin's EXEC
@@ -794,6 +827,15 @@ def analyze(sql: str, engine: str = "postgres",
             report.blockers.append(banned_leading[upper])
             return report
 
+        # A super-admin's LOCK. Alone in a request it runs in autocommit, and
+        # PostgreSQL refuses LOCK outside a transaction block.
+        if (unrestricted and spec.name == "postgres" and upper == "LOCK"
+                and sum(1 for s in statements
+                        if (_first_word_from_statement(s) or "SET").upper()
+                        != "SET") == 1):
+            report.blockers.append(_LOCK_ALONE_MSG)
+            return report
+
         if (upper not in allowed_leading and kill_spid is None
                 and not (unrestricted and upper in super_leading)):
             report.blockers.append(
@@ -1069,6 +1111,14 @@ def analyze(sql: str, engine: str = "postgres",
         )
         return report
 
+    # A super-admin's script that holds a statement PostgreSQL refuses in a
+    # transaction block runs in autocommit, one statement at a time (operator,
+    # 2026-12-19). Nothing rolls back on a failure, so ask first.
+    mains = [st for st in report.statements if st.kind != "set"]
+    if (unrestricted and spec.name == "postgres" and len(mains) > 1
+            and any(is_txn_incompatible(st.rewritten) for st in mains)):
+        report.confirmations.append(_SCRIPT_AUTOCOMMIT_COST)
+
     if len(main_tier_set) > 1 and unrestricted:
         # A super-admin's script runs as one request at its highest tier, as it
         # would in a desktop client (operator request, 2026-09-26). The rule
@@ -1129,9 +1179,19 @@ def _session_control_cost(functions: list[str]) -> str:
         return ("This calls pg_terminate_backend. The session that it names is "
                 "disconnected, and its open transaction is rolled back. The "
                 "uncommitted data is lost.")
-    return ("This calls pg_cancel_backend. The query that runs in the session it "
-            "names is stopped. A write in progress there is rolled back, and "
-            "its data is lost.")
+    if "pg_cancel_backend" in functions:
+        return ("This calls pg_cancel_backend. The query that runs in the "
+                "session it names is stopped. A write in progress there is "
+                "rolled back, and its data is lost.")
+    if any(f.startswith("pg_create_") for f in functions):
+        return ("This creates a replication slot. The server keeps all WAL "
+                "until a reader uses the slot. An unused slot can fill the "
+                "disk. Drop the slot when you no longer need it.")
+    if "pg_reload_conf" in functions:
+        return ("This calls pg_reload_conf. The server reads its configuration "
+                "again. Every changed setting takes effect for all sessions.")
+    return ("This calls pg_rotate_logfile. The server closes the current log "
+            "file and starts a new one.")
 
 
 def required_mode(sql: str, engine: str = "postgres",
@@ -1168,6 +1228,25 @@ def required_mode(sql: str, engine: str = "postgres",
 _SET_ROLE_RE = re.compile(
     r'^\s*SET\s+(?:LOCAL\s+)?ROLE\s+(?P<role>[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")\s*$',
     re.IGNORECASE)
+
+# A super-admin's SET (2026-12-19). The value of a parameter outside the
+# allow-list is a plain value: words, numbers and quoted strings, separated by
+# commas. PostgreSQL accepts nothing else in SET, so this refuses only a typo
+# or an attempt to smuggle another statement.
+_SET_VALUE_ITEM = r"""(?:[A-Za-z0-9_.+\-:/]+|'(?:[^']|'')*'|"(?:[^"]|"")+")"""
+_SET_FREE_VALUE_RE = re.compile(
+    rf"^{_SET_VALUE_ITEM}(?:\s*,\s*{_SET_VALUE_ITEM})*$")
+_SET_FREE_VALUE_MSG = ("The value of `{param}` must be a word, a number or a "
+                       "quoted string, for example `SET {param} = 'value'`.")
+_SET_TIME_ZONE_RE = re.compile(
+    r"^SET\s+(?:LOCAL\s+)?TIME\s+ZONE\s+(?P<value>.+)$",
+    re.IGNORECASE | re.DOTALL)
+# Logging and pgaudit parameters: refused in SET for everyone, as in ALTER
+# SYSTEM / ALTER ROLE ... SET (`_silences_audit`).
+_SET_AUDIT_PARAM_RE = re.compile(
+    r"^(?:log_[a-z_]*|logging_collector|pgaudit\.[a-z_.]*)$", re.IGNORECASE)
+# Who the session is. SET ROLE has its own form above.
+_SET_IDENTITY_PARAMS = frozenset({"role", "session_authorization"})
 
 _SET_RE = re.compile(
     r"^\s*SET\s+(?:LOCAL\s+|SESSION\s+)?"
@@ -1326,8 +1405,20 @@ def _validate_set(stmt_text: str, allowed: set[str],
     `SESSION` form is rejected (we don't want session-scope changes).
 
     `unrestricted` (the super-admin path) also accepts `search_path`, with a
-    value that is only a list of schema names (operator request, 2026-09-26)."""
+    value that is only a list of schema names (operator request, 2026-09-26).
+    Since 2026-12-19 it accepts any parameter, `SET SESSION` and
+    `SET TIME ZONE` too, all rewritten to SET LOCAL. A logging or pgaudit
+    parameter stays refused for everyone (`_silences_audit`)."""
     text = _strip_sql_comments(stmt_text).strip().rstrip(";").strip()
+    if unrestricted:
+        # The rewrite to SET LOCAL below keeps it inside the one request.
+        text = re.sub(r"^SET\s+SESSION\s+", "SET ", text, count=1,
+                      flags=re.IGNORECASE)
+        tz = _SET_TIME_ZONE_RE.match(text)
+        if tz:
+            if not _SET_FREE_VALUE_RE.match(tz.group("value").strip()):
+                return False, "", _SET_FREE_VALUE_MSG.format(param="TIME ZONE")
+            return True, f"SET LOCAL TIME ZONE {tz.group('value').strip()}", ""
     if re.match(r"^\s*SET\s+SESSION\b", text, flags=re.IGNORECASE):
         return False, "", (
             "SET SESSION is not allowed. Use `SET LOCAL <param> = <value>`, "
@@ -1349,6 +1440,23 @@ def _validate_set(stmt_text: str, allowed: set[str],
 
     param = m.group("param").lower()
     search_path = unrestricted and param == "search_path"
+    if _SET_AUDIT_PARAM_RE.match(param):
+        return False, "", (
+            f"Changing the `{param}` logging setting is blocked for every user, "
+            f"super-admins included. The audit trail is the reason to run SQL "
+            f"through QueryHub. If you intend this change, make it outside "
+            f"QueryHub.")
+    if unrestricted and param not in allowed and not search_path:
+        if param in _SET_IDENTITY_PARAMS:
+            return False, "", (
+                f"SET `{param}` is not allowed. Use `SET ROLE <role>` to run "
+                f"as another role.")
+        value = text[m.end():].strip()
+        if not _SET_FREE_VALUE_RE.match(value):
+            return False, "", _SET_FREE_VALUE_MSG.format(param=param)
+        rewritten = re.sub(r"^\s*SET\s+(?!LOCAL\b)", "SET LOCAL ", text,
+                           count=1, flags=re.IGNORECASE)
+        return True, rewritten, ""
     if param not in allowed and not search_path:
         return False, "", (
             f"SET parameter `{param}` is not allowed. You can set only a small "

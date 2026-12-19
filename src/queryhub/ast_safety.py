@@ -464,8 +464,17 @@ def is_enabled(engine: str = "postgres") -> bool:
 # elevated role can signal other sessions.
 # A replication slot drop is in the same set (operator request, 2026-12-18):
 # a super-admin asks first and the elevated role runs it.
+# Server control joined on 2026-12-19 (operator: a super-admin does what a
+# desktop client does): reload the configuration, rotate the log file, create
+# a replication slot. The server still checks the elevated role's rights.
+# Still refused for everyone: file and large-object I/O (outside SQL), dblink
+# (SQL that runs on another server, outside this target's audit) and
+# pg_promote (a failover of the whole server).
 SESSION_CONTROL_FUNCS = frozenset({"pg_terminate_backend", "pg_cancel_backend",
-                                   "pg_drop_replication_slot"})
+                                   "pg_drop_replication_slot",
+                                   "pg_reload_conf", "pg_rotate_logfile",
+                                   "pg_create_logical_replication_slot",
+                                   "pg_create_physical_replication_slot"})
 
 
 def session_control_calls(sql: str, engine: str = "postgres") -> set[str]:
@@ -670,16 +679,41 @@ _PG_REASSIGN_RE = re.compile(
     re.IGNORECASE)
 
 
+# SECURITY LABEL [FOR provider] ON <object> IS '<label>' | NULL. sqlglot
+# cannot parse it. The object part holds no quote and no semicolon, so no call
+# and no second statement can hide in it.
+_PG_SECURITY_LABEL_RE = re.compile(
+    r"""^\s*SECURITY\s+LABEL\s+(?:FOR\s+(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")\s+)?"""
+    r"""ON\s+[^;']+?\s+IS\s+(?:'(?:[^']|'')*'|NULL)\s*;?\s*$""",
+    re.IGNORECASE)
+
+
+# LOCK [TABLE] [ONLY] <name>[*] [, ...] [IN <mode> MODE] [NOWAIT]. sqlglot
+# cannot parse it. Only table names and the lock mode words match.
+_PG_TABLE_NAME = r"""(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")(?:\.(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")){0,2}\s*\*?"""
+_PG_LOCK_RE = re.compile(
+    rf"^\s*LOCK\s+(?:TABLE\s+)?(?:ONLY\s+)?{_PG_TABLE_NAME}"
+    rf"(?:\s*,\s*(?:ONLY\s+)?{_PG_TABLE_NAME})*"
+    r"(?:\s+IN\s+(?:ACCESS\s+SHARE|ROW\s+SHARE|ROW\s+EXCLUSIVE"
+    r"|SHARE\s+UPDATE\s+EXCLUSIVE|SHARE\s+ROW\s+EXCLUSIVE|SHARE|EXCLUSIVE"
+    r"|ACCESS\s+EXCLUSIVE)\s+MODE)?(?:\s+NOWAIT)?\s*;?\s*$",
+    re.IGNORECASE)
+
+
 def _postgres_parse_form(sql: str) -> str:
-    """`sql` with each `REASSIGN OWNED BY <roles> TO <role>` replaced by
-    `SELECT 1` for the AST pass. Only role names match, so nothing else can
-    hide in the statement. Never executed: query_safety keeps the text that
-    runs."""
+    """`sql` with each `REASSIGN OWNED BY <roles> TO <role>`, each `LOCK` and
+    each `SECURITY LABEL` replaced by `SELECT 1` for the AST pass. Their regexes
+    leave no room for a call or a second statement. Never executed:
+    query_safety keeps the text that runs."""
     parts = sqlparse.split(sql)
-    if not any(_PG_REASSIGN_RE.match(p) for p in parts):
+
+    def opaque(p: str) -> bool:
+        return bool(_PG_REASSIGN_RE.match(p) or _PG_SECURITY_LABEL_RE.match(p)
+                    or _PG_LOCK_RE.match(p))
+
+    if not any(opaque(p) for p in parts):
         return sql
-    out = ["SELECT 1" if _PG_REASSIGN_RE.match(p) else p.strip().rstrip(";")
-           for p in parts]
+    out = ["SELECT 1" if opaque(p) else p.strip().rstrip(";") for p in parts]
     return ";\n".join(s for s in out if s.strip())
 
 

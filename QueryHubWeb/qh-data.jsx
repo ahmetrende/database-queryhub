@@ -2524,7 +2524,9 @@ function qhTimelineRows(timeline) {
       : (QH_STEP_OUTCOMES[o] || (o ? o.charAt(0).toUpperCase() + o.slice(1).replace(/_/g, ' ').toLowerCase() : ''));
     const ms = s.at ? new Date(s.at).getTime() : NaN;
     // "by a DBA (Jordan Ray)" when the server says that the approver is a DBA.
-    const byText = by && !auto && s.step === 'decided' && s.role === 'dba' ? 'a DBA (' + by + ')' : by;
+    // An automatic approval names nobody: the violet "Auto-approved" chip
+    // already says that QueryHub decided (2026-12-19, as in the IdP app).
+    const byText = auto ? '' : (by && s.step === 'decided' && s.role === 'dba' ? 'a DBA (' + by + ')' : by);
     return { key: s.step + i, step: s.step, label: QH_STEP_WORDS[s.step], outcome: word,
       tone: auto ? 'auto' : (QH_STEP_TONES[o] || ''), auto,
       by: byText, detail: s.detail ? String(s.detail) : '',

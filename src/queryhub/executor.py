@@ -703,19 +703,10 @@ def _column_types(description) -> tuple[dict, set]:
 
 # Commands Postgres refuses to run inside a transaction block. When one
 # of these is the ONLY statement we run it in autocommit mode (no txn).
-# When it appears alongside others (multi-statement, which we run in a
-# transaction for atomicity) we can't honor both, so we escalate to
-# manual DBA execution. Matched against the rewritten statement text.
-_TXN_INCOMPATIBLE_RE = re.compile(
-    r"\bCONCURRENTLY\b"
-    r"|\bVACUUM\b"
-    r"|\bCREATE\s+DATABASE\b"
-    r"|\bDROP\s+DATABASE\b"
-    r"|\bCREATE\s+TABLESPACE\b"
-    r"|\bDROP\s+TABLESPACE\b"
-    r"|\bALTER\s+SYSTEM\b",
-    re.IGNORECASE,
-)
+# A super-admin's script that holds one runs in autocommit, one statement at
+# a time. Anyone else's multi-statement request goes to manual DBA execution.
+# The pattern lives in query_safety, which asks the super-admin first.
+_TXN_INCOMPATIBLE_RE = query_safety.TXN_INCOMPATIBLE_RE
 
 
 def _is_txn_incompatible(sql: str) -> bool:
@@ -723,7 +714,48 @@ def _is_txn_incompatible(sql: str) -> bool:
     # MENTIONS one of these words escalated a read-only request to manual DBA
     # execution — request 4483 was refused because a note read
     # "CONCURRENTLY'siz unique index", i.e. explicitly without it.
-    return bool(_TXN_INCOMPATIBLE_RE.search(query_safety.code_text(sql)))
+    return query_safety.is_txn_incompatible(sql)
+
+
+def _txn_mode(main_stmts: list, prelude_stmts: list, unrestricted: bool) -> str:
+    """How a PostgreSQL request runs.
+
+    * `autocommit`: one statement and no SET prelude. CREATE INDEX
+      CONCURRENTLY and VACUUM can run, and a failure leaves nothing to roll
+      back.
+    * `transaction`: everything else, for atomicity.
+    * `script`: a super-admin's request that holds a statement PostgreSQL
+      refuses in a transaction block. It runs in autocommit, one statement at
+      a time, as in a desktop client (operator, 2026-12-19). query_safety
+      asked them first.
+    * `escalate`: the same request from anyone else. It goes to manual DBA
+      execution.
+    """
+    if len(main_stmts) == 1 and not prelude_stmts:
+        return "autocommit"
+    if not any(_is_txn_incompatible(s.rewritten) for s in main_stmts):
+        return "transaction"
+    return "script" if unrestricted else "escalate"
+
+
+def _session_set(stmt: str) -> str:
+    """`SET LOCAL x` as `SET x`. In autocommit SET LOCAL does nothing, and the
+    connection closes when the request ends, so a session SET is as short."""
+    return re.sub(r"^\s*SET\s+LOCAL\s+", "SET ", stmt, count=1, flags=re.IGNORECASE)
+
+
+def _script_note(request: dict) -> str:
+    """What a failed autocommit script already committed, or ''.
+
+    `_script_progress` is (statements done, statements in the script). The
+    executor sets it only for a super-admin's autocommit script."""
+    done, total = request.get("_script_progress") or (0, 0)
+    if not done:
+        return ""
+    ran = "Statement 1" if done == 1 else f"Statements 1-{done}"
+    verb = "stays" if done == 1 else "stay"
+    return (f"{ran} of {total} ran and {verb} committed: this script ran in "
+            f"autocommit. Statement {done + 1} failed. ")
 
 
 # Transient Slack errors on the file-upload flow. These come back as
@@ -940,9 +972,9 @@ def _run(request: dict, client: WebClient) -> None:
         #     UPDATE gets classified restricted here and dies at execution, after
         #     they already answered for it. The submit-time question would have
         #     meant nothing.
+        unrestricted = admins.is_super_admin(request["requester_slack_id"])
         report = query_safety.analyze(
-            request["query"], engine=target.engine,
-            unrestricted=admins.is_super_admin(request["requester_slack_id"]))
+            request["query"], engine=target.engine, unrestricted=unrestricted)
         if report.blocked:
             _fail(client, request, " ".join(report.blockers))
             return
@@ -1227,31 +1259,22 @@ def _run(request: dict, client: WebClient) -> None:
         prelude_stmts = [s for s in report.statements if s.kind == "set"]
         main_stmts = [s for s in report.statements if s.kind != "set"]
 
-        # A single statement with no SET prelude runs in AUTOCOMMIT mode —
-        # no surrounding transaction. This lets CREATE INDEX CONCURRENTLY,
-        # VACUUM, etc. run (they're rejected inside a transaction block),
-        # and a failure simply means the one statement didn't apply, so
-        # there's nothing to roll back. Everything else (multi-statement
-        # or with a SET prelude) runs inside a transaction for atomicity.
-        autocommit = (len(main_stmts) == 1 and not prelude_stmts)
-
-        # Transaction path can't host a txn-incompatible command. If a
-        # multi-statement request contains one, we can't both keep
-        # atomicity AND run that command — escalate to manual DBA exec.
-        if not autocommit:
-            bad = next((s for s in main_stmts
-                        if _is_txn_incompatible(s.rewritten)), None)
-            if bad is not None:
-                _escalate_to_dba(
-                    client, request,
-                    "This request has more than one statement, so QueryHub "
-                    "runs it in a transaction. One of the statements cannot "
-                    "run inside a transaction block, for example CREATE INDEX "
-                    "CONCURRENTLY or VACUUM. Submit that statement as its own "
-                    "request. Otherwise, the DBA team can run it outside "
-                    "QueryHub.",
-                )
-                return
+        # Autocommit, a transaction, a super-admin's autocommit script, or
+        # manual DBA execution: see _txn_mode.
+        txn_mode = _txn_mode(main_stmts, prelude_stmts, unrestricted)
+        autocommit = txn_mode in ("autocommit", "script")
+        script_autocommit = txn_mode == "script"
+        if txn_mode == "escalate":
+            _escalate_to_dba(
+                client, request,
+                "This request has more than one statement, so QueryHub "
+                "runs it in a transaction. One of the statements cannot "
+                "run inside a transaction block, for example CREATE INDEX "
+                "CONCURRENTLY or VACUUM. Submit that statement as its own "
+                "request. Otherwise, the DBA team can run it outside "
+                "QueryHub.",
+            )
+            return
 
         # Defense in depth: the submit path checked the default schema, but the
         # value goes into SET search_path, so check the stored value again.
@@ -1343,9 +1366,11 @@ def _run(request: dict, client: WebClient) -> None:
                         _db_clock_start(request_id)
 
                         # Prelude SET LOCAL statements (auto-rewritten to LOCAL by
-                        # query_safety). Empty in the autocommit path by construction.
+                        # query_safety). In autocommit only a super-admin's script
+                        # has them, and they run as session SETs there.
                         for s in prelude_stmts:
-                            cur.execute(audit_tag + s.rewritten)
+                            cur.execute(audit_tag + (_session_set(s.rewritten)
+                                                     if autocommit else s.rewritten))
 
                         # An EXPLAIN plan is delivered inline as a code block rather
                         # than a file — but only for a lone EXPLAIN statement, and
@@ -1359,6 +1384,11 @@ def _run(request: dict, client: WebClient) -> None:
                         stmt_results: list[_StmtResult] = []
                         notice_mark = 0
                         for i, s in enumerate(main_stmts, start=1):
+                            if script_autocommit:
+                                # Read by _fail and _escalate_to_dba when
+                                # statement i fails after the ones before it
+                                # committed.
+                                request["_script_progress"] = (i - 1, len(main_stmts))
                             res = _execute_main_statement(
                                 cur, s, i, request_id,
                                 request["wants_result"], max_rows, max_csv_bytes,
@@ -1372,9 +1402,12 @@ def _run(request: dict, client: WebClient) -> None:
                                 # In autocommit mode a mutating (RW/DDL) statement is
                                 # durable the instant it returns — mark it so a later
                                 # failure isn't reported as if nothing happened.
+                                # A script's failure must stay a failure, so it
+                                # sets the flag only after its last statement.
                                 on_committed=(
                                     (lambda: committed.__setitem__("mutation", True))
-                                    if (autocommit and mode in ("rw", "ddl")) else None
+                                    if (autocommit and not script_autocommit
+                                        and mode in ("rw", "ddl")) else None
                                 ),
                                 # Wire-level multi-command refusal (Postgres path only;
                                 # the pyodbc path has no equivalent knob).
@@ -1393,6 +1426,10 @@ def _run(request: dict, client: WebClient) -> None:
 
                         if not autocommit:
                             conn.commit()
+                        if script_autocommit:
+                            request.pop("_script_progress", None)
+                            if mode in ("rw", "ddl"):
+                                committed["mutation"] = True
                         elapsed = time.monotonic() - t_start
                         _db_clock_stop(request_id)
                 break
@@ -3716,6 +3753,7 @@ def _escalate_to_dba(client: WebClient, request: dict, pg_error: str) -> None:
     """Move a DDL request to 'awaiting_dba_manual'. Notifies the admin
     DMs (with [Mark completed] / [Mark failed] buttons) and the
     requester. From here, only an admin click finalizes the request."""
+    pg_error = _script_note(request) + pg_error
     _store_db_clock(request["id"])
     with db.transaction() as cur:
         cur.execute(
@@ -3824,6 +3862,7 @@ def _fail(client: WebClient, request: dict, message: str, *,
     `stopped` is (action, actor id, actor name) for a request that was stopped
     while it ran. `cancellation` writes the same action when it marks the row
     first, so the row is written only when it is not there yet."""
+    message = _script_note(request) + message
     _store_db_clock(request["id"])
     with db.transaction() as cur:
         cur.execute(

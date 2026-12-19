@@ -258,7 +258,7 @@ test('the last dot turns red for a refusal or a failure and amber for the rest',
 test('an approval by QueryHub reads as an auto-approval, in a colour of its own', opts, () => {
   const tl = [{ step: 'sent', at: stepAt(0) }, { step: 'decided', at: stepAt(50), outcome: 'approved', by: 'QueryHub', role: 'dba' }];
   const ui = mount('MessagesView', () => ({ messages: MSGS, timeline: tl }));
-  assert.deepEqual(rowsText(ui), ['Requested', 'Decided Auto-approved by QueryHub']);
+  assert.deepEqual(rowsText(ui), ['Requested', 'Decided Auto-approved']);
   const chip = ui.all('.qh-step-outcome')[0];
   assert.ok(chip.classList.contains('tone-auto'));
   assert.ok(!chip.classList.contains('tone-ok'), 'never the colour of Succeeded');
