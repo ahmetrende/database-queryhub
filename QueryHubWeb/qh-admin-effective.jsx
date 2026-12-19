@@ -144,7 +144,7 @@ function EffAccessRow({ t, notes }) {
         <span className="qh-eff-dbs">{split ? <span className="qh-eff-mixed">{t.mixedTiers ? 'Tier differs by database' : 'End differs by database'}</span> : <EffDbs all={t.allDatabases} dbs={t.databases} />}</span>
         {!split && <TierBadge tier={t.tier} sm />}
         {t.enabled === false && <span className="qh-eff-off" title="Nobody reaches a disabled connection, whatever they are granted, until it is enabled again.">connection disabled</span>}
-        {t.readOnlyEngine && <span className="qh-eff-src" title="This engine refuses every write, for everyone. So the row shows RO, whatever the grant says.">read-only engine</span>}
+        {t.readOnlyEngine && <span className="qh-eff-src" title="This engine refuses every write, except from a super-admin. So the row shows RO, whatever the grant says.">read-only engine</span>}
         {t.enabled !== false && !t.readOnlyEngine && effNoLogin(t) && <span className="qh-eff-off" title="QueryHub holds no login for these tiers on this connection. Submit refuses such a query before anybody reviews it.">{effNoLogin(t)}</span>}
         <EffSource t={t} />
         {t.source === 'admin_or_bypass' ? <span className="qh-eff-ends is-open">While admin</span> : !split && <EffEnds iso={t.expiresAt} />}

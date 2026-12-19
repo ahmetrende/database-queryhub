@@ -582,6 +582,8 @@ const QH_ENGINES = {
   // decision 2026-09-26). So the tree and the typing list offer them. Note:
   // system.query_log and system.processes show the SQL of other sessions.
   clickhouse: { label: 'ClickHouse', badge: 'CH', q: ['`', '`'], foldsLower: false, rolesLabel: 'Users & roles', catalogLabel: 'System tables', readOnly: true,
+    // A super-admin may write here (PR 546), so the write lint rules run.
+    superWrites: true,
     system: {
       'Tables and parts': ['system.databases', 'system.tables', 'system.columns', 'system.parts', 'system.parts_columns', 'system.detached_parts',
         'system.data_skipping_indices', 'system.dictionaries', 'system.disks'],

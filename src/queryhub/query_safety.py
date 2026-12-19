@@ -744,6 +744,10 @@ def analyze(sql: str, engine: str = "postgres",
             if not ok:
                 report.blockers.append(err)
                 return report
+            if rewritten.upper().startswith("SET LOCAL ROLE "):
+                # The role change needs the elevated role, which only the ddl
+                # tier enters. The script then runs at that tier.
+                main_tier_set.add("ddl")
             report.statements.append(StatementInfo(
                 raw=stmt.value.strip().rstrip(";").strip(),
                 rewritten=rewritten,
@@ -1117,6 +1121,10 @@ def _ast_module():
 
 def _session_control_cost(functions: list[str]) -> str:
     """The confirmation a super-admin reads before a session-control call."""
+    if "pg_drop_replication_slot" in functions:
+        return ("This calls pg_drop_replication_slot. The slot is removed. A "
+                "replica or a CDC task that reads from it stops and must be set "
+                "up again.")
     if "pg_terminate_backend" in functions:
         return ("This calls pg_terminate_backend. The session that it names is "
                 "disconnected, and its open transaction is rolled back. The "
@@ -1155,6 +1163,12 @@ def required_mode(sql: str, engine: str = "postgres",
 
 # Permissive parser for `[SET] [LOCAL] <param> = <value>`.
 # We don't need the value's structure, just the param name.
+# A super-admin's `SET ROLE <role>` (operator request, 2026-12-18): it lets
+# them create objects as an application owner role. Only a role name.
+_SET_ROLE_RE = re.compile(
+    r'^\s*SET\s+(?:LOCAL\s+)?ROLE\s+(?P<role>[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")\s*$',
+    re.IGNORECASE)
+
 _SET_RE = re.compile(
     r"^\s*SET\s+(?:LOCAL\s+|SESSION\s+)?"
     r"(?P<param>[a-zA-Z_][a-zA-Z0-9_.]*)\s*"
@@ -1320,6 +1334,10 @@ def _validate_set(stmt_text: str, allowed: set[str],
             "which lasts for one transaction. QueryHub changes a plain `SET` "
             "to `SET LOCAL` automatically."
         )
+
+    role = _SET_ROLE_RE.match(text) if unrestricted else None
+    if role:
+        return True, f"SET LOCAL ROLE {role.group('role')}", ""
 
     m = _SET_RE.match(text)
     if not m:

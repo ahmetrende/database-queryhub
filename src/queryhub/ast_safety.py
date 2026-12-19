@@ -462,7 +462,10 @@ def is_enabled(engine: str = "postgres") -> bool:
 # and runs the statement as the elevated role. A tier login can signal only
 # the sessions of its own login, unless it holds pg_signal_backend. The
 # elevated role can signal other sessions.
-SESSION_CONTROL_FUNCS = frozenset({"pg_terminate_backend", "pg_cancel_backend"})
+# A replication slot drop is in the same set (operator request, 2026-12-18):
+# a super-admin asks first and the elevated role runs it.
+SESSION_CONTROL_FUNCS = frozenset({"pg_terminate_backend", "pg_cancel_backend",
+                                   "pg_drop_replication_slot"})
 
 
 def session_control_calls(sql: str, engine: str = "postgres") -> set[str]:
@@ -573,6 +576,10 @@ def check(sql: str, engine: str = "postgres", unrestricted: bool = False) -> lis
     # sqlglot cannot parse a few ClickHouse statements a super-admin may run.
     # The AST pass reads them in an equal form that it can parse.
     parse_sql = _clickhouse_parse_form(sql) if allow_settings else sql
+    # sqlglot cannot parse REASSIGN OWNED either. A super-admin moves object
+    # ownership with it, so the AST pass reads an equal form.
+    if unrestricted and spec.name == "postgres":
+        parse_sql = _postgres_parse_form(parse_sql)
     try:
         statements = sqlglot.parse(parse_sql, read=dialect)
     except sqlglot.errors.SqlglotError as e:
@@ -654,6 +661,26 @@ _CH_KILL_RE = re.compile(
 _CH_NAME_ONLY_RE = re.compile(
     r"^\s*(?:EXISTS|CHECK\s+TABLE|UNDROP\s+TABLE)\s+[\w.`\"]+(?:\s+[\w.`\"' ]*)?;?\s*$",
     re.IGNORECASE | re.DOTALL)
+
+
+_PG_ROLE = r'(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")'
+_PG_REASSIGN_RE = re.compile(
+    rf"^\s*REASSIGN\s+OWNED\s+BY\s+{_PG_ROLE}(?:\s*,\s*{_PG_ROLE})*"
+    rf"\s+TO\s+{_PG_ROLE}\s*;?\s*$",
+    re.IGNORECASE)
+
+
+def _postgres_parse_form(sql: str) -> str:
+    """`sql` with each `REASSIGN OWNED BY <roles> TO <role>` replaced by
+    `SELECT 1` for the AST pass. Only role names match, so nothing else can
+    hide in the statement. Never executed: query_safety keeps the text that
+    runs."""
+    parts = sqlparse.split(sql)
+    if not any(_PG_REASSIGN_RE.match(p) for p in parts):
+        return sql
+    out = ["SELECT 1" if _PG_REASSIGN_RE.match(p) else p.strip().rstrip(";")
+           for p in parts]
+    return ";\n".join(s for s in out if s.strip())
 
 
 def _clickhouse_parse_form(sql: str) -> str:
