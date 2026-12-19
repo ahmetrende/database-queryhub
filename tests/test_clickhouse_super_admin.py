@@ -162,17 +162,20 @@ def test_session_and_backup_statements_stay_refused(sql):
 
 
 @pytest.mark.parametrize("sql", [
-    "SELECT * FROM s3('https://x/y.csv')",
-    "INSERT INTO t SELECT * FROM url('https://x', 'CSV')",
     "CREATE TABLE t2 ENGINE = Memory AS SELECT * FROM remote('h', db.t)",
-    "KILL QUERY WHERE query_id = dictGet('d', 'q', 1)",
+    "SELECT * FROM mysql('h:3306', 'db', 't', 'u', 'p')",
+    "SELECT * FROM file('x.csv')",
+    "KILL QUERY WHERE query_id IN (SELECT q FROM remote('h', db.t))",
 ])
-def test_reading_outside_the_server_stays_refused(sql):
+def test_another_server_and_server_files_stay_refused(sql):
+    """Object storage, URLs and dictionaries open for a super-admin on
+    2026-12-19 (tests/test_clickhouse_super_admin_functions.py). Another
+    database server and the server's files stay refused."""
     assert analyze(sql).blockers
 
 
 def test_the_ast_pass_does_not_drop_a_statement_after_a_kill():
-    sql = "KILL QUERY WHERE query_id = 'x'; SELECT * FROM s3('https://x')"
+    sql = "KILL QUERY WHERE query_id = 'x'; SELECT * FROM remote('h', db.t)"
     assert ast_safety.check(sql, engine="clickhouse", unrestricted=True)
 
 

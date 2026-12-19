@@ -464,8 +464,17 @@ def is_enabled(engine: str = "postgres") -> bool:
 # elevated role can signal other sessions.
 # A replication slot drop is in the same set (operator request, 2026-12-18):
 # a super-admin asks first and the elevated role runs it.
+# Server control joined on 2026-12-19 (operator: a super-admin does what a
+# desktop client does): reload the configuration, rotate the log file, create
+# a replication slot. The server still checks the elevated role's rights.
+# Still refused for everyone: file and large-object I/O (outside SQL), dblink
+# (SQL that runs on another server, outside this target's audit) and
+# pg_promote (a failover of the whole server).
 SESSION_CONTROL_FUNCS = frozenset({"pg_terminate_backend", "pg_cancel_backend",
-                                   "pg_drop_replication_slot"})
+                                   "pg_drop_replication_slot",
+                                   "pg_reload_conf", "pg_rotate_logfile",
+                                   "pg_create_logical_replication_slot",
+                                   "pg_create_physical_replication_slot"})
 
 
 def session_control_calls(sql: str, engine: str = "postgres") -> set[str]:
@@ -569,8 +578,13 @@ def check(sql: str, engine: str = "postgres", unrestricted: bool = False) -> lis
     # clause (a ClickHouse CREATE TABLE often has one). The function checks
     # stay.
     allow_settings = unrestricted and spec.super_admin_writes
+    # A ClickHouse super-admin may also call the table functions, dictionary
+    # reads and other blocked functions, except CH_SUPER_STILL_BLOCKED
+    # (operator, 2026-12-19). query_safety runs them at the ddl tier.
+    ch_super = allow_settings
     if spec.read_only:
-        lexical = _read_only_lexical_block(sql, allow_settings=allow_settings)
+        lexical = _read_only_lexical_block(sql, allow_settings=allow_settings,
+                                           super_admin=ch_super)
         if lexical:
             return lexical
     # sqlglot cannot parse a few ClickHouse statements a super-admin may run.
@@ -579,6 +593,9 @@ def check(sql: str, engine: str = "postgres", unrestricted: bool = False) -> lis
     # sqlglot cannot parse REASSIGN OWNED either. A super-admin moves object
     # ownership with it, so the AST pass reads an equal form.
     if unrestricted and spec.name == "postgres":
+        opaque = _postgres_opaque_blockers(parse_sql)
+        if opaque:
+            return opaque
         parse_sql = _postgres_parse_form(parse_sql)
     try:
         statements = sqlglot.parse(parse_sql, read=dialect)
@@ -618,7 +635,9 @@ def check(sql: str, engine: str = "postgres", unrestricted: bool = False) -> lis
     # and on another engine the name is not a session control at all.
     builtin = (_DANGEROUS_FUNCS - SESSION_CONTROL_FUNCS
                if unrestricted and spec.name == "postgres" else _DANGEROUS_FUNCS)
-    blocked_funcs = builtin | spec.blocked_functions | _config_blocked(engine)
+    engine_blocked = (spec.blocked_functions & CH_SUPER_STILL_BLOCKED if ch_super
+                      else spec.blocked_functions)
+    blocked_funcs = builtin | engine_blocked | _config_blocked(engine)
     blockers: list[str] = []
     for stmt in statements:
         if stmt is None:
@@ -628,7 +647,7 @@ def check(sql: str, engine: str = "postgres", unrestricted: bool = False) -> lis
                                     blocked_schemas=spec.blocked_schemas))
         if spec.read_only:
             blockers.extend(_check_read_only_engine(
-                stmt, spec, allow_settings=allow_settings))
+                stmt, spec, allow_settings=allow_settings, super_admin=ch_super))
     return blockers
 
 
@@ -670,16 +689,73 @@ _PG_REASSIGN_RE = re.compile(
     re.IGNORECASE)
 
 
+# SECURITY LABEL [FOR provider] ON <object> IS '<label>' | NULL. sqlglot
+# cannot parse it. The object part holds no quote and no semicolon, so no call
+# and no second statement can hide in it.
+_PG_SECURITY_LABEL_RE = re.compile(
+    r"""^\s*SECURITY\s+LABEL\s+(?:FOR\s+(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")\s+)?"""
+    r"""ON\s+[^;']+?\s+IS\s+(?:'(?:[^']|'')*'|NULL)\s*;?\s*$""",
+    re.IGNORECASE)
+
+
+# LOCK [TABLE] [ONLY] <name>[*] [, ...] [IN <mode> MODE] [NOWAIT]. sqlglot
+# cannot parse it. Only table names and the lock mode words match.
+_PG_TABLE_NAME = r"""(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")(?:\.(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")){0,2}\s*\*?"""
+_PG_LOCK_RE = re.compile(
+    rf"^\s*LOCK\s+(?:TABLE\s+)?(?:ONLY\s+)?{_PG_TABLE_NAME}"
+    rf"(?:\s*,\s*(?:ONLY\s+)?{_PG_TABLE_NAME})*"
+    r"(?:\s+IN\s+(?:ACCESS\s+SHARE|ROW\s+SHARE|ROW\s+EXCLUSIVE"
+    r"|SHARE\s+UPDATE\s+EXCLUSIVE|SHARE\s+ROW\s+EXCLUSIVE|SHARE|EXCLUSIVE"
+    r"|ACCESS\s+EXCLUSIVE)\s+MODE)?(?:\s+NOWAIT)?\s*;?\s*$",
+    re.IGNORECASE)
+
+
+# The statements that _postgres_parse_form hides from the parser, with the
+# regex that each one must match. _postgres_opaque_blockers refuses a
+# statement that starts with one of these words and does not match. Do not
+# leave it to a parse error:
+# sqlglot 30.41 reads a postgres LOCK as a Command and keeps the rest of the
+# statement as text that the AST pass never looks at.
+_PG_OPAQUE_STATEMENTS = {
+    "LOCK": (_PG_LOCK_RE, "QueryHub cannot check this LOCK statement. "
+             "Use only table names and a lock mode in it."),
+    "SECURITY": (_PG_SECURITY_LABEL_RE, "QueryHub cannot check this SECURITY "
+                 "LABEL statement. Use only an object name and a quoted label."),
+    "REASSIGN": (_PG_REASSIGN_RE, "QueryHub cannot check this REASSIGN OWNED "
+                 "statement. Use only role names in it."),
+}
+
+
+def _postgres_opaque_blockers(sql: str) -> list[str]:
+    """One blocker for each LOCK, SECURITY LABEL or REASSIGN OWNED statement
+    that its regex does not match. The check does not depend on the parser,
+    so a newer sqlglot cannot open it. A leading comment also fails the
+    regex, so this check refuses that statement too, as the parser did."""
+    out: list[str] = []
+    for part in sqlparse.split(sql):
+        parsed = sqlparse.parse(part)
+        first = parsed[0].token_first(skip_cm=True, skip_ws=True) if parsed else None
+        word = (first.normalized or "").split()[0].upper() if first and first.normalized.strip() else ""
+        rule = _PG_OPAQUE_STATEMENTS.get(word)
+        if rule and not rule[0].match(part) and rule[1] not in out:
+            out.append(rule[1])
+    return out
+
+
 def _postgres_parse_form(sql: str) -> str:
-    """`sql` with each `REASSIGN OWNED BY <roles> TO <role>` replaced by
-    `SELECT 1` for the AST pass. Only role names match, so nothing else can
-    hide in the statement. Never executed: query_safety keeps the text that
-    runs."""
+    """`sql` with each `REASSIGN OWNED BY <roles> TO <role>`, each `LOCK` and
+    each `SECURITY LABEL` replaced by `SELECT 1` for the AST pass. Their regexes
+    leave no room for a call or a second statement. Never executed:
+    query_safety keeps the text that runs."""
     parts = sqlparse.split(sql)
-    if not any(_PG_REASSIGN_RE.match(p) for p in parts):
+
+    def opaque(p: str) -> bool:
+        return bool(_PG_REASSIGN_RE.match(p) or _PG_SECURITY_LABEL_RE.match(p)
+                    or _PG_LOCK_RE.match(p))
+
+    if not any(opaque(p) for p in parts):
         return sql
-    out = ["SELECT 1" if _PG_REASSIGN_RE.match(p) else p.strip().rstrip(";")
-           for p in parts]
+    out = ["SELECT 1" if opaque(p) else p.strip().rstrip(";") for p in parts]
     return ";\n".join(s for s in out if s.strip())
 
 
@@ -699,13 +775,67 @@ def _clickhouse_parse_form(sql: str) -> str:
     return ";\n".join(s for s in out if s.strip())
 
 
-def _read_only_lexical_block(sql: str, *, allow_settings: bool = False) -> list[str]:
+# ClickHouse functions that a super-admin may still not call (operator,
+# 2026-12-19). They reach another database server, or the server's own files
+# and processes. PostgreSQL draws the same line at dblink and pg_read_file.
+CH_SUPER_STILL_BLOCKED = frozenset({
+    "remote", "remotesecure", "mysql", "postgresql", "jdbc", "odbc", "mongodb",
+    "redis", "sqlite", "file", "filecluster", "executable",
+})
+
+# Table functions that read or write object storage or a URL. A super-admin
+# is asked first: the statement text, with any key in it, stays in the audit
+# trail.
+CH_STORAGE_FUNCS = frozenset({
+    "s3", "s3cluster", "gcs", "url", "urlcluster", "hdfs", "hdfscluster",
+    "azureblobstorage", "azureblobstoragecluster", "deltalake", "iceberg", "hudi",
+})
+
+
+def clickhouse_elevated_calls(sql: str) -> set[str]:
+    """The functions in a ClickHouse statement that only the elevated role can
+    run: a table function outside the benign allow-list, a dictionary read, or
+    a function on the engine's blocked list.
+
+    Measured on ClickHouse 26.8 (2026-12-19): the read-only login has SELECT
+    only, so `url()` fails with "necessary to have the grant READ ON URL". The
+    ddl login with the elevated role runs it. query_safety puts such a
+    statement at the ddl tier. Empty when the text does not parse: check()
+    refuses that on its own."""
+    spec = engines.spec("clickhouse")
+    try:
+        statements = sqlglot.parse(_clickhouse_parse_form(sql),
+                                   read=spec.sqlglot_dialect)
+    except Exception:
+        return set()
+    found: set[str] = set()
+    for stmt in statements:
+        if not isinstance(stmt, exp.Expression):
+            continue
+        for tbl in stmt.find_all(exp.Table):
+            fn = tbl.this
+            if isinstance(fn, exp.Func):
+                name = (anon_name(fn) if isinstance(fn, exp.Anonymous)
+                        else (fn.sql_name() or "").lower())
+                if name and name not in spec.table_function_allowlist:
+                    found.add(name)
+        names = _function_names(stmt)
+        found |= names & spec.blocked_functions
+        found |= {n for n in names if n.startswith("dictget")}
+    return found
+
+
+def _read_only_lexical_block(sql: str, *, allow_settings: bool = False,
+                             super_admin: bool = False) -> list[str]:
     from .query_safety import code_text
     text = code_text(sql)
     if not allow_settings and _SETTINGS_RE.search(text):
         return ["An inline SETTINGS clause is not allowed on a read-only "
                 "target. A query-level setting could relax the target's limits."]
-    m = _HIGH_SEVERITY_RE.search(text)
+    # A super-admin passes everything on the list but CH_SUPER_STILL_BLOCKED.
+    m = next((x for x in _HIGH_SEVERITY_RE.finditer(text)
+              if not super_admin or x.group(1).lower() in CH_SUPER_STILL_BLOCKED),
+             None)
     if m:
         return [f"`{m.group(1)}` is blocked on a read-only target. It reads "
                 f"data from outside the database (remote, file, cluster or "
@@ -714,7 +844,8 @@ def _read_only_lexical_block(sql: str, *, allow_settings: bool = False) -> list[
 
 
 def _check_read_only_engine(stmt: exp.Expression, spec, *,
-                            allow_settings: bool = False) -> list[str]:
+                            allow_settings: bool = False,
+                            super_admin: bool = False) -> list[str]:
     """What a read-only engine adds to the shared checks.
 
     * Table functions are DEFAULT-DENY: only the benign generators on
@@ -732,12 +863,14 @@ def _check_read_only_engine(stmt: exp.Expression, spec, *,
         if not isinstance(fn, exp.Func):
             continue
         name = anon_name(fn) if isinstance(fn, exp.Anonymous) else (fn.sql_name() or "").lower()
+        if super_admin and name not in CH_SUPER_STILL_BLOCKED:
+            continue   # runs at the ddl tier (clickhouse_elevated_calls)
         if name and name not in spec.table_function_allowlist:
             out.append(f"Table function `{name}` is not allowed on a read-only "
                        f"target. Read a real table, or a generator such as "
                        f"`numbers`.")
     for name in sorted(_function_names(stmt)):
-        if name.startswith("dictget"):
+        if name.startswith("dictget") and not super_admin:
             out.append(f"`{name}` reads a dictionary, which is blocked on a "
                        f"read-only target.")
     if not allow_settings and any(node.args.get("settings") for node in stmt.walk()

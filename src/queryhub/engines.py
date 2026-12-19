@@ -356,7 +356,9 @@ POSTGRES = EngineSpec(
     sqlglot_dialect="postgres",
     read_only=False,
     blocked_functions=frozenset(),  # PG dangerous-fn list stays in ast_safety
-    super_admin_leading=frozenset({"DO", "CALL"}),
+    # LOCK, CHECKPOINT and SECURITY LABEL joined DO and CALL on 2026-12-19
+    # (operator: a super-admin does what a desktop client does).
+    super_admin_leading=frozenset({"DO", "CALL", "LOCK", "CHECKPOINT", "SECURITY"}),
     routines_sql=_PG_ROUTINES_SQL,
     partitions_sql=_PG_PARTITIONS_SQL,
     sequences_sql=_PG_SEQUENCES_SQL,
