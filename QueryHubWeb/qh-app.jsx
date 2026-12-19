@@ -1997,6 +1997,8 @@ function App() {
       messages: qhOutcomeMessages(msgs, sres.outcome || null), audit: sres.audit || [],
       ranOn: sres.ranOn || null, outcome: sres.outcome || null, expiresAt: sres.expiresAt || null,
       timeline: Array.isArray(sres.timeline) ? sres.timeline : null,
+      // The database error, admins only (null for everybody else).
+      dbError: typeof sres.dbError === 'string' && sres.dbError ? sres.dbError : null,
       classification: sres.classification || null,
       rowCount: typeof sres.rowCount === 'number' ? sres.rowCount : null,
     } : x));
@@ -2933,7 +2935,7 @@ function App() {
                   onExport={(f, v) => { const pv = pinViewOf(tab); exportResult(f, v, pv && pv.result ? { result: pv.result, qid: pv.pin.reqId } : null); }} plan={qhPlanForScope(tab.plan, tab.planScope, qhPlanScope(tab.conn, tab.db, qhTabDefaultSchema(conn, tab.schema)))} onToast={pushToast} reqId={tab.reqId}
                   unmasked={resUnmasked} conn={resConn} onStatement={pickStatement} ranOn={tab.ranOn}
                   pending={tab.status === 'pending' ? { since: tab.submittedAt || null, expiresAt: tab.expiresAt || null } : null}
-                  onWithdraw={cancelRun} outcome={tab.outcome || null} endNote={qhEndNote(tab.messages, tab.outcome)} onResubmit={() => resubmitFrom(tab)} slackEnabled={slackOn} timeline={tab.timeline || null}
+                  onWithdraw={cancelRun} outcome={tab.outcome || null} endNote={qhEndNote(tab.messages, tab.outcome)} onResubmit={() => resubmitFrom(tab)} slackEnabled={slackOn} timeline={tab.timeline || null} dbError={tab.dbError || null}
                   classification={tab.classification || null} rowCount={tab.rowCount}
                   sourceSql={tab.ranSql || null} ranSchema={tab.ranSchema || null}
                   pkOf={(sql, eng, rs) => (tab.ranConn === tab.conn && tab.ranDb === tab.db ? qhResultScriptPk(sql, editorSchema, eng, rs) : [])}

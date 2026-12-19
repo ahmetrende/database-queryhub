@@ -3706,7 +3706,7 @@
   .qh-steps-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; margin-bottom: 4px; }
   .qh-steps-title { font-size: 11px; font-weight: 600; color: var(--fg-secondary); }
   .qh-steps-total { font-size: 11px; color: var(--fg-tertiary); }
-  .qh-step { display: grid; grid-template-columns: max-content 24px 72px minmax(0, 440px) max-content; font-size: 12.5px; line-height: 20px; color: var(--fg-secondary); }
+  .qh-step { display: grid; grid-template-columns: max-content 24px 104px minmax(0, 520px); font-size: 12.5px; line-height: 20px; color: var(--fg-secondary); }
   .qh-step > * { padding: 2px 0; }
   .qh-step.is-last { color: var(--fg-primary); }
   .qh-step-time { font-family: var(--qh-mono); color: var(--fg-tertiary); }
@@ -3724,6 +3724,21 @@
   .qh-step-outcome.tone-warn { color: var(--warning-solid-strong); background: var(--warning-adaptive-light); }
   .qh-step-outcome.tone-bad { color: var(--danger-solid-medium); background: var(--danger-adaptive-light); }
   .qh-step-by { color: var(--fg-secondary); }
+  /* 2026-12-18: a person's approval is a neutral chip, so only the end of the
+     run is green. QueryHub's own approval is violet, so it never reads as
+     "Succeeded". The execution time is one small row under a hairline. The
+     database's messages and error are monospace blocks, the error in red. */
+  .qh-step-outcome.tone-neutral { color: var(--fg-primary); background: transparent; box-shadow: inset 0 0 0 1px var(--stroke-strong); }
+  .qh-step-outcome.tone-auto { color: var(--sup-purple-strong); background: var(--sup-purple-light); }
+  [data-theme='dark'] .qh-step-outcome.tone-auto { color: var(--sup-purple-medium); background: rgba(191,178,255,0.14); }
+  .qh-step.is-last.tone-auto .qh-step-dot { background: var(--sup-purple-medium); }
+  .qh-step-db { margin: 6px 0 2px; max-width: 640px; }
+  .qh-step-db-head { font-size: 11px; font-weight: 600; color: var(--fg-secondary); margin-bottom: 3px; }
+  .qh-step-db-text { margin: 0; padding: 6px 10px; border-radius: var(--r-2xs); font-family: var(--qh-mono); font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg-secondary); background: var(--bg-light); }
+  .qh-step-db.is-err .qh-step-db-text { color: var(--danger-solid-medium); background: var(--danger-adaptive-light); }
+  .qh-step-exec { display: flex; align-items: baseline; gap: 10px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--stroke-light); max-width: 640px; }
+  .qh-step-exec-label { font-size: 12px; color: var(--fg-secondary); }
+  .qh-step-exec-value { font-family: var(--qh-mono); font-size: 13px; font-weight: 600; color: var(--fg-primary); font-variant-numeric: tabular-nums; }
   /* 2026-12-07: the one-list Messages tab. A step row carries its detail
      after the outcome, and the lines the steps do not show sit under a small
      "Messages" label. */
@@ -3731,7 +3746,7 @@
   .qh-msgs-sub { margin: 2px 0 4px; font-family: var(--font-sans); font-size: 11px; font-weight: 600; color: var(--fg-secondary); }
   .qh-step-gap { padding-left: 12px; white-space: nowrap; color: var(--fg-tertiary); font-variant-numeric: tabular-nums; }
   @media (max-width: 640px) {
-    .qh-step { grid-template-columns: max-content 24px 64px minmax(0, 1fr); }
+    .qh-step { grid-template-columns: max-content 24px 96px minmax(0, 1fr); }
     .qh-step-gap { grid-column: 3 / -1; padding-left: 0; padding-top: 0; }
   }
   /* Bell menu footer: the browser notifications switch. */

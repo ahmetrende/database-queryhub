@@ -2393,7 +2393,7 @@ function RequestAutoApproveModal({ conns, onClose, onSubmit, load }) {
 }
 
 // ---------- Bottom results panel ----------
-function ResultsPanel({ tab, setTab, result: liveResult, messages, audit, status: liveStatus, awaitingDba, runMs: liveRunMs, onExport, plan, onToast, colMeta, reqId: liveReqId, unmasked: liveUnmasked, conn: liveConn, onStatement, ranOn: liveRanOn, pending, onWithdraw, outcome, endNote, onResubmit, slackEnabled, timeline, classification, rowCount, sourceSql, ranSchema, pkOf, fkOf, refsOf, onOpenSql, problems, onProblem, lintOn, onFixAi, pins, pinView, onPin, onPinShow, onUnpin, colorRules, onColorRules }) {
+function ResultsPanel({ tab, setTab, result: liveResult, messages, audit, status: liveStatus, awaitingDba, runMs: liveRunMs, onExport, plan, onToast, colMeta, reqId: liveReqId, unmasked: liveUnmasked, conn: liveConn, onStatement, ranOn: liveRanOn, pending, onWithdraw, outcome, endNote, onResubmit, slackEnabled, timeline, classification, rowCount, sourceSql, ranSchema, pkOf, fkOf, refsOf, onOpenSql, problems, onProblem, lintOn, onFixAi, pins, pinView, onPin, onPinShow, onUnpin, colorRules, onColorRules, dbError }) {
   // Pinned results (2026-12-10). `pinView` is the pin on screen (qh-app.jsx
   // pinViewOf), or null for the live result. While a pin shows, every value
   // below describes the pinned result: its rows, its request id, its
@@ -2692,7 +2692,7 @@ function ResultsPanel({ tab, setTab, result: liveResult, messages, audit, status
         {tab === 'results' && !pv && !result && !pending && status === 'rejected' && qhOutcomeInfo(outcome) && <EndedCard outcome={outcome} note={endNote} onResubmit={onResubmit} />}
         {tab === 'results' && (pv ? !!pv.result : !(!result && (pending || (status === 'rejected' && qhOutcomeInfo(outcome))))) && <ResultsView key={pv ? 'pin' + pv.key : 'st' + stN} result={result} status={pv ? 'done' : status} onToast={onToast} colMeta={colMeta} unmasked={unmasked} engineId={qhEngineId(conn && conn.engine)} sourceSql={stSql} ranSchema={ranSchema} pkOf={pkOf} fkOf={fkOf} refsOf={refsOf} onOpenSql={onOpenSql} onView={(v) => { viewRef.current = v; }} colorRules={colorRules} onColorRules={onColorRules} />}
         {tab === 'plan' && <PlanView plan={plan} />}
-        {tab === 'messages' && <MessagesView messages={messages} timeline={timeline} reqId={reqId} classification={classification} rowCount={rowCount} />}
+        {tab === 'messages' && <MessagesView messages={messages} timeline={timeline} reqId={reqId} classification={classification} rowCount={rowCount} dbError={dbError} />}
         {tab === 'problems' && <ProblemsView problems={probs} onPick={onProblem} lintOn={lintOn} />}
         {tab === 'audit' && <RunAuditView audit={audit} />}
       </div>
@@ -3943,18 +3943,23 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
 
 // The step list sits under the first line and above the rest (2026-10-24). It
 // renders nothing when the server sends no timeline or an empty one. Each row
-// has the same columns as a Messages line: the clock, then a dot, the step,
-// what happened and the wait since the step before (2026-10-31). With `rows`
-// and `head` (2026-12-07) it is the one list of the Messages tab: the head
-// names the day and the request, and each row carries its detail.
-function StepsList({ timeline, rows: given, head }) {
+// has the same columns as a Messages line: the clock, a dot, the step and
+// what happened (2026-10-31). With `rows` and `head` (2026-12-07) it is the
+// one list of the Messages tab: the head names the day and the request, and
+// each row carries its detail.
+// 2026-12-18: the wait since the step before and the total in the head are
+// gone. A finished run that the server timed on the database ends with one
+// small "Query execution time" row (HH:mm:ss.fff). `dbLines` (the database's
+// own messages) and `dbError` (the database error, admins only) follow it.
+function StepsList({ timeline, rows: given, head, dbLines, dbError }) {
   const rows = given || qhTimelineRows(timeline);
   if (!rows.length) return null;
-  const total = qhTimelineTotal(rows);
+  const fin = rows.find(r => r.step === 'finished' && r.execMs != null);
+  const exec = fin ? qhExecTime(fin.execMs) : '';
+  const lines = Array.isArray(dbLines) ? dbLines.filter(Boolean) : [];
   return <div className="qh-steps" role="list" aria-label="Steps">
     <div className="qh-steps-head">
       <span className="qh-steps-title">{head || 'Steps'}</span>
-      {total && <span className="qh-steps-total">{total}</span>}
     </div>
     {rows.map(r => (
       <div key={r.key} role="listitem" data-step={r.step}
@@ -3969,12 +3974,23 @@ function StepsList({ timeline, rows: given, head }) {
           {r.detail && (r.outcome || r.by) && ' '}
           {r.detail && <span className="qh-step-detail">{(r.outcome || r.by ? '· ' : '') + r.detail}</span>}
         </span>
-        <span className="qh-step-gap" title={r.gapTitle}>{r.gap ? '+' + r.gap : ''}</span>
       </div>
     ))}
+    {lines.length > 0 && <div className="qh-step-db" role="listitem">
+      <div className="qh-step-db-head">Messages from the database</div>
+      <pre className="qh-step-db-text">{lines.join('\n')}</pre>
+    </div>}
+    {dbError && <div className="qh-step-db is-err" role="listitem">
+      <div className="qh-step-db-head">Error from the database</div>
+      <pre className="qh-step-db-text">{String(dbError)}</pre>
+    </div>}
+    {exec && <div className="qh-step-exec" role="listitem">
+      <span className="qh-step-exec-label">Query execution time</span>
+      <span className="qh-step-exec-value" title="From the first statement sent to the database to the last one returned">{exec}</span>
+    </div>}
   </div>;
 }
-function MessagesView({ messages, timeline, reqId, classification, rowCount }) {
+function MessagesView({ messages, timeline, reqId, classification, rowCount, dbError }) {
   const hasSteps = qhTimelineRows(timeline).length > 0;
   if (!messages.length && !hasSteps) return <div className="qh-empty"><div>No messages.</div></div>;
   const line = (m, i) => (
@@ -3989,7 +4005,7 @@ function MessagesView({ messages, timeline, reqId, classification, rowCount }) {
     // only the lines that the steps do not show stay below them.
     const rows = qhStepRows(timeline, split.details, rowCount);
     return <div className="qh-msgs">
-      <StepsList rows={rows} head={qhStepsHead(rows, reqId, classification)} />
+      <StepsList rows={rows} head={qhStepsHead(rows, reqId, classification)} dbLines={split.db} dbError={dbError} />
       {split.rest.length > 0 && <div className="qh-msgs-sub">Messages</div>}
       {split.rest.map((m, i) => line(m, i))}
     </div>;
