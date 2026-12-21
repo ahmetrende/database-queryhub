@@ -58,6 +58,25 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Changed
 
+- **The typing list keeps its order and selects the best match.** The rows keep the
+  order of the place you type in, and the typed text only filters them. The row that
+  matches best is selected: exact, then start, then a word start, then initials. A match
+  only in the middle of a word is a weak selection: a pick character does not write it.
+  `username` also finds `user_name`. A typing error at the end keeps the rows that match
+  the letters before it. Tab writes the framed row, and Enter keeps the typed word.
+  A snippet goes after the keywords and never takes the selection from a normal row.
+
+  | Before | After |
+  |---|---|
+  | ![Typing us: the start matches go first and CustomerNotes moves down.](docs/whatsnew/editor-list-best-match-before.png) | ![Typing us: the tables keep their order and user_kyc is selected.](docs/whatsnew/editor-list-best-match-after.png) |
+  | ![Typing userz: no list opens.](docs/whatsnew/editor-list-typo-before.png) | ![Typing userz: user_kyc and users stay, and user_kyc is framed.](docs/whatsnew/editor-list-typo-after.png) |
+
+- **The typing list stays quiet when you ask.** No list opens when you type or click
+  in the middle of a word. Escape closes the list, and it stays closed until you start
+  a new word. Two spaces in a row close the list until the next word. A pick in the
+  middle of a word replaces the whole word. Ctrl+Space opens the list at any time.
+  A match inside a name needs three letters, so `us` no longer fills the list.
+
 - **The request card shows the run on the database.** The steps are now Requested,
   Decided, Query started and Query finished. The executor records the start and the end
   of the run on the database, and the card ends with a "Query execution time" row

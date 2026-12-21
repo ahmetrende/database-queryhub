@@ -20,6 +20,7 @@
     "@codemirror/search": "6.7.3",
     "@codemirror/state": "6.7.2",
     "@codemirror/view": "6.43.10",
+    "dt-sql-parser": "4.6.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "sql-formatter": "15.10.0"

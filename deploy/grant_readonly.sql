@@ -66,7 +66,8 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'queryhub_ro')\gexec
 SELECT format('ALTER ROLE queryhub_ro WITH LOGIN PASSWORD %L', :'ro_password')\gexec
 
 -- 3. Connection limit so a runaway bot can never starve other clients.
-ALTER ROLE queryhub_ro CONNECTION LIMIT 5;
+--    The fleet standard is 25 for the ro, rw and ddl logins.
+ALTER ROLE queryhub_ro CONNECTION LIMIT 25;
 
 -- 3b. Session audit (DBA pgaudit standard): log every statement of this role.
 --     See deploy/pgaudit_role.sql. Optional: -v pgaudit_log=write|skip.

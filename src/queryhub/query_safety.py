@@ -235,15 +235,15 @@ BANNED_LEADING_REASONS: dict[str, str] = {
 #
 #   STRUCTURAL  — "this would break the gateway itself", and it is not a
 #                 permission question at all:
-#                   BEGIN/COMMIT/ROLLBACK/SAVEPOINT/RELEASE — the executor
-#                     wraps every statement in its own transaction; a COMMIT
-#                     inside would end it early and take the roll-back-on-error
-#                     guarantee (and the audited statement boundary) with it.
+#                   BEGIN/COMMIT/ROLLBACK in the middle of a script — the
+#                     executor wraps the request in its own transaction; a
+#                     COMMIT inside would end it early and take the
+#                     roll-back-on-error guarantee (and the audited statement
+#                     boundary) with it. A wrapper around the whole script is
+#                     taken off instead (_unwrap_txn).
 #                   RESET/DISCARD — would throw away the SET LOCAL hardening
 #                     the same session just installed: the pinned search_path,
 #                     the statement timeout, and the SET LOCAL ROLE elevation.
-#                   PREPARE/EXECUTE/DECLARE/FETCH — the reviewed text would
-#                     stop being the executed text.
 #                 These stay refused for everyone, super-admin included.
 #
 # So only the capability half lifts. LOCK, CHECKPOINT and SECURITY LABEL are
@@ -252,11 +252,60 @@ BANNED_LEADING_REASONS: dict[str, str] = {
 # the statements it protects. COPY reaches a server file or the client
 # protocol, which the executor does not speak, so it stays refused.
 #
+# Savepoints, cursors, prepared statements and async messages lift for a
+# super-admin too (operator, 2026-12-20). SAVEPOINT, RELEASE and ROLLBACK TO
+# do not end QueryHub's transaction. Each request gets a new connection, so a
+# cursor or a prepared statement exists only inside the request that created
+# it: the text that EXECUTE or FETCH runs is in the same request, and
+# ast_safety checks the query of each cursor and PREPARE. A plain ROLLBACK
+# stays refused (_PG_ROLLBACK_TO_RE).
+#
 # The list is per engine: `engines.EngineSpec.super_admin_leading`, which
 # analyze() reads. This constant is the PostgreSQL list, kept for code that
 # imports it.
-SUPER_ADMIN_LEADING: frozenset[str] = frozenset({"DO", "CALL", "LOCK",
-                                                 "CHECKPOINT", "SECURITY"})
+SUPER_ADMIN_LEADING: frozenset[str] = frozenset({
+    "DO", "CALL", "LOCK", "CHECKPOINT", "SECURITY",
+    "SAVEPOINT", "RELEASE", "DECLARE", "FETCH", "MOVE", "CLOSE",
+    "PREPARE", "EXECUTE", "DEALLOCATE", "NOTIFY", "LISTEN", "UNLISTEN"})
+
+# The one ROLLBACK a super-admin may write in the middle of a script: back to
+# a savepoint. It undoes the statements after the savepoint and keeps the
+# transaction open. Checked on the code text (no comments).
+_PG_ROLLBACK_TO_RE = re.compile(
+    r'^ROLLBACK(?:\s+(?:WORK|TRANSACTION))?\s+TO\s+(?:SAVEPOINT\s+)?'
+    r'(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")$', re.IGNORECASE)
+
+# PostgreSQL statements that work only next to other statements of the same
+# request. QueryHub opens a new connection for each request, so alone they
+# have nothing to work on: no transaction to keep, no cursor to read, no
+# prepared statement to run.
+_PG_NEEDS_COMPANY = frozenset({"SAVEPOINT", "RELEASE", "ROLLBACK", "DECLARE",
+                               "FETCH", "MOVE", "CLOSE", "PREPARE", "EXECUTE",
+                               "DEALLOCATE"})
+_NEEDS_COMPANY_MSG = (
+    "{word} works only together with other statements in the same request. "
+    "QueryHub opens a new connection for each request, so it cannot use "
+    "anything from an earlier request.")
+# In the session of a web editor tab (tab_session.py) a cursor WITH HOLD and a
+# prepared statement stay for the next run, so these can run alone. Each run
+# still ends its transaction: a lone SAVEPOINT, RELEASE, ROLLBACK or a cursor
+# without WITH HOLD has nothing to work on in the next run.
+_PG_ALONE_IN_SESSION = frozenset({"FETCH", "MOVE", "CLOSE", "PREPARE",
+                                  "EXECUTE", "DEALLOCATE"})
+_NEEDS_COMPANY_SESSION_MSG = (
+    "{word} works only together with other statements in the same request. "
+    "Each run ends with COMMIT or ROLLBACK, so the next run in this tab "
+    "cannot use it. A cursor that you want to read in a later run needs "
+    "WITH HOLD.")
+# PostgreSQL statements that need a transaction block. A super-admin's script
+# with VACUUM or CREATE INDEX CONCURRENTLY runs in autocommit, where they fail.
+_PG_NEEDS_TXN = frozenset({"LOCK", "SAVEPOINT", "RELEASE", "ROLLBACK", "DECLARE"})
+_PG_WITH_HOLD_RE = re.compile(r"\bCURSOR\s+WITH\s+HOLD\b", re.IGNORECASE)
+_NEEDS_TXN_IN_SCRIPT_MSG = (
+    "This script holds a statement that cannot run in a transaction, for "
+    "example VACUUM or CREATE INDEX CONCURRENTLY. So QueryHub runs it without "
+    "a transaction, and {word} needs one. Submit the two parts as separate "
+    "requests.")
 
 # Statements PostgreSQL refuses inside a transaction block. The executor runs
 # one of them alone in autocommit. A super-admin's script that holds one runs
@@ -273,6 +322,31 @@ TXN_INCOMPATIBLE_RE = re.compile(
 )
 
 
+def _pg_session_statement_blocker(mains: list, wrapped: bool,
+                                  session: bool = False) -> str:
+    """Why a super-admin's savepoint, cursor or prepared statement cannot run
+    in this request, or "". LOCK keeps its own check and message.
+
+    `session`: the request runs in the session of its editor tab, so a cursor
+    WITH HOLD or a prepared statement of an earlier run is still there."""
+    words = [st.leading for st in mains]
+    if len(mains) == 1 and words[0] in _PG_NEEDS_COMPANY:
+        if not session:
+            return _NEEDS_COMPANY_MSG.format(word=words[0])
+        alone_ok = (words[0] in _PG_ALONE_IN_SESSION or (
+            words[0] == "DECLARE"
+            and _PG_WITH_HOLD_RE.search(code_text(mains[0].raw))))
+        if not alone_ok:
+            return _NEEDS_COMPANY_SESSION_MSG.format(word=words[0])
+    if wrapped or not any(is_txn_incompatible(st.rewritten) for st in mains):
+        return ""
+    for st in mains:
+        if st.leading in _PG_NEEDS_TXN and not (
+                st.leading == "DECLARE" and _PG_WITH_HOLD_RE.search(code_text(st.raw))):
+            return _NEEDS_TXN_IN_SCRIPT_MSG.format(word=st.leading)
+    return ""
+
+
 def is_txn_incompatible(sql: str) -> bool:
     """True when the code of `sql` (no comments, no string literals) holds a
     statement that cannot run in a transaction block."""
@@ -284,6 +358,448 @@ _SCRIPT_AUTOCOMMIT_COST = (
     "example VACUUM or CREATE INDEX CONCURRENTLY. QueryHub runs each statement "
     "on its own and commits it. If one statement fails, the statements before "
     "it stay committed.")
+
+# A super-admin's script in BEGIN ... COMMIT or BEGIN ... ROLLBACK, on every
+# engine (operator request, 2026-12-20: an exception for super-admins, with
+# the same rule on all engines). QueryHub runs a multi-statement request in one
+# transaction already on PostgreSQL and SQL Server. So the wrapper is taken
+# off, and the inner statements run in QueryHub's own transaction, which then
+# commits or rolls back as the script says. ClickHouse and Athena have no
+# transactions: BEGIN ... COMMIT asks first and runs each statement on its
+# own, and BEGIN ... ROLLBACK is refused, because nothing can undo it there.
+# BEGIN or COMMIT anywhere else is still refused: a COMMIT in the middle would
+# end QueryHub's transaction early.
+_TXN_WORDS = {
+    # engine: (begin, commit, rollback). On SQL Server a plain BEGIN starts a
+    # statement block and END closes one, so only the TRAN forms count there.
+    "postgres": (
+        r"^(?:BEGIN(?:\s+(?:WORK|TRANSACTION))?|START\s+TRANSACTION)$",
+        r"^(?:COMMIT|END)(?:\s+(?:WORK|TRANSACTION))?$",
+        r"^(?:ROLLBACK|ABORT)(?:\s+(?:WORK|TRANSACTION))?$"),
+    "mssql": (
+        r"^BEGIN\s+TRAN(?:SACTION)?(?:\s+\w+)?$",
+        r"^COMMIT(?:\s+(?:WORK|TRAN(?:SACTION)?(?:\s+\w+)?))?$",
+        r"^ROLLBACK(?:\s+(?:WORK|TRAN(?:SACTION)?(?:\s+\w+)?))?$"),
+    "clickhouse": (
+        r"^BEGIN(?:\s+TRANSACTION)?$",
+        r"^COMMIT$",
+        r"^ROLLBACK$"),
+    "athena": (
+        r"^(?:BEGIN(?:\s+(?:WORK|TRANSACTION))?|START\s+TRANSACTION)$",
+        r"^COMMIT(?:\s+WORK)?$",
+        r"^ROLLBACK(?:\s+WORK)?$"),
+}
+_TXN_RES = {engine: tuple(re.compile(r, re.IGNORECASE) for r in rs)
+            for engine, rs in _TXN_WORDS.items()}
+# Engines where QueryHub runs a request in one transaction.
+_TXN_ENGINES = frozenset({"postgres", "mssql"})
+_TXN_WRAP_OPTIONS_MSG = (
+    "Write BEGIN without options. QueryHub runs the script in one transaction "
+    "with the default isolation level. To use another level, put "
+    "`SET TRANSACTION ISOLATION LEVEL ...` after BEGIN.")
+_TXN_WRAP_END_MSG = (
+    "A script that starts with BEGIN must end with COMMIT or ROLLBACK. "
+    "QueryHub runs the statements between them in one transaction.")
+_TXN_WRAP_EMPTY_MSG = "There is no statement between BEGIN and the end of the script."
+_TXN_WRAP_INCOMPATIBLE_MSG = (
+    "This script holds a statement that cannot run in a transaction, for "
+    "example VACUUM or CREATE INDEX CONCURRENTLY. Remove BEGIN and COMMIT. "
+    "Then QueryHub runs each statement on its own.")
+_TXN_WRAP_ROLLBACK_NOTE = (
+    "The script ends with ROLLBACK. QueryHub runs every statement and then "
+    "rolls back all changes. Sequence values that the script used stay used.")
+_TXN_WRAP_NO_TXN_COST = (
+    "This engine has no transactions. QueryHub runs each statement on its "
+    "own. If one statement fails, the statements before it stay done.")
+_TXN_WRAP_NO_ROLLBACK_MSG = (
+    "This engine has no transactions, so QueryHub cannot roll back the "
+    "statements. Remove BEGIN and ROLLBACK.")
+
+
+# SQL Server: sqlparse reads BEGIN as the start of a BEGIN ... END block, so
+# it does not split `BEGIN TRAN; ...; COMMIT;` into statements. The wrapper is
+# taken off the TEXT before parsing instead. A transaction name may follow on
+# the same line only.
+_MSSQL_STMT_WORDS = (r"(?:SELECT|INSERT|UPDATE|DELETE|MERGE|WITH|CREATE|ALTER|"
+                     r"DROP|TRUNCATE|GRANT|REVOKE|DENY|EXEC|EXECUTE|SET|DECLARE)\b")
+_MSSQL_TXN_HEAD_RE = re.compile(
+    r"\A\s*(?:(?:--[^\n]*(?:\n|\Z)|/\*.*?\*/)\s*)*"
+    r"BEGIN[ \t]+TRAN(?:SACTION)?"
+    rf"(?:[ \t]+(?!{_MSSQL_STMT_WORDS})[A-Za-z_@#][\w@#$]*)?"
+    r"[ \t]*(?:;|\n|\Z)",
+    re.IGNORECASE | re.DOTALL)
+_MSSQL_TXN_TAIL_RE = re.compile(
+    r"(?:\A|;|\n)\s*(?P<end>COMMIT|ROLLBACK)"
+    r"(?:[ \t]+(?:WORK|TRAN(?:SACTION)?(?:[ \t]+[A-Za-z_@#][\w@#$]*)?))?"
+    r"[ \t]*;?\s*(?:--[^\n]*\s*)*\Z",
+    re.IGNORECASE)
+
+
+def _mssql_unwrap_txn_text(sql: str) -> tuple[str, str, str]:
+    """Take BEGIN TRAN ... COMMIT / ROLLBACK off a SQL Server script's text.
+
+    Returns (sql, wrapper, error), as `_unwrap_txn` does for statements.
+    """
+    head = _MSSQL_TXN_HEAD_RE.match(sql)
+    if not head:
+        return sql, "", ""
+    rest = sql[head.end():]
+    tail = _MSSQL_TXN_TAIL_RE.search(rest)
+    if not tail:
+        return sql, "", _TXN_WRAP_END_MSG
+    inner = rest[:tail.start()].strip()
+    if not code_text(inner).strip(" ;\n\t"):
+        return sql, "", _TXN_WRAP_EMPTY_MSG
+    return inner, ("commit" if tail.group("end").upper() == "COMMIT"
+                   else "rollback"), ""
+
+
+# ---------------------------------------------------------------------------
+# SQL Server: a super-admin's batches and control flow (operator, 2026-12-20)
+# ---------------------------------------------------------------------------
+# GO is not T-SQL. SSMS and sqlcmd split a script at each line that holds only
+# GO (with an optional repeat count) and send each part as its own batch.
+# IF, WHILE, BEGIN ... END and TRY ... CATCH are T-SQL, but sqlparse keeps a
+# whole block as one statement. For the checks, each block becomes a flat list
+# of parts: the condition of an IF or a WHILE becomes `SELECT 1 WHERE <cond>`,
+# and each statement in a body is a part of its own. So every rule below sees
+# every statement and every condition. The server still gets the batch as it
+# was written.
+
+@dataclass
+class MssqlBatch:
+    """One batch of a super-admin's SQL Server script, as the executor sends it.
+
+    `first` and `count` select its parts in SafetyReport.statements. `one`: the
+    batch goes to the server whole (it declares a variable or has control
+    flow); otherwise each part runs as a batch of its own. `limit`: the most
+    statements the server may count in the batch (stmt_guard). `repeat`: the
+    count after GO."""
+    text: str
+    first: int
+    count: int
+    one: bool
+    limit: int
+    repeat: int = 1
+
+
+_GO_MAX_REPEAT = 1000
+_GO_REPEAT_MSG = f"GO can repeat a batch at most {_GO_MAX_REPEAT} times."
+_TS_CONTROL = frozenset({"IF", "WHILE", "ELSE", "BEGIN", "END", "BREAK",
+                         "CONTINUE", "RETURN"})
+# Words that start a statement. A condition ends at the first of these that
+# stands outside parentheses.
+_TS_STATEMENT_START = frozenset({
+    "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "WITH", "EXEC", "EXECUTE",
+    "PRINT", "SET", "DECLARE", "RAISERROR", "THROW", "DROP", "CREATE", "ALTER",
+    "TRUNCATE", "GRANT", "REVOKE", "DENY", "DBCC", "OPEN", "FETCH", "CLOSE",
+    "DEALLOCATE", "BULK", "WAITFOR", "USE", "SAVE", "COMMIT", "ROLLBACK",
+    "RECONFIGURE", "KILL", "BACKUP", "RESTORE", "SHUTDOWN", "GOTO"})
+# A batch that defines a module: its BEGIN ... END is the body text, which the
+# server stores and does not run now.
+_TS_MODULE_RE = re.compile(
+    r"^\s*(?:CREATE(?:\s+OR\s+ALTER)?|ALTER)\s+"
+    r"(?:PROC|PROCEDURE|FUNCTION|TRIGGER|VIEW)\b", re.IGNORECASE)
+
+
+def _mssql_split_go(sql: str) -> tuple[list[tuple[str, int]], str]:
+    """The batches of a script and their repeat counts, split at GO lines.
+
+    Returns (batches, error). A GO inside a comment or a string literal is not a
+    separator."""
+    from sqlparse import lexer
+    batches: list[tuple[str, int]] = []
+    buf: list[str] = []
+    line_start = 0
+    line_words: list[str] = []
+
+    def end_line() -> str:
+        nonlocal buf, line_start, line_words
+        words, err = line_words, ""
+        line_words = []
+        if words and words[0].upper() == "GO" and (
+                len(words) == 1 or (len(words) == 2 and words[1].isdigit())):
+            repeat = int(words[1]) if len(words) == 2 else 1
+            if not 1 <= repeat <= _GO_MAX_REPEAT:
+                err = _GO_REPEAT_MSG
+            batches.append(("".join(buf[:line_start]), repeat))
+            buf = []
+        line_start = len(buf)
+        return err
+
+    for ttype, value in lexer.tokenize(sql):
+        buf.append(value)
+        if ttype in sqlparse.tokens.Comment or ttype in sqlparse.tokens.String:
+            if value.endswith("\n") and ttype in sqlparse.tokens.Comment:
+                err = end_line()
+                if err:
+                    return [], err
+            elif ttype in sqlparse.tokens.String:
+                line_words.append("'")      # not a GO line
+            continue
+        if "\n" in value:
+            err = end_line()
+            if err:
+                return [], err
+        elif value.strip():
+            line_words.extend(value.split())   # sqlparse reads "GO 3" as one token
+    err = end_line()
+    if err:
+        return [], err
+    if buf:
+        batches.append(("".join(buf), 1))
+    return [(t, r) for t, r in batches if code_text(t).strip(" \t\r\n;")], ""
+
+
+def _mssql_flatten(batch: str) -> tuple[list[str], int]:
+    """The parts of one batch for the checks, and the count of its control
+    words. No control words: the statements as sqlparse splits them."""
+    from sqlparse import lexer
+    toks = [(t, v) for t, v in lexer.tokenize(batch)
+            if t not in sqlparse.tokens.Comment]
+    parts: list[str] = []
+    cur: list[str] = []
+    cond = False
+    depth = case = control = 0
+
+    def word(i: int) -> str:
+        # The first word: sqlparse reads "IF EXISTS" as one keyword token.
+        t, v = toks[i]
+        if not (t in sqlparse.tokens.Keyword or t in sqlparse.tokens.Name) or not v.strip():
+            return ""
+        return v.split()[0].upper()
+
+    def next_word(i: int) -> tuple[int, str]:
+        j = i + 1
+        while j < len(toks) and not toks[j][1].strip():
+            j += 1
+        return (j, word(j)) if j < len(toks) else (j, "")
+
+    def flush() -> None:
+        nonlocal cur, cond
+        text = "".join(cur).strip()
+        if text:
+            parts.append(text)
+        cur, cond = [], False
+
+    i = 0
+    while i < len(toks):
+        _, v = toks[i]
+        w = word(i)
+        empty = not "".join(cur).strip()
+        if v == "(":
+            depth += 1
+        elif v == ")":
+            depth -= 1
+        elif depth == 0 and v == ";":
+            flush()
+            i += 1
+            continue
+        elif depth == 0 and w == "CASE":
+            case += 1
+        elif depth == 0 and w == "END" and case:
+            case -= 1
+        elif depth == 0 and w in _TS_CONTROL and case == 0:
+            j, nxt = next_word(i)
+            if w == "BEGIN" and nxt in ("TRAN", "TRANSACTION", "DISTRIBUTED"):
+                pass                        # a transaction, refused later
+            elif w in ("IF", "WHILE") and not (empty or cond):
+                pass                        # DROP TABLE IF EXISTS
+            elif w in ("BREAK", "CONTINUE", "RETURN") and not (empty or cond):
+                pass
+            else:
+                flush()
+                control += 1
+                if w in ("BEGIN", "END") and nxt in ("TRY", "CATCH"):
+                    i = j                   # BEGIN TRY / END CATCH
+                if w in ("IF", "WHILE"):
+                    cur, cond = ["SELECT 1 WHERE "], True
+                rest = v.split(None, 1)
+                if len(rest) == 2 and i != j:
+                    cur.append(rest[1])     # IF EXISTS: EXISTS is the condition
+                i += 1
+                continue
+        elif depth == 0 and cond and w in _TS_STATEMENT_START:
+            flush()
+        cur.append(v)
+        i += 1
+    flush()
+    if not control:
+        return [str(s).strip().rstrip(";").strip() for s in sqlparse.parse(batch)
+                if _has_real_tokens(s)], 0
+    return parts, control
+
+
+def _mssql_plan(sql: str) -> tuple[list[MssqlBatch], list[str], str]:
+    """A super-admin's SQL Server script as batches, and the flat parts that
+    the checks read. Returns (batches, parts, error)."""
+    texts, err = _mssql_split_go(sql)
+    if err:
+        return [], [], err
+    batches: list[MssqlBatch] = []
+    parts: list[str] = []
+    for text, repeat in texts:
+        if _TS_MODULE_RE.match(code_text(text)):
+            mine, control = [text.strip().rstrip(";").strip()], 0
+        else:
+            mine, control = _mssql_flatten(text)
+        if not mine:
+            continue
+        declares = any(re.match(r"\s*DECLARE\b", code_text(p), re.I) for p in mine)
+        batches.append(MssqlBatch(text=text.strip(), first=len(parts),
+                                  count=len(mine), one=bool(control or declares),
+                                  limit=len(mine) + control, repeat=repeat))
+        parts.extend(mine)
+    return batches, parts, ""
+
+
+# SQL Server statements that cannot run in a user transaction (measured on
+# SQL Server 2022: errors 226, 574 and the shrink refusal). A super-admin's
+# script that holds one runs in autocommit, one statement at a time.
+_MSSQL_TXN_INCOMPATIBLE_RE = re.compile(
+    r"^\s*(?:RECONFIGURE\b|(?:CREATE|ALTER|DROP)\s+DATABASE\b"
+    r"|DBCC\s+SHRINK(?:FILE|DATABASE)\b)", re.IGNORECASE)
+_MSSQL_AUTOCOMMIT_COST = (
+    "This script holds a statement that cannot run in a transaction, for "
+    "example RECONFIGURE or CREATE DATABASE. QueryHub runs each statement on "
+    "its own and commits it. If one statement fails, the statements before it "
+    "stay committed.")
+_MSSQL_AUTOCOMMIT_WRAP_MSG = (
+    "This script holds a statement that cannot run in a transaction, for "
+    "example RECONFIGURE or CREATE DATABASE. Remove BEGIN TRAN and COMMIT. "
+    "Then QueryHub runs each statement on its own.")
+_MSSQL_AUTOCOMMIT_SAVE_MSG = (
+    "This script holds a statement that cannot run in a transaction, for "
+    "example RECONFIGURE or CREATE DATABASE. So QueryHub runs it without a "
+    "transaction, and SAVE TRANSACTION needs one. Submit the two parts as "
+    "separate requests.")
+_MSSQL_IMPLICIT_TXN_MSG = (
+    "SET IMPLICIT_TRANSACTIONS is not allowed. QueryHub runs the request in "
+    "its own transaction, and this option would change when it commits.")
+_MSSQL_ROLLBACK_TRAN_RE = re.compile(
+    r"^ROLLBACK\s+TRAN(?:SACTION)?\s+(?P<name>[A-Za-z_#][\w@#$]*|\[[^\]]+\]|@\w+)$",
+    re.IGNORECASE)
+_MSSQL_SAVE_TRAN_RE = re.compile(
+    r"^\s*SAVE\s+TRAN(?:SACTION)?\s+(?P<name>[A-Za-z_#][\w@#$]*|\[[^\]]+\]|@\w+)",
+    re.IGNORECASE)
+
+
+def _txn_control_text(stmt: Statement) -> str:
+    """The code of one statement, without comments, the semicolon and extra
+    spaces, for the BEGIN / COMMIT / ROLLBACK check."""
+    return " ".join(code_text(stmt.value).replace(";", " ").split())
+
+
+def _unwrap_txn(statements: list, engine: str = "postgres") -> tuple[list, str, str]:
+    """Take a BEGIN ... COMMIT or BEGIN ... ROLLBACK wrapper off a script.
+
+    Returns (statements, wrapper, error). `wrapper` is "commit", "rollback"
+    or "" when the script does not start with BEGIN. `error` is a blocker.
+    """
+    res = _TXN_RES.get(engine)
+    real = [s for s in statements if _first_word_from_statement(s) is not None]
+    if res is None or not real:
+        return statements, "", ""
+    begin_re, commit_re, rollback_re = res
+    lead = (_first_word_from_statement(real[0]) or "").upper()
+    first = _txn_control_text(real[0])
+    if lead not in ("BEGIN", "START"):
+        return statements, "", ""
+    if not begin_re.match(first):
+        # A T-SQL BEGIN ... END block is not a transaction: leave it to the
+        # rules below. Everywhere else a BEGIN with options is refused here.
+        if engine == "mssql" and not re.match(r"^BEGIN\s+TRAN", first, re.IGNORECASE):
+            return statements, "", ""
+        return statements, "", _TXN_WRAP_OPTIONS_MSG
+    last = _txn_control_text(real[-1]) if len(real) > 1 else ""
+    if commit_re.match(last):
+        wrapper = "commit"
+    elif rollback_re.match(last):
+        wrapper = "rollback"
+    else:
+        return statements, "", _TXN_WRAP_END_MSG
+    inner = real[1:-1]
+    if not inner:
+        return statements, "", _TXN_WRAP_EMPTY_MSG
+    return inner, wrapper, ""
+
+
+# A super-admin's PostgreSQL script with transaction control in the middle
+# (operator, 2026-12-20: allow COMMIT in the middle of a script). For example
+# `BEGIN; UPDATE a; COMMIT; BEGIN; UPDATE b; ROLLBACK;`. The script runs in
+# autocommit, as in a desktop client: a statement outside a block commits at
+# once, and each block commits or rolls back as it says. Every block must end
+# in the same request, so no transaction stays open after it.
+# BEGIN without options, as for the wrapper: sqlparse reads `BEGIN <options>`
+# as the start of a block, and sqlglot cannot read transaction options.
+_PG_SEG_BEGIN_RE = re.compile(
+    r"^(?:BEGIN(?:\s+(?:WORK|TRANSACTION))?|START\s+TRANSACTION)$", re.IGNORECASE)
+_TXN_SEG_NESTED_MSG = ("This script has BEGIN inside an open transaction. End "
+                       "the transaction with COMMIT or ROLLBACK first.")
+_TXN_SEG_NO_BEGIN_MSG = ("This script has COMMIT or ROLLBACK with no open "
+                         "transaction. Put BEGIN before the statements.")
+_TXN_SEG_OPEN_MSG = ("This script ends with an open transaction. End it with "
+                     "COMMIT or ROLLBACK. QueryHub does not keep a transaction "
+                     "open after a request.")
+_TXN_SEG_INCOMPATIBLE_MSG = (
+    "A statement inside BEGIN ... COMMIT cannot run in a transaction block, "
+    "for example VACUUM or CREATE INDEX CONCURRENTLY. Move it out of the block.")
+_TXN_SEG_LOCK_MSG = ("LOCK works only inside a transaction. Put it between "
+                     "BEGIN and COMMIT.")
+_TXN_SEGMENTS_COST = (
+    "This script has COMMIT or ROLLBACK in the middle. QueryHub runs it in "
+    "autocommit: a statement outside BEGIN ... COMMIT commits at once, and each "
+    "block commits or rolls back as the script says. If a statement fails, the "
+    "work committed before it stays, and an open block rolls back.")
+
+
+def pg_txn_control_kind(text: str) -> str:
+    """'begin', 'commit', 'rollback' or '' for one PostgreSQL statement's code."""
+    _, commit_re, rollback_re = _TXN_RES["postgres"]
+    if _PG_SEG_BEGIN_RE.match(text):
+        return "begin"
+    if commit_re.match(text):
+        return "commit"
+    if rollback_re.match(text):
+        return "rollback"
+    return ""
+
+
+def _pg_txn_segments(statements: list) -> tuple[dict[int, str], str]:
+    """Find transaction control in the middle of a PostgreSQL script.
+
+    Returns ({id(statement): kind}, error). The dict is empty when the script
+    has no transaction control, or only one BEGIN ... COMMIT / ROLLBACK
+    around all of it (`_unwrap_txn` handles that form)."""
+    real = [st for st in statements if _first_word_from_statement(st) is not None]
+    kinds = [pg_txn_control_kind(_txn_control_text(st)) for st in real]
+    controls = [i for i, k in enumerate(kinds) if k]
+    if not controls:
+        return {}, ""
+    if kinds[0] == "begin" and (controls == [0] or (
+            controls == [0, len(real) - 1] and kinds[-1] in ("commit", "rollback"))):
+        # One wrapper around the script, or a BEGIN with no end: _unwrap_txn
+        # takes it off or says what is missing.
+        return {}, ""
+    open_block = False
+    for st, kind in zip(real, kinds):
+        if kind == "begin":
+            if open_block:
+                return {}, _TXN_SEG_NESTED_MSG
+            open_block = True
+        elif kind:
+            if not open_block:
+                return {}, _TXN_SEG_NO_BEGIN_MSG
+            open_block = False
+        elif open_block and is_txn_incompatible(st.value):
+            return {}, _TXN_SEG_INCOMPATIBLE_MSG
+        elif (not open_block and (_first_word_from_statement(st) or "").upper()
+              == "LOCK"):
+            return {}, _TXN_SEG_LOCK_MSG
+    if open_block:
+        return {}, _TXN_SEG_OPEN_MSG
+    return {id(st): k for st, k in zip(real, kinds) if k}, ""
+
 
 # What a ClickHouse super-admin reads instead of "this engine is read-only"
 # for a statement that QueryHub does not run there.
@@ -330,11 +846,20 @@ _EXEC_AS_MSG = ("EXECUTE AS is not allowed. It changes the security context of "
                 "the session.")
 _EXEC_DYNAMIC_MSG = ("Dynamic SQL (EXEC of a string or sp_executesql) is not "
                      "allowed. Submit the statement itself.")
-_EXEC_OTHER_DB_MSG = ("EXEC of a procedure in another database is not allowed. "
-                      "Choose that database when you submit.")
+_EXEC_OTHER_DB_MSG = ("EXEC of a procedure on a linked server is not allowed. "
+                      "Use at most database.schema.procedure.")
+# System procedures that run SQL text from a string, which nobody reviews, or
+# that add a linked server. Every other system procedure is open to a
+# super-admin (operator, 2026-12-20).
+_MSSQL_REFUSED_SYSTEM_PROCS: frozenset[str] = frozenset({
+    "sp_msforeachtable", "sp_msforeachdb", "sp_sqlexec", "sp_executesql",
+    "sp_addlinkedserver", "sp_addlinkedsrvlogin", "sp_addserver"})
+_EXEC_EMPTY_PART_MSG = ("Write each part of the procedure name, for example "
+                        "otherdb.dbo.procedure. QueryHub cannot check a name "
+                        "with an empty part.")
 _EXEC_AT_MSG = "EXEC ... AT (a linked server) is not allowed."
-_EXEC_SYSTEM_MSG = ("`{name}` is not allowed. A super-admin can EXEC only the "
-                    "read-only system procedures, such as sp_help.")
+_EXEC_SYSTEM_MSG = ("`{name}` is not allowed. It runs SQL text that nobody "
+                    "reviewed, or it adds a linked server.")
 
 # ---------------------------------------------------------------------------
 # SQL Server: a super-admin's KILL
@@ -407,6 +932,19 @@ _EXEC_UNREADABLE_MSG = ("QueryHub cannot read this EXEC statement. Options such 
                         "as WITH RESULT SETS are not allowed.")
 
 
+# sp_configure options that a super-admin may not change: each one opens a
+# way to run code on the server or to reach another server, the same line
+# that keeps xp_cmdshell and OPENROWSET refused.
+_SP_CONFIGURE_REFUSED = frozenset({
+    "xp_cmdshell", "ole automation procedures", "clr enabled",
+    "clr strict security", "external scripts enabled",
+    "ad hoc distributed queries"})
+_SP_CONFIGURE_OPTION_RE = re.compile(r"sp_configure\s+N?'([^']*)'", re.IGNORECASE)
+_SP_CONFIGURE_REFUSED_MSG = (
+    "sp_configure '{option}' is not allowed. This option lets the server run "
+    "code or reach another server.")
+
+
 def _mssql_exec_blockers(stmt: Statement, spec: engines.EngineSpec,
                          engine: str) -> tuple[list[str], str]:
     """The refusals and the tier for a super-admin's EXEC on SQL Server.
@@ -448,11 +986,19 @@ def _mssql_exec_blockers(stmt: Statement, spec: engines.EngineSpec,
     if not parts or not parts[-1] or parts[-1].startswith("@"):
         return [_EXEC_DYNAMIC_MSG], "ddl"     # a procedure name in a variable
     tokens = _exec_tokens(_raw_body(stmt), spec.sqlglot_dialect)
-    if (len(parts) >= 3 or node.this.args.get("catalog") is not None
-            or _exec_has_empty_part(tokens)):
+    # A 3-part name reaches another database on the same server, as USE
+    # does (operator, 2026-12-20). A linked server stays refused.
+    if len(parts) >= 4:
         return [_EXEC_OTHER_DB_MSG], "ddl"
+    if _exec_has_empty_part(tokens):
+        return [_EXEC_EMPTY_PART_MSG], "ddl"
 
     name = parts[-1].lower()
+    if name == "sp_configure":
+        option = _SP_CONFIGURE_OPTION_RE.search(_raw_body(stmt))
+        if option and " ".join(option.group(1).lower().split()) in _SP_CONFIGURE_REFUSED:
+            return [_SP_CONFIGURE_REFUSED_MSG.format(option=option.group(1))], "ddl"
+        return [], "ddl"
     if (name in spec.blocked_functions
             or name in _ast_module()._config_blocked(engine)):
         return [f"`{name}` is not allowed. It reaches the server outside SQL."], "ddl"
@@ -461,9 +1007,10 @@ def _mssql_exec_blockers(stmt: Statement, spec: engines.EngineSpec,
         return [_EXEC_AT_MSG], "ddl"
 
     if name.startswith(_MSSQL_SYSTEM_PREFIXES):
-        if name not in MSSQL_READ_ONLY_PROCS:
+        if name in _MSSQL_REFUSED_SYSTEM_PROCS:
             return [_EXEC_SYSTEM_MSG.format(name=name)], "ddl"
-        if len(parts) == 1 or parts[0].lower() == "sys":
+        if name in MSSQL_READ_ONLY_PROCS and (
+                len(parts) == 1 or parts[0].lower() == "sys"):
             return [], "ro"
     return [], "ddl"
 
@@ -536,12 +1083,63 @@ def _selects_into(stripped: str) -> bool:
     return False
 
 
+# A PostgreSQL row-lock clause: FOR UPDATE, FOR NO KEY UPDATE, FOR SHARE or
+# FOR KEY SHARE. Each one needs the UPDATE privilege on the locked table.
+_ROW_LOCK_RE = re.compile(
+    r"\bFOR\s+(?:NO\s+KEY\s+UPDATE|UPDATE|KEY\s+SHARE|SHARE)\b",
+    re.IGNORECASE)
+
+
+def _locks_rows(stripped: str) -> bool:
+    """True when the statement has a row-lock clause, at any depth.
+
+    `stripped` has string literals removed by the caller. Quoted identifiers
+    are removed here, so a column named "for update" does not count. A false
+    positive only asks for a write approval on a read, which is safe.
+    """
+    return _ROW_LOCK_RE.search(
+        re.sub(r'"(?:[^"]|"")*"', '""', stripped)) is not None
+
+
+def _explain_analyzes(stripped: str) -> bool:
+    """True when this EXPLAIN executes the statement it wraps.
+
+    Two forms run it: the legacy `EXPLAIN ANALYZE [VERBOSE] stmt` and the
+    option list `EXPLAIN (ANALYZE [TRUE | ON | 1], ...) stmt`. `ANALYZE FALSE`,
+    `OFF` or `0` only plans. Request 22808 (2026-12-21) was `EXPLAIN (ANALYZE
+    FALSE, ...)` and was refused as if it ran the write it wrapped.
+
+    Any value this does not know counts as true. `stripped` has string
+    literals removed by the caller, so `ANALYZE 'false'` also counts as true.
+    A wrong True only refuses a plan, which is safe.
+    """
+    # `\s*`, not `\s+`: PostgreSQL also reads `EXPLAIN(ANALYZE) ...`.
+    m = re.match(r"^\s*EXPLAIN\b\s*", stripped, flags=re.IGNORECASE)
+    if not m:
+        return False
+    rest = stripped[m.end():]
+    if not rest.startswith("("):
+        # PostgreSQL accepts only ANALYZE before VERBOSE. The other order is a
+        # syntax error, so counting it too costs nothing.
+        return re.match(r"(?:VERBOSE\s+)?ANALY[SZ]E\b", rest,
+                        flags=re.IGNORECASE) is not None
+    close = rest.find(")")
+    options = rest[1:close] if close != -1 else rest[1:]
+    for option in options.split(","):
+        words = option.split()
+        if words and words[0].upper() in ("ANALYZE", "ANALYSE"):
+            value = words[1].upper() if len(words) > 1 else "TRUE"
+            if value not in ("FALSE", "OFF", "0"):
+                return True
+    return False
+
+
 def _explain_inner(stripped: str) -> str | None:
     """The SQL wrapped by EXPLAIN [(...)] [ANALYZE ...], or None if it can't
     be isolated. Handles both the option-list form
     `EXPLAIN (ANALYZE, BUFFERS) ...` and the legacy bare
     `EXPLAIN ANALYZE [VERBOSE] ...`."""
-    m = re.match(r"^\s*EXPLAIN\s+", stripped, flags=re.IGNORECASE)
+    m = re.match(r"^\s*EXPLAIN\b\s*", stripped, flags=re.IGNORECASE)
     if not m:
         return None
     rest = stripped[m.end():].lstrip()
@@ -596,6 +1194,24 @@ class SafetyReport:
     # in `unrestricted` mode: for everyone else the same conditions are
     # blockers, and a blocker is not something you can click past.
     confirmations: list[str] = field(default_factory=list)
+    # A super-admin's script in BEGIN ... COMMIT ("commit") or BEGIN ...
+    # ROLLBACK ("rollback"), on an engine with transactions. The wrapper is not in `statements`:
+    # the executor runs the inner statements in one transaction and ends it
+    # this way. Empty when the request has no wrapper.
+    txn_wrapper: str = ""
+    # A super-admin's PostgreSQL script with BEGIN, COMMIT or ROLLBACK in the
+    # middle: (position, text) pairs. The statement runs before the main
+    # statement at that position (0-based), or after the last one when the
+    # position equals the count. The control statements are not in
+    # `statements`. The executor runs the script in autocommit, so each
+    # BEGIN ... COMMIT block commits on its own. Empty for other requests.
+    txn_segments: list = field(default_factory=list)
+    # A super-admin's SQL Server script, as batches (see MssqlBatch). Empty
+    # when each statement runs as a batch of its own.
+    mssql_batches: list = field(default_factory=list)
+    # A super-admin's SQL Server script with RECONFIGURE, CREATE DATABASE or
+    # another statement that cannot run in a transaction: it runs in autocommit.
+    mssql_autocommit: bool = False
 
     @property
     def blocked(self) -> bool:
@@ -646,7 +1262,7 @@ def _too_big_to_check(detail: str, engine: str) -> str:
 
 
 def analyze(sql: str, engine: str = "postgres",
-            unrestricted: bool = False) -> SafetyReport:
+            unrestricted: bool = False, session: bool = False) -> SafetyReport:
     """Classify `sql` and decide what stops it.
 
     `unrestricted` is the SUPER-ADMIN path and it is a boolean, not a principal:
@@ -656,8 +1272,14 @@ def analyze(sql: str, engine: str = "postgres",
     still asks, and `_silences_audit` for the one thing that still refuses.
 
     Default is False, so every existing caller keeps byte-identical behaviour.
+
+    `session`: a super-admin's PostgreSQL request that runs in the session of
+    its web editor tab (tab_session.py). Then a request of SET statements only
+    is allowed (the values stay for the next run), and a cursor WITH HOLD or a
+    prepared statement can be used alone. Read only with `unrestricted`.
     """
     report = SafetyReport()
+    session = bool(session and unrestricted)
     # Runs before any parsing: sqlparse models ALTER SYSTEM as a generic
     # Command, so the text scan is the only thing that can see it, and this must
     # not be reachable past an early return further down.
@@ -671,6 +1293,22 @@ def analyze(sql: str, engine: str = "postgres",
             f"QueryHub.")
         return report
     spec = engines.spec(engine)
+    mssql_wrapper = ""
+    if unrestricted and spec.name == "mssql":
+        sql, mssql_wrapper, wrap_err = _mssql_unwrap_txn_text(sql)
+        if wrap_err:
+            report.blockers.append(wrap_err)
+            return report
+        # GO batches and control-flow blocks. The checks below read the flat
+        # parts. The executor sends the batches as written.
+        mssql_plan, mssql_parts, plan_err = _mssql_plan(sql)
+        if plan_err:
+            report.blockers.append(plan_err)
+            return report
+        if mssql_parts:
+            sql = "\n;\n".join(mssql_parts)
+        if any(b.one or b.repeat > 1 for b in mssql_plan):
+            report.mssql_batches = mssql_plan
     if spec.name == "clickhouse":
         ch_blocker = _clickhouse_blocker(sql)
         if ch_blocker:
@@ -762,6 +1400,38 @@ def analyze(sql: str, engine: str = "postgres",
         report.blockers.extend(set_config_blockers)
         return report
 
+    seg_controls: dict[int, str] = {}
+    if unrestricted:
+        seg_err = ""
+        if spec.name == "postgres" and not mssql_wrapper:
+            seg_controls, seg_err = _pg_txn_segments(statements)
+        if seg_err:
+            report.blockers.append(seg_err)
+            return report
+        if mssql_wrapper:
+            wrapper, wrap_err = mssql_wrapper, ""
+        elif seg_controls:
+            wrapper, wrap_err = "", ""
+        else:
+            statements, wrapper, wrap_err = _unwrap_txn(statements, spec.name)
+        if wrap_err:
+            report.blockers.append(wrap_err)
+            return report
+        if wrapper and spec.name not in _TXN_ENGINES:
+            if wrapper == "rollback":
+                report.blockers.append(_TXN_WRAP_NO_ROLLBACK_MSG)
+                return report
+            # No transaction to keep: the statements run as without BEGIN.
+            report.confirmations.append(_TXN_WRAP_NO_TXN_COST)
+        elif wrapper:
+            if spec.name == "postgres" and any(
+                    is_txn_incompatible(s.value) for s in statements):
+                report.blockers.append(_TXN_WRAP_INCOMPATIBLE_MSG)
+                return report
+            report.txn_wrapper = wrapper
+            if wrapper == "rollback":
+                report.warnings.append(_TXN_WRAP_ROLLBACK_NOTE)
+
     seen_main = False
     main_tier_set: set[str] = set()
 
@@ -770,9 +1440,25 @@ def analyze(sql: str, engine: str = "postgres",
         if leading is None:
             continue  # only-whitespace/comment chunk
         upper = leading.upper()
+        if id(stmt) in seg_controls:
+            # Runs in its place among the main statements (txn_segments). A
+            # SET after it is refused below, as after any main statement.
+            seen_main = True
+            report.txn_segments.append((
+                sum(1 for st in report.statements if st.kind != "set"),
+                stmt.value.strip().rstrip(";").strip()))
+            continue
+        # A super-admin's T-SQL SET: a variable assignment (SET @x = ...) or
+        # a session option (SET NOCOUNT ON). It is a statement of the script.
+        ts_set = unrestricted and spec.name == "mssql" and upper == "SET"
+        ts_var_set = ts_set and re.match(r"^\s*SET\s+@", code_text(stmt.value)) is not None
+        if ts_set and re.match(r"^\s*SET\s+IMPLICIT_TRANSACTIONS\b",
+                               code_text(stmt.value), re.IGNORECASE):
+            report.blockers.append(_MSSQL_IMPLICIT_TXN_MSG)
+            return report
 
         # --- SET branch ---
-        if upper == "SET":
+        if upper == "SET" and not ts_set:
             if not spec.set_local_supported:
                 report.blockers.append(
                     _CH_SUPER_MSG["SET"]
@@ -841,8 +1527,27 @@ def analyze(sql: str, engine: str = "postgres",
             report.confirmations.append(_kill_cost(kill_spid))
 
         super_leading = spec.super_admin_leading
+        # A super-admin's ROLLBACK TO SAVEPOINT. Any other ROLLBACK stays
+        # refused here: it would end QueryHub's transaction.
+        rollback_to = (unrestricted and spec.name == "postgres"
+                       and upper == "ROLLBACK"
+                       and _PG_ROLLBACK_TO_RE.match(_txn_control_text(stmt))
+                       is not None)
+        # SQL Server: ROLLBACK TRAN <name> back to a savepoint that the same
+        # script saved. QueryHub's own transaction has no name, so the server
+        # refuses any other name.
+        if (unrestricted and spec.name == "mssql" and upper == "ROLLBACK"):
+            m = _MSSQL_ROLLBACK_TRAN_RE.match(_txn_control_text(stmt))
+            rollback_to = m is not None and m.group("name") in {
+                sm.group("name") for sm in (
+                    _MSSQL_SAVE_TRAN_RE.match(code_text(st.value))
+                    for st in statements) if sm}
+        # A session option runs at the top tier: SET IDENTITY_INSERT needs
+        # ALTER on the table. A variable assignment keeps the tier of a read.
+        super_word = unrestricted and (upper in super_leading or rollback_to
+                                       or (ts_set and not ts_var_set))
         if (upper in banned_leading and kill_spid is None
-                and not (unrestricted and upper in super_leading)):
+                and not super_word):
             report.blockers.append(banned_leading[upper])
             return report
 
@@ -856,7 +1561,7 @@ def analyze(sql: str, engine: str = "postgres",
             return report
 
         if (upper not in allowed_leading and kill_spid is None
-                and not (unrestricted and upper in super_leading)):
+                and not super_word and not ts_set):
             report.blockers.append(
                 f"Unrecognized SQL: the leading word '{leading}' is not allowed. "
                 f"Check for a mistyped keyword, such as UPDATE, DELETE or SELECT."
@@ -901,8 +1606,10 @@ def analyze(sql: str, engine: str = "postgres",
             # the comment above promises stays blocked regardless of the toggle.
             # Measured with the toggle off, 2026-07-30: ANALYZE blocked, ANALYSE
             # not, for SELECT, UPDATE and pg_read_file alike.
-            if re.search(r"^\s*EXPLAIN\b[^;]*\bANALY[SZ]E\b", stripped,
-                         flags=re.IGNORECASE):
+            #
+            # `_explain_analyzes` reads the option list, so `ANALYZE FALSE`
+            # counts as the plain EXPLAIN that it is (request 22808).
+            if _explain_analyzes(stripped):
                 if not _explain_analyze_allowed():
                     report.blockers.append(
                         "EXPLAIN ANALYZE is not allowed here (it executes the "
@@ -1064,7 +1771,7 @@ def analyze(sql: str, engine: str = "postgres",
             # (error 6102). The executor enters the super-admin login first
             # (EXECUTE AS LOGIN, see executor._run_mssql), which can.
             tier = "ddl"
-        elif upper in spec.super_admin_leading:
+        elif super_word:
             # Only reachable in unrestricted mode (the gate above refuses it
             # for everyone else). The body of a DO block or a procedure is
             # OPAQUE to every guard in this module — no keyword scan, no AST
@@ -1114,6 +1821,31 @@ def analyze(sql: str, engine: str = "postgres",
                 and _ast_module().sequence_write_calls(stmt.value, engine)):
             tier = "rw"
 
+        # A SELECT with a row-lock clause (FOR UPDATE, FOR NO KEY UPDATE, FOR
+        # SHARE, FOR KEY SHARE) is a write. PostgreSQL asks for the UPDATE
+        # privilege on each locked table, and pg_read_all_data does not give it.
+        # It also refuses the lock in a read-only transaction. Request 22496
+        # (2026-12-21) was `EXPLAIN SELECT ... FOR UPDATE OF t, m SKIP LOCKED`:
+        # classified `ro`, run with the read-only login, and refused with
+        # "permission denied for table". Plain EXPLAIN counts too: the server
+        # checks the privilege when it plans the statement.
+        if (tier == "ro" and spec.name == "postgres"
+                and upper in {"SELECT", "WITH", "EXPLAIN"}
+                and _locks_rows(_stripped_body(stmt))):
+            tier = "rw"
+
+        # A plain EXPLAIN of a write needs the write privilege too. PostgreSQL
+        # checks the privileges of the wrapped statement when it plans it, so
+        # `EXPLAIN UPDATE ...` with the read-only login fails with "permission
+        # denied", although nothing runs. EXPLAIN ANALYZE of a write is refused
+        # above, so only the plan reaches this point.
+        if tier == "ro" and spec.name == "postgres" and upper == "EXPLAIN":
+            inner = _explain_inner(_stripped_body(stmt))
+            head = inner.split(None, 1)[0].upper().strip("(") if inner else ""
+            if head in rw_keywords or (head == "WITH" and any(
+                    _contains_keyword(inner or "", k) for k in rw_keywords)):
+                tier = "rw"
+
         # A ClickHouse super-admin's table function, dictionary read or other
         # blocked function. The read-only login lacks the grants (READ ON URL,
         # measured 2026-12-19), so it runs at the ddl tier, in the elevated
@@ -1136,7 +1868,8 @@ def analyze(sql: str, engine: str = "postgres",
             leading=upper,
         ))
 
-    if not any(s.kind != "set" for s in report.statements):
+    if not any(s.kind != "set" for s in report.statements) and not (
+            session and spec.name == "postgres" and report.statements):
         report.blockers.append(
             "No main query found: this request has only SET statements. Add "
             "at least one SELECT, INSERT, UPDATE or other statement after the "
@@ -1144,11 +1877,32 @@ def analyze(sql: str, engine: str = "postgres",
         )
         return report
 
+    mains = [st for st in report.statements if st.kind != "set"]
+    if unrestricted and spec.name == "postgres":
+        blocker = _pg_session_statement_blocker(
+            mains, wrapped=bool(report.txn_wrapper or report.txn_segments),
+            session=session)
+        if blocker:
+            report.blockers.append(blocker)
+            return report
+    if unrestricted and spec.name == "mssql" and any(
+            _MSSQL_TXN_INCOMPATIBLE_RE.match(code_text(st.raw)) for st in mains):
+        if report.txn_wrapper:
+            report.blockers.append(_MSSQL_AUTOCOMMIT_WRAP_MSG)
+            return report
+        if any(st.leading == "SAVE" for st in mains):
+            report.blockers.append(_MSSQL_AUTOCOMMIT_SAVE_MSG)
+            return report
+        report.mssql_autocommit = True
+        if len(mains) > 1:
+            report.confirmations.append(_MSSQL_AUTOCOMMIT_COST)
+
+    if report.txn_segments:
+        report.confirmations.append(_TXN_SEGMENTS_COST)
     # A super-admin's script that holds a statement PostgreSQL refuses in a
     # transaction block runs in autocommit, one statement at a time (operator,
     # 2026-12-19). Nothing rolls back on a failure, so ask first.
-    mains = [st for st in report.statements if st.kind != "set"]
-    if (unrestricted and spec.name == "postgres" and len(mains) > 1
+    elif (unrestricted and spec.name == "postgres" and len(mains) > 1
             and any(is_txn_incompatible(st.rewritten) for st in mains)):
         report.confirmations.append(_SCRIPT_AUTOCOMMIT_COST)
 
@@ -1352,10 +2106,15 @@ def _parse_pg_size_kb(v: str) -> float | None:
     return float(m.group(1)) * _SIZE_UNIT_KB[(m.group(2) or "kb").lower()]  # bare = kB
 
 
-def _validate_set_value(param: str, raw: str) -> tuple[bool, str]:
-    """Validate the VALUE of an allow-listed SET param. Returns (ok, err)."""
+def _validate_set_value(param: str, raw: str,
+                        max_ms: int | None = None) -> tuple[bool, str]:
+    """Validate the VALUE of an allow-listed SET param. Returns (ok, err).
+
+    `max_ms` raises the upper bound of a duration param. The super-admin path
+    passes it (`long_run.max_sec`)."""
     val = _unquote(raw)
     if param in _DURATION_MS_MAX:
+        limit_ms = max(_DURATION_MS_MAX[param], max_ms or 0)
         ms = _parse_pg_duration_ms(raw)
         if ms is None:
             return False, (f"`{param}` must be a duration, for example 5000, "
@@ -1364,9 +2123,9 @@ def _validate_set_value(param: str, raw: str) -> tuple[bool, str]:
             return False, (f"`{param} = {val}` would DISABLE the limit. A value "
                            f"of 0 (unlimited) is not allowed, because it removes "
                            f"a safety timeout.")
-        if ms > _DURATION_MS_MAX[param]:
+        if ms > limit_ms:
             return False, (f"`{param} = {val}` exceeds the maximum of "
-                           f"{_DURATION_MS_MAX[param]} ms.")
+                           f"{limit_ms} ms.")
         return True, ""
     if param in _SIZE_KB_MAX:
         kb = _parse_pg_size_kb(raw)
@@ -1509,8 +2268,15 @@ def _validate_set(stmt_text: str, allowed: set[str],
     # Validate the VALUE (type + bound) so an allow-listed param can't be
     # abused: statement_timeout=0 (disable the timeout), work_mem='100GB', etc.
     value = text[m.end():].strip()
+    # A super-admin may run a long statement (VACUUM FULL, CREATE INDEX):
+    # the duration bound is `super_admin_timeout_max_sec` (operator,
+    # 2026-12-20). 0 (no limit) stays refused.
+    max_ms = None
+    if unrestricted and param in _DURATION_MS_MAX:
+        from . import long_run
+        max_ms = long_run.max_sec() * 1000
     ok_v, err_v = (_validate_search_path(value) if search_path
-                   else _validate_set_value(param, value))
+                   else _validate_set_value(param, value, max_ms=max_ms))
     if not ok_v:
         return False, "", err_v
 

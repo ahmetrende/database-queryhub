@@ -119,7 +119,9 @@ test('an engine with no routines in the catalog simply offers none', () => {
   // real answer and must not throw.
   const S = { ...SCHEMA, functions: [], functionKind: {} };
   const r = suggest('select count_ord', 17, S, 'clickhouse');
-  assert.equal(r, null, 'an empty pool with no other match should yield nothing');
+  // No row matches the whole word. Only the rows of its longest start show,
+  // and Enter keeps the typed word (qhListKey).
+  assert.ok(r === null || (r.partial && r.weak), 'an empty pool gives no full match');
 });
 
 test('a missing functions pool does not throw', () => {
@@ -239,7 +241,9 @@ test('a subquery and a set operation still offer SELECT', () => {
 });
 
 test('window, filter and CASE words stay where they belong', () => {
-  assert.ok(kws('select count(*) over (p').includes('PARTITION'));
+  // PARTITION alone is no SQL: its row is PARTITION BY (Devart F7).
+  const over = (at('select count(*) over (p') || { items: [] }).items.map(i => i.label);
+  assert.ok(over.includes('PARTITION BY') && !over.includes('PARTITION'));
   assert.ok(kws('select count(*) filter (w').includes('WHERE'));
   assert.ok(kws('select case w').includes('WHEN'));
   assert.ok(kws("select case when a then 'x' e").includes('ELSE'));

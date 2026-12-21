@@ -27,7 +27,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from typing import Iterable
+from dataclasses import dataclass
+from typing import Callable, Iterable
 
 import sqlglot
 import sqlparse
@@ -479,9 +480,11 @@ SESSION_CONTROL_FUNCS = frozenset({"pg_terminate_backend", "pg_cancel_backend",
 
 def session_control_calls(sql: str, engine: str = "postgres") -> set[str]:
     """The session-control functions a statement calls. Empty when it calls
-    none, or when it does not parse (check() refuses that on its own)."""
+    none, or when it does not parse (check() refuses that on its own). The
+    query of a cursor and the statement of a PREPARE count."""
     try:
-        statements = sqlglot.parse(sql, read=engines.spec(engine).sqlglot_dialect)
+        statements = sqlglot.parse(parse_form(sql, engine),
+                                   read=engines.spec(engine).sqlglot_dialect)
     except Exception:
         return set()
     found: set[str] = set()
@@ -500,9 +503,11 @@ SEQUENCE_WRITE_FUNCS = frozenset({"setval", "nextval"})
 
 def sequence_write_calls(sql: str, engine: str = "postgres") -> set[str]:
     """The sequence-writing functions a statement calls. Empty when it calls
-    none, or when it does not parse (check() refuses that on its own)."""
+    none, or when it does not parse (check() refuses that on its own). The
+    query of a cursor and the statement of a PREPARE count."""
     try:
-        statements = sqlglot.parse(sql, read=engines.spec(engine).sqlglot_dialect)
+        statements = sqlglot.parse(parse_form(sql, engine),
+                                   read=engines.spec(engine).sqlglot_dialect)
     except Exception:
         return set()
     found: set[str] = set()
@@ -590,13 +595,14 @@ def check(sql: str, engine: str = "postgres", unrestricted: bool = False) -> lis
     # sqlglot cannot parse a few ClickHouse statements a super-admin may run.
     # The AST pass reads them in an equal form that it can parse.
     parse_sql = _clickhouse_parse_form(sql) if allow_settings else sql
-    # sqlglot cannot parse REASSIGN OWNED either. A super-admin moves object
-    # ownership with it, so the AST pass reads an equal form.
-    if unrestricted and spec.name == "postgres":
-        opaque = _postgres_opaque_blockers(parse_sql)
+    # sqlglot cannot parse REASSIGN OWNED either, nor a few other statements
+    # that a super-admin may run (_OPAQUE_BY_ENGINE). The AST pass reads an
+    # equal form of each.
+    if unrestricted and spec.name in _OPAQUE_BY_ENGINE:
+        opaque = opaque_blockers(parse_sql, spec.name)
         if opaque:
             return opaque
-        parse_sql = _postgres_parse_form(parse_sql)
+        parse_sql = parse_form(parse_sql, spec.name)
     try:
         statements = sqlglot.parse(parse_sql, read=dialect)
     except sqlglot.errors.SqlglotError as e:
@@ -642,9 +648,22 @@ def check(sql: str, engine: str = "postgres", unrestricted: bool = False) -> lis
     for stmt in statements:
         if stmt is None:
             continue
+        # sqlglot keeps the rest of a Command as text and does not look inside
+        # it. For a statement that only a super-admin may run, that text must
+        # not reach the server unchecked.
+        if (unrestricted and isinstance(stmt, exp.Command)
+                and str(stmt.this).upper() in _OPAQUE_BY_ENGINE.get(spec.name, {})):
+            blockers.append(f"QueryHub cannot check this {str(stmt.this).upper()} "
+                            f"statement.")
+            continue
         blockers.extend(_check_stmt(stmt, blocked_funcs, dialect,
                                     block_catalog_refs=spec.block_catalog_refs,
-                                    blocked_schemas=spec.blocked_schemas))
+                                    blocked_schemas=spec.blocked_schemas,
+                                    # A SQL Server super-admin may USE another
+                                    # database, so a 3-part name is the same
+                                    # reach. A linked server stays refused.
+                                    allow_other_database=(
+                                        unrestricted and spec.name == "mssql")))
         if spec.read_only:
             blockers.extend(_check_read_only_engine(
                 stmt, spec, allow_settings=allow_settings, super_admin=ch_super))
@@ -710,53 +729,293 @@ _PG_LOCK_RE = re.compile(
     re.IGNORECASE)
 
 
-# The statements that _postgres_parse_form hides from the parser, with the
-# regex that each one must match. _postgres_opaque_blockers refuses a
-# statement that starts with one of these words and does not match. Do not
-# leave it to a parse error:
+# Statements that sqlglot cannot parse, or reads as a Command and does not
+# look inside. A super-admin may run them. Each one must match its regex, and
+# the AST pass reads an equal form instead. A statement that starts with one of
+# these words and does not match is refused. Do not leave it to a parse error:
 # sqlglot 30.41 reads a postgres LOCK as a Command and keeps the rest of the
 # statement as text that the AST pass never looks at.
-_PG_OPAQUE_STATEMENTS = {
-    "LOCK": (_PG_LOCK_RE, "QueryHub cannot check this LOCK statement. "
-             "Use only table names and a lock mode in it."),
-    "SECURITY": (_PG_SECURITY_LABEL_RE, "QueryHub cannot check this SECURITY "
-                 "LABEL statement. Use only an object name and a quoted label."),
-    "REASSIGN": (_PG_REASSIGN_RE, "QueryHub cannot check this REASSIGN OWNED "
-                 "statement. Use only role names in it."),
+@dataclass(frozen=True)
+class _Opaque:
+    pattern: re.Pattern
+    message: str
+    # The form that the AST pass reads. Default: `SELECT 1`, for a statement
+    # whose regex leaves no room for a call.
+    form: Callable[[re.Match], str] = lambda m: "SELECT 1"
+    # The statements the rule applies to. Default: each statement that starts
+    # with the word.
+    applies: re.Pattern | None = None
+
+
+def _body_form(m: re.Match) -> str:
+    """The query of a cursor or the statement of a PREPARE, as written."""
+    return m.group("body")
+
+
+def _select_form(group: str) -> Callable[[re.Match], str]:
+    """`SELECT <group>`: the expressions of an EXECUTE, a PRINT or a SET."""
+    def form(m: re.Match) -> str:
+        expr = m.group(group)
+        return f"SELECT {expr}" if expr and expr.strip() else "SELECT 1"
+    return form
+
+
+_PG_NAME = r'(?:[A-Za-z_][A-Za-z0-9_$]*|"[^"]+")'
+_PG_END = r"\s*;?\s*$"
+# A cursor direction of FETCH and MOVE.
+_PG_DIRECTION = (r"(?:NEXT|PRIOR|FIRST|LAST|(?:ABSOLUTE|RELATIVE)\s+[+-]?\d+"
+                 r"|[+-]?\d+|ALL|(?:FORWARD|BACKWARD)(?:\s+(?:[+-]?\d+|ALL))?)")
+# The statements a PREPARE may hold, and the queries a cursor may read.
+_PG_PREPARABLE = r"(?=(?:SELECT|INSERT|UPDATE|DELETE|MERGE|VALUES|WITH|TABLE)\b)"
+_PG_CURSOR_QUERY = r"(?=(?:SELECT|VALUES|WITH|TABLE|\()\s*)"
+
+_PG_OPAQUE_STATEMENTS: dict[str, _Opaque] = {
+    "LOCK": _Opaque(_PG_LOCK_RE, "QueryHub cannot check this LOCK statement. "
+                    "Use only table names and a lock mode in it."),
+    "SECURITY": _Opaque(_PG_SECURITY_LABEL_RE, "QueryHub cannot check this "
+                        "SECURITY LABEL statement. Use only an object name and "
+                        "a quoted label."),
+    "REASSIGN": _Opaque(_PG_REASSIGN_RE, "QueryHub cannot check this REASSIGN "
+                        "OWNED statement. Use only role names in it."),
+    # Savepoints, cursors, prepared statements and async messages (operator,
+    # 2026-12-20). A name, a direction or a quoted payload: nothing to call.
+    "SAVEPOINT": _Opaque(
+        re.compile(rf"^\s*SAVEPOINT\s+{_PG_NAME}{_PG_END}", re.I),
+        "QueryHub cannot check this SAVEPOINT statement. Use only a name."),
+    "RELEASE": _Opaque(
+        re.compile(rf"^\s*RELEASE\s+(?:SAVEPOINT\s+)?{_PG_NAME}{_PG_END}", re.I),
+        "QueryHub cannot check this RELEASE statement. Use only a savepoint name."),
+    "FETCH": _Opaque(
+        re.compile(rf"^\s*FETCH\s+(?:{_PG_DIRECTION}\s+)?(?:(?:FROM|IN)\s+)?"
+                   rf"{_PG_NAME}{_PG_END}", re.I),
+        "QueryHub cannot check this FETCH statement. Use only a direction and "
+        "a cursor name."),
+    "MOVE": _Opaque(
+        re.compile(rf"^\s*MOVE\s+(?:{_PG_DIRECTION}\s+)?(?:(?:FROM|IN)\s+)?"
+                   rf"{_PG_NAME}{_PG_END}", re.I),
+        "QueryHub cannot check this MOVE statement. Use only a direction and "
+        "a cursor name."),
+    "CLOSE": _Opaque(
+        re.compile(rf"^\s*CLOSE\s+(?:{_PG_NAME}|ALL){_PG_END}", re.I),
+        "QueryHub cannot check this CLOSE statement. Use only a cursor name."),
+    # Not ALL: it would also remove the statements that the driver of the
+    # executor prepared, and the next statement of the request would fail.
+    "DEALLOCATE": _Opaque(
+        re.compile(rf"^\s*DEALLOCATE\s+(?:PREPARE\s+)?(?!ALL\b){_PG_NAME}{_PG_END}",
+                   re.I),
+        "QueryHub cannot check this DEALLOCATE statement. Use only the name of "
+        "a prepared statement. DEALLOCATE ALL is not allowed."),
+    "LISTEN": _Opaque(
+        re.compile(rf"^\s*LISTEN\s+{_PG_NAME}{_PG_END}", re.I),
+        "QueryHub cannot check this LISTEN statement. Use only a channel name."),
+    "UNLISTEN": _Opaque(
+        re.compile(rf"^\s*UNLISTEN\s+(?:{_PG_NAME}|\*){_PG_END}", re.I),
+        "QueryHub cannot check this UNLISTEN statement. Use only a channel name."),
+    "NOTIFY": _Opaque(
+        re.compile(rf"^\s*NOTIFY\s+{_PG_NAME}(?:\s*,\s*'(?:[^']|'')*')?{_PG_END}",
+                   re.I),
+        "QueryHub cannot check this NOTIFY statement. Use only a channel name "
+        "and a quoted payload."),
+    # The query of a cursor and the statement of a PREPARE go to the AST pass
+    # as written, so a blocked function cannot hide in them.
+    "DECLARE": _Opaque(
+        re.compile(rf"^\s*DECLARE\s+{_PG_NAME}\s+(?:BINARY\s+)?"
+                   r"(?:(?:ASENSITIVE|INSENSITIVE)\s+)?(?:(?:NO\s+)?SCROLL\s+)?"
+                   r"CURSOR\s+(?:(?:WITH|WITHOUT)\s+HOLD\s+)?FOR\s+"
+                   rf"{_PG_CURSOR_QUERY}(?P<body>.+?){_PG_END}", re.I | re.S),
+        "QueryHub cannot check this DECLARE statement. Write "
+        "DECLARE <name> CURSOR FOR <query>, where the query is a SELECT.",
+        form=_body_form),
+    "PREPARE": _Opaque(
+        re.compile(rf"^\s*PREPARE\s+{_PG_NAME}\s*"
+                   r"(?:\((?:[^;()']|\([^;()']*\))*\)\s*)?AS\s+"
+                   rf"{_PG_PREPARABLE}(?P<body>.+?){_PG_END}", re.I | re.S),
+        "QueryHub cannot check this PREPARE statement. Write "
+        "PREPARE <name> AS <statement>, where the statement is a SELECT, "
+        "INSERT, UPDATE, DELETE, MERGE or VALUES.",
+        form=_body_form),
+    "EXECUTE": _Opaque(
+        re.compile(rf"^\s*EXECUTE\s+{_PG_NAME}\s*(?:\((?P<args>.*)\))?{_PG_END}",
+                   re.I | re.S),
+        "QueryHub cannot check this EXECUTE statement. Write "
+        "EXECUTE <name> or EXECUTE <name>(<values>).",
+        form=_select_form("args")),
 }
 
 
-def _postgres_opaque_blockers(sql: str) -> list[str]:
-    """One blocker for each LOCK, SECURITY LABEL or REASSIGN OWNED statement
-    that its regex does not match. The check does not depend on the parser,
-    so a newer sqlglot cannot open it. A leading comment also fails the
-    regex, so this check refuses that statement too, as the parser did."""
+_TS_NAME = r"(?:[A-Za-z_#][\w@#$]*|\[[^\]]+\])"
+_TS_VAR = r"@[A-Za-z_][\w@#$]*"
+_TS_STR = r"N?'(?:[^']|'')*'"
+_TS_END = r"\s*;?\s*$"
+# DBCC and BULK INSERT options: names, numbers and quoted strings. No
+# parentheses inside, so no call can hide in them.
+_TS_ARGS = rf"\((?:[^;()']|{_TS_STR})*\)"
+
+_MSSQL_OPAQUE_STATEMENTS: dict[str, _Opaque] = {
+    # Operator, 2026-12-20. BACKUP, RESTORE and SHUTDOWN stay refused.
+    "DBCC": _Opaque(
+        re.compile(rf"^\s*DBCC\s+[A-Za-z_]\w*\s*(?:{_TS_ARGS})?"
+                   r"(?:\s*WITH\s+[A-Za-z_]\w*(?:\s*=\s*\w+)?"
+                   r"(?:\s*,\s*[A-Za-z_]\w*(?:\s*=\s*\w+)?)*)?" + _TS_END, re.I),
+        "QueryHub cannot check this DBCC statement. Use only names, numbers "
+        "and quoted strings as its arguments."),
+    "THROW": _Opaque(
+        re.compile(rf"^\s*THROW(?:\s+(?:[+-]?\d+|{_TS_VAR})\s*,\s*"
+                   rf"(?:{_TS_STR}|{_TS_VAR})\s*,\s*(?:\d+|{_TS_VAR}))?{_TS_END}",
+                   re.I),
+        "QueryHub cannot check this THROW statement. Use only numbers, a "
+        "quoted message and variables."),
+    "WAITFOR": _Opaque(
+        re.compile(rf"^\s*WAITFOR\s+(?:DELAY|TIME)\s+(?:'[^']*'|{_TS_VAR}){_TS_END}",
+                   re.I),
+        "QueryHub cannot check this WAITFOR statement. Write "
+        "WAITFOR DELAY '<hh:mm:ss>' or WAITFOR TIME '<hh:mm:ss>'."),
+    # Two-part names at most: the target database is chosen at submit.
+    "BULK": _Opaque(
+        re.compile(rf"^\s*BULK\s+INSERT\s+{_TS_NAME}(?:\.{_TS_NAME})?\s+FROM\s+"
+                   rf"{_TS_STR}(?:\s+WITH\s*{_TS_ARGS})?{_TS_END}", re.I),
+        "QueryHub cannot check this BULK INSERT statement. Write BULK INSERT "
+        "<table> FROM '<file>', with names, numbers and quoted strings as "
+        "options."),
+    "PRINT": _Opaque(
+        re.compile(rf"^\s*PRINT\s+(?P<expr>.+?){_TS_END}", re.I | re.S),
+        "QueryHub cannot check this PRINT statement.",
+        form=_select_form("expr")),
+    # A variable assignment. A session option has its own rule below.
+    "SET": _Opaque(
+        re.compile(rf"^\s*SET\s+{_TS_VAR}\s*[-+*/%&|^]?=\s*(?P<expr>.+?){_TS_END}",
+                   re.I | re.S),
+        "QueryHub cannot check this SET statement. Write SET @<variable> = "
+        "<value>.",
+        form=_select_form("expr"),
+        applies=re.compile(rf"^\s*SET\s+{_TS_VAR}", re.I)),
+    # Session options (operator, 2026-12-20): names, numbers and one quoted
+    # value. No parentheses, so no call can hide in them.
+    "SET ": _Opaque(
+        re.compile(rf"^\s*SET\s+(?!@)[^();'@]*(?:{_TS_STR}|@\w+)?[^();'@]*{_TS_END}",
+                   re.I),
+        "QueryHub cannot check this SET statement. Use only option names, "
+        "ON, OFF, numbers and one quoted value."),
+    "SAVE": _Opaque(
+        re.compile(rf"^\s*SAVE\s+TRAN(?:SACTION)?\s+(?:{_TS_NAME}|{_TS_VAR}){_TS_END}",
+                   re.I),
+        "QueryHub cannot check this SAVE TRANSACTION statement. Use only a "
+        "savepoint name."),
+    "USE": _Opaque(
+        re.compile(rf"^\s*USE\s+{_TS_NAME}{_TS_END}", re.I),
+        "QueryHub cannot check this USE statement. Use only a database name."),
+    "RECONFIGURE": _Opaque(
+        re.compile(rf"^\s*RECONFIGURE(?:\s+WITH\s+OVERRIDE)?{_TS_END}", re.I),
+        "QueryHub cannot check this RECONFIGURE statement."),
+    "RAISERROR": _Opaque(
+        re.compile(rf"^\s*RAISERROR\s*\((?P<args>.+)\)"
+                   r"(?:\s+WITH\s+(?:LOG|NOWAIT|SETERROR)(?:\s*,\s*(?:LOG|NOWAIT|SETERROR))*)?"
+                   + _TS_END, re.I | re.S),
+        "QueryHub cannot check this RAISERROR statement.",
+        form=_select_form("args")),
+    # A cursor. sqlglot reads any other DECLARE on its own.
+    "DECLARE": _Opaque(
+        re.compile(rf"^\s*DECLARE\s+{_TS_NAME}\s+(?:(?:INSENSITIVE|SCROLL)\s+)*"
+                   r"CURSOR(?:\s+(?:LOCAL|GLOBAL|FORWARD_ONLY|SCROLL|STATIC|KEYSET"
+                   r"|DYNAMIC|FAST_FORWARD|READ_ONLY|SCROLL_LOCKS|OPTIMISTIC"
+                   r"|TYPE_WARNING))*\s+FOR\s+(?=(?:SELECT|WITH)\b)(?P<body>.+?)"
+                   r"(?:\s+FOR\s+(?:READ\s+ONLY|UPDATE(?:\s+OF\s+[\w\s,\[\]]+)?))?"
+                   + _TS_END, re.I | re.S),
+        "QueryHub cannot check this cursor. Write DECLARE <name> CURSOR FOR "
+        "<query>, where the query is a SELECT.",
+        form=_body_form,
+        applies=re.compile(rf"^\s*DECLARE\s+{_TS_NAME}\s+(?:(?:INSENSITIVE|SCROLL)\s+)*"
+                           r"CURSOR\b", re.I)),
+    "OPEN": _Opaque(
+        re.compile(rf"^\s*OPEN\s+(?:GLOBAL\s+)?(?:{_TS_NAME}|{_TS_VAR}){_TS_END}", re.I),
+        "QueryHub cannot check this OPEN statement. Use only a cursor name."),
+    "CLOSE": _Opaque(
+        re.compile(rf"^\s*CLOSE\s+(?:GLOBAL\s+)?(?:{_TS_NAME}|{_TS_VAR}){_TS_END}", re.I),
+        "QueryHub cannot check this CLOSE statement. Use only a cursor name."),
+    "DEALLOCATE": _Opaque(
+        re.compile(rf"^\s*DEALLOCATE\s+(?:GLOBAL\s+)?(?:{_TS_NAME}|{_TS_VAR}){_TS_END}",
+                   re.I),
+        "QueryHub cannot check this DEALLOCATE statement. Use only a cursor name."),
+    "FETCH": _Opaque(
+        re.compile(rf"^\s*FETCH\s+(?:(?:NEXT|PRIOR|FIRST|LAST|(?:ABSOLUTE|RELATIVE)"
+                   rf"\s+(?:[+-]?\d+|{_TS_VAR}))\s+)?(?:FROM\s+)?(?:GLOBAL\s+)?"
+                   rf"(?:{_TS_NAME}|{_TS_VAR})(?:\s+INTO\s+{_TS_VAR}"
+                   rf"(?:\s*,\s*{_TS_VAR})*)?{_TS_END}", re.I),
+        "QueryHub cannot check this FETCH statement. Use only a direction, a "
+        "cursor name and INTO variables."),
+}
+
+_OPAQUE_BY_ENGINE = {"postgres": _PG_OPAQUE_STATEMENTS,
+                     "mssql": _MSSQL_OPAQUE_STATEMENTS}
+
+
+def _without_comments(part: str) -> str:
+    """One statement without its comments. A comment cannot change what the
+    regexes above accept."""
+    parsed = sqlparse.parse(part)
+    if not parsed:
+        return part.strip()
+    return "".join(t.value for t in parsed[0].flatten()
+                   if t.ttype not in sqlparse.tokens.Comment).strip()
+
+
+def _opaque_rule(part: str, engine: str) -> tuple[_Opaque | None, str]:
+    """The rule of the engine for one statement, and the statement without
+    comments. (None, text) when no rule applies."""
+    text = _without_comments(part)
+    m = re.match(r"\s*([A-Za-z]+)", text)
+    word = m.group(1).upper() if m else ""
+    rules = _OPAQUE_BY_ENGINE.get(engine, {})
+    rule = rules.get(word)
+    if rule is not None and rule.applies is not None and not rule.applies.match(text):
+        # SQL Server: SET @x = ... is the variable rule, any other SET the
+        # session option rule.
+        rule = rules.get(word + " ")
+    if rule is None:
+        return None, text
+    return rule, text
+
+
+def opaque_blockers(sql: str, engine: str) -> list[str]:
+    """One blocker for each statement that starts with a word of
+    `_OPAQUE_BY_ENGINE` and does not match its regex. The check does not
+    depend on the parser, so a newer sqlglot cannot open it."""
     out: list[str] = []
     for part in sqlparse.split(sql):
-        parsed = sqlparse.parse(part)
-        first = parsed[0].token_first(skip_cm=True, skip_ws=True) if parsed else None
-        word = (first.normalized or "").split()[0].upper() if first and first.normalized.strip() else ""
-        rule = _PG_OPAQUE_STATEMENTS.get(word)
-        if rule and not rule[0].match(part) and rule[1] not in out:
-            out.append(rule[1])
+        rule, text = _opaque_rule(part, engine)
+        if rule and not rule.pattern.match(text) and rule.message not in out:
+            out.append(rule.message)
     return out
 
 
-def _postgres_parse_form(sql: str) -> str:
-    """`sql` with each `REASSIGN OWNED BY <roles> TO <role>`, each `LOCK` and
-    each `SECURITY LABEL` replaced by `SELECT 1` for the AST pass. Their regexes
-    leave no room for a call or a second statement. Never executed:
-    query_safety keeps the text that runs."""
-    parts = sqlparse.split(sql)
-
-    def opaque(p: str) -> bool:
-        return bool(_PG_REASSIGN_RE.match(p) or _PG_SECURITY_LABEL_RE.match(p)
-                    or _PG_LOCK_RE.match(p))
-
-    if not any(opaque(p) for p in parts):
+def parse_form(sql: str, engine: str) -> str:
+    """`sql` with each statement of `_OPAQUE_BY_ENGINE` replaced by the form
+    that the AST pass reads. Never executed: query_safety keeps the text that
+    runs. Call opaque_blockers first: a statement that does not match stays as
+    it is here."""
+    if engine not in _OPAQUE_BY_ENGINE:
         return sql
-    out = ["SELECT 1" if opaque(p) else p.strip().rstrip(";") for p in parts]
+    parts = sqlparse.split(sql)
+    out, changed = [], False
+    for part in parts:
+        rule, text = _opaque_rule(part, engine)
+        m = rule.pattern.match(text) if rule else None
+        if m and rule:
+            out.append(rule.form(m).strip().rstrip(";"))
+            changed = True
+        else:
+            out.append(part.strip().rstrip(";"))
+    if not changed:
+        return sql
     return ";\n".join(s for s in out if s.strip())
+
+
+def _postgres_opaque_blockers(sql: str) -> list[str]:
+    return opaque_blockers(sql, "postgres")
+
+
+def _postgres_parse_form(sql: str) -> str:
+    return parse_form(sql, "postgres")
 
 
 def _clickhouse_parse_form(sql: str) -> str:
@@ -884,7 +1143,8 @@ def _check_read_only_engine(stmt: exp.Expression, spec, *,
 def _check_stmt(stmt: exp.Expression, blocked_funcs: frozenset = _DANGEROUS_FUNCS,
                 dialect: str = "postgres",
                 block_catalog_refs: bool = False,
-                blocked_schemas: frozenset = frozenset()) -> Iterable[str]:
+                blocked_schemas: frozenset = frozenset(),
+                allow_other_database: bool = False) -> Iterable[str]:
     out: list[str] = []
 
     # 0a. A SELECT with no columns at all. PostgreSQL accepts `SELECT FROM users`
@@ -985,7 +1245,7 @@ def _check_stmt(stmt: exp.Expression, blocked_funcs: frozenset = _DANGEROUS_FUNC
                     f"outside the approved target. Remove the catalog prefix "
                     f"and use database.table."
                 )
-            else:
+            elif not allow_other_database:
                 out.append(
                     f"Cross-database reference `{ref}` is blocked. A 3-part "
                     f"name (database.schema.object) reaches another database "

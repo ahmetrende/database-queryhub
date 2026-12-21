@@ -17,6 +17,12 @@ export default defineConfig({
     // Rollup (vite 6) happened not to care; that was luck, not design.
     preserveSymlinks: true,
   },
+  // The grammar worker (src/grammar-worker.js) loads each SQL dialect with a
+  // dynamic import. An ES-module worker keeps each dialect in its own chunk,
+  // so PostgreSQL does not load the Athena grammar too.
+  worker: {
+    format: 'es',
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,

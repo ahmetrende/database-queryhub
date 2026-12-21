@@ -422,5 +422,5 @@ test('the shortcut row and the styles exist', () => {
   assert.match(html, /\.qh-ac-ed\.is-cols \.qh-ac-ed-opt \{ display: grid; grid-template-columns: 16px /);
   assert.match(html, /\.qh-ac-ed-chk\.is-on \{/);
   assert.match(html, /\.qh-ac-ed-foot \{/);
-  assert.match(html, /\.ac-t-table, \.ac-t-cte \{/);
+  assert.match(html, /\.ac-t-table, \.ac-t-cte, \.ac-t-alias \{/);
 });

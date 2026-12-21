@@ -69,7 +69,7 @@ def _force_blocked(monkeypatch, message="nope"):
     report = query_safety.SafetyReport()
     report.blockers.append(message)
     monkeypatch.setattr(cs.query_safety, "analyze",
-                        lambda sql, engine="postgres", unrestricted=False: report)
+                        lambda sql, engine="postgres", unrestricted=False, session=False: report)
     return report
 
 
@@ -109,7 +109,7 @@ def test_an_unblocked_query_does_get_past_the_gate(submit_env, monkeypatch):
     what, the ones above would prove nothing about the gate specifically."""
     clean = query_safety.SafetyReport()
     monkeypatch.setattr(cs.query_safety, "analyze",
-                        lambda sql, engine="postgres", unrestricted=False: clean)
+                        lambda sql, engine="postgres", unrestricted=False, session=False: clean)
     with pytest.raises(AssertionError, match="reached past the safety gate"):
         cs.validate_submission(
             "U0EXAMPLE01", "someone", target_server_id=7, database_name="db",
@@ -139,7 +139,7 @@ def test_a_blocked_query_is_never_executed(monkeypatch):
     report = query_safety.SafetyReport()
     report.blockers.append("blocked at execution time")
     monkeypatch.setattr(executor.query_safety, "analyze",
-                        lambda sql, engine="postgres", unrestricted=False: report)
+                        lambda sql, engine="postgres", unrestricted=False, session=False: report)
 
     def _no_connections(*a, **k):
         raise AssertionError("opened a connection for a blocked query")

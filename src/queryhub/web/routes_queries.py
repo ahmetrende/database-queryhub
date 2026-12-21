@@ -80,6 +80,11 @@ class QueryIn(BaseModel):
     # an older client, or a draft that has since been reaped, simply gets a
     # fresh id — see core_submit._claim_draft.
     draftId: int | None = None
+    # A random key that this editor tab keeps while it is open. A
+    # super-admin's PostgreSQL runs of one tab share one connection by it, so
+    # a temp table or a SET of one run is there for the next (tab_session.py).
+    # Any other request ignores it.
+    sessionKey: str | None = Field(default=None, max_length=64)
     # The operator answered the "this deletes / rewrites everything" prompt.
     # Only meaningful for a super-admin: for anyone else that statement is a
     # blocker, and a blocker is not something a flag can clear.
@@ -383,6 +388,7 @@ def submit_query(body: QueryIn, request: Request,
                      and ai.is_enabled_for(uid)),
         result_to_slack=_result_to_slack(claims, body.resultToSlack),
         default_schema=body.defaultSchema,
+        session_key=body.sessionKey,
     )
     if isinstance(prep, core_submit.Rejection):
         _record_refusal(claims, "web", t.id, body.databaseId, body.sql, prep)
@@ -879,8 +885,11 @@ def classify_query(body: ClassifyIn, claims: dict = Depends(deps.current_user)):
     # button also flipped from "Run" to "Submit for approval" for a statement
     # submit would have run outright.
     unrestricted = admins.is_super_admin(uid)
+    # The editor sends every run of a super-admin with the key of its tab, so
+    # the answer here is the one for a run in that session (tab_session.py).
     safety = query_safety.analyze(sql, engine=t.engine,
-                                  unrestricted=unrestricted)
+                                  unrestricted=unrestricted,
+                                  session=unrestricted)
     required = safety.main_tier or "ro"
 
     # Does the user's grant on THIS database reach the required tier? This is

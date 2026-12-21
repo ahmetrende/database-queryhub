@@ -250,8 +250,8 @@ test('both editor engines use qhListKey, a hover sets no `moved`, and the frame 
   const shared = src.slice(at, src.indexOf('\n}\n', at));
   assert.equal(count('const act = qhListKey(ac, value.slice(itFrom, ac.end), e.key, e);'), 1);
   assert.ok(shared.includes('const act = qhListKey(ac, value.slice(itFrom, ac.end), e.key, e);'), 'in qhAcKey');
-  assert.equal(count('const framed = !!ac.soft && !ac.moved;'), 1);
-  assert.ok(shared.includes('const framed = !!ac.soft && !ac.moved;'), 'in qhAcKey');
+  assert.equal(count('const framed = !!(ac.soft || ac.partial) && !ac.moved;'), 1);
+  assert.ok(shared.includes('const framed = !!(ac.soft || ac.partial) && !ac.moved;'), 'in qhAcKey');
   assert.equal(count('if (qhAcKey(acEnv(), e)) return;'), 2, 'the CodeMirror and the textarea key handler');
   assert.equal(count("? ' is-frame' : ' is-hi'"), 2);
   // A hover does not move the highlight (Devart A4): only a key or a click does.
@@ -468,8 +468,8 @@ test('Ctrl+Space in an alias position selects a keyword, and Enter inserts it', 
   const sel = ed.selected();
   assert.ok(sel, 'the first row is selected');
   assert.equal(ed.framed(), null);
-  // The phrases come before the single keywords, by name: CROSS JOIN is first.
-  assert.equal(sel, 'CROSS JOIN', sel + ' is a phrase that can follow a table');
+  // The keywords follow the Devart order after a FROM table: AS is first.
+  assert.equal(sel, 'AS', sel + ' is the first keyword after a table');
   ed.press('Enter');
   assert.equal(ed.drv.text, sql + sel);
 });

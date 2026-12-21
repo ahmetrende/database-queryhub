@@ -9,6 +9,7 @@ from __future__ import annotations
 import collections
 import csv
 import itertools
+import functools
 import json
 import io
 import logging
@@ -37,7 +38,7 @@ if TYPE_CHECKING:  # only a type hint — no runtime dependency on slack_sdk
     from slack_sdk.web import WebClient
 
 from . import display_time
-from . import access, admins, audit, auto_approve, cancellation, cell_format, core_submit, db, engines, errors, origins, owner_roles, pg_types, pii, pii_lineage, profile_sync, query_safety, query_secrets, ratings, replicas, requesters, row_limits, schema_catalog, sql_audit_comment, stmt_guard, targets, teams
+from . import access, admins, audit, auto_approve, cancellation, cell_format, core_submit, db, engines, errors, origins, owner_roles, pg_types, pii, pii_lineage, profile_sync, query_safety, query_secrets, ratings, replicas, requesters, row_limits, schema_catalog, sql_audit_comment, stmt_guard, tab_session, targets, teams
 from . import config as cfg
 from .slack_app import notifications
 
@@ -204,6 +205,41 @@ def _role_at_connect(super_role: str | None) -> str | None:
     if super_role and _PLAIN_ROLE_NAME.match(super_role):
         return super_role
     return None
+
+
+def _tab_session_for(request: dict, target, unrestricted: bool,
+                    run_on) -> tuple[tuple | None, str | None, str | None]:
+    """The tab session of this run: (key, connection role, why not).
+
+    A key only when the run can use the session of its editor tab
+    (tab_session.py): a super-admin, a PostgreSQL target with a super role,
+    not a chosen replica, and the limits allow it. Otherwise the key is None
+    and the third value says why, or is None when the request had no tab."""
+    key = tab_session.key_of(request)
+    if key is None:
+        return None, None, None
+    if not unrestricted or target.engine != tab_session.ENGINE:
+        # Super-admin standing is read again for every run. A requester who
+        # lost it runs on their own tier login, and the session connection
+        # (DDL login, super role) closes now, not when it is idle.
+        tab_session.drop(key)
+        return None, None, None
+    if not tab_session.enabled():
+        tab_session.drop(key)
+        return None, None, tab_session.SKIP_OFF
+    if run_on.kind == "replica":
+        return None, None, tab_session.SKIP_REPLICA
+    role = _super_role_for(request["requester_slack_id"], target.id, "ddl")
+    if not role or not _role_at_connect(role):
+        tab_session.drop(key)
+        return None, None, tab_session.SKIP_NO_ROLE
+    if not tab_session.held_here(key):
+        reason = tab_session.cap_refusal(
+            tab_session.open_count(request["requester_slack_id"]),
+            tab_session.open_count())
+        if reason is not None:
+            return None, None, reason
+    return key, role, None
 
 
 def _team_role_for(principal_id: str, target_id: int) -> str | None:
@@ -717,7 +753,8 @@ def _is_txn_incompatible(sql: str) -> bool:
     return query_safety.is_txn_incompatible(sql)
 
 
-def _txn_mode(main_stmts: list, prelude_stmts: list, unrestricted: bool) -> str:
+def _txn_mode(main_stmts: list, prelude_stmts: list, unrestricted: bool,
+              wrapped: bool = False, segmented: bool = False) -> str:
     """How a PostgreSQL request runs.
 
     * `autocommit`: one statement and no SET prelude. CREATE INDEX
@@ -730,7 +767,19 @@ def _txn_mode(main_stmts: list, prelude_stmts: list, unrestricted: bool) -> str:
       asked them first.
     * `escalate`: the same request from anyone else. It goes to manual DBA
       execution.
+
+    `wrapped`: a super-admin's script in BEGIN ... COMMIT or BEGIN ...
+    ROLLBACK. It always runs in a transaction, also with one statement, so
+    that a ROLLBACK at the end can undo it.
+
+    `segmented`: a super-admin's script with BEGIN, COMMIT or ROLLBACK in the
+    middle (report.txn_segments). It runs as `segments`: autocommit, and the
+    script's own BEGIN ... COMMIT blocks are sent to the server as written.
     """
+    if segmented:
+        return "segments"
+    if wrapped:
+        return "transaction"
     if len(main_stmts) == 1 and not prelude_stmts:
         return "autocommit"
     if not any(_is_txn_incompatible(s.rewritten) for s in main_stmts):
@@ -744,12 +793,55 @@ def _session_set(stmt: str) -> str:
     return re.sub(r"^\s*SET\s+LOCAL\s+", "SET ", stmt, count=1, flags=re.IGNORECASE)
 
 
+class _Segments:
+    """The BEGIN / COMMIT / ROLLBACK statements of a super-admin's script
+    (SafetyReport.txn_segments), sent in their place on an autocommit
+    connection. Counts the main statements whose work is committed."""
+
+    def __init__(self, controls: list, total: int) -> None:
+        self._todo = list(controls)
+        self.total = total
+        self.committed = 0
+        self.in_block = False
+        self._block = 0
+
+    def run_until(self, cur, position: int, audit_tag: str) -> None:
+        """Send every control statement placed at or before `position`."""
+        while self._todo and self._todo[0][0] <= position:
+            _, text = self._todo.pop(0)
+            kind = query_safety.pg_txn_control_kind(
+                " ".join(query_safety.code_text(text).split()))
+            cur.execute(audit_tag + text)
+            if kind == "begin":
+                self.in_block, self._block = True, 0
+            elif kind == "commit":
+                self.committed += self._block
+                self.in_block, self._block = False, 0
+            else:
+                self.in_block, self._block = False, 0
+
+    def ran_one(self) -> None:
+        """One main statement ended without an error."""
+        if self.in_block:
+            self._block += 1
+        else:
+            self.committed += 1
+
+
 def _script_note(request: dict) -> str:
     """What a failed autocommit script already committed, or ''.
 
     `_script_progress` is (statements done, statements in the script). The
     executor sets it only for a super-admin's autocommit script."""
     done, total = request.get("_script_progress") or (0, 0)
+    failed_at = request.get("_script_failed_at")
+    if failed_at is not None:
+        # A script with its own BEGIN ... COMMIT blocks: the committed
+        # statements are not always the first ones.
+        lost = (" The open transaction rolled back."
+                if request.get("_script_in_block") else "")
+        return (f"{done} of {total} statements stay committed. Statement "
+                f"{failed_at} failed.{lost} ")
     if not done:
         return ""
     ran = "Statement 1" if done == 1 else f"Statements 1-{done}"
@@ -974,7 +1066,8 @@ def _run(request: dict, client: WebClient) -> None:
         #     meant nothing.
         unrestricted = admins.is_super_admin(request["requester_slack_id"])
         report = query_safety.analyze(
-            request["query"], engine=target.engine, unrestricted=unrestricted)
+            request["query"], engine=target.engine, unrestricted=unrestricted,
+            session=bool(request.get("session_key")))
         if report.blocked:
             _fail(client, request, " ".join(report.blockers))
             return
@@ -1055,13 +1148,22 @@ def _run(request: dict, client: WebClient) -> None:
                         request_id, run_on_ignored)
             run_on = replicas.AUTO
 
+        # The session of the editor tab, when this run can use it. It uses
+        # the DDL login and the super role for every tier, so that a temp
+        # table of a DDL run is there for a read-only run (tab_session.py).
+        session_key, session_role, session_skip = _tab_session_for(
+            request, target, unrestricted, run_on)
+        if session_skip is not None:
+            request["_tab_session"] = {"state": "skipped", "reason": session_skip}
+
         # An engine whose identity is an assumed role has no credential to
         # resolve, and "no credential" must not read as "not provisioned yet"
         # — which is what the two refusals below would tell the user.
         db_user, password = "", ""
         if engines.spec(target.engine).requires_credentials:
             try:
-                db_user, password = targets.get_credentials(target.id, mode)
+                db_user, password = targets.get_credentials(
+                    target.id, "ddl" if session_key is not None else mode)
             except LookupError:
                 _fail(
                     client, request,
@@ -1087,7 +1189,8 @@ def _run(request: dict, client: WebClient) -> None:
         # consults a replica. A chosen replica skips the automatic rules, and
         # when it cannot run the query the request FAILS here: running it on
         # the primary instead would hand back the answer they chose not to get.
-        if run_on.kind == "primary":
+        # A tab session runs on the primary: its temp tables live there.
+        if run_on.kind == "primary" or session_key is not None:
             replica = replicas.Decision()
         elif run_on.kind == "replica":
             replica = replicas.chosen(target, run_on.replica_id, mode,
@@ -1136,7 +1239,9 @@ def _run(request: dict, client: WebClient) -> None:
         # else entirely. For a path whose entire justification is that the
         # powerful thing is the LOGGED thing, the one fact worth logging was
         # the one missing.
-        super_role = _super_role_for(request["requester_slack_id"], target.id, mode)
+        super_role = (session_role if session_key is not None
+                      else _super_role_for(request["requester_slack_id"],
+                                           target.id, mode))
         assume_role = (super_role
                        or _team_role_for(request["requester_slack_id"], target.id))
 
@@ -1174,10 +1279,14 @@ def _run(request: dict, client: WebClient) -> None:
                           # elevation in play that is no longer who ran the
                           # statement. Absent when nothing was assumed.
                           **({"assumed_role": assume_role,
-                              "elevated": bool(_super_role_for(
-                                  request["requester_slack_id"], target.id,
-                                  mode))}
-                             if assume_role else {})})
+                              "elevated": session_key is not None or bool(
+                                  _super_role_for(request["requester_slack_id"],
+                                                  target.id, mode))}
+                             if assume_role else {}),
+                          # The run used the session of its editor tab: the
+                          # DDL login and the super role, for any tier.
+                          **({"tab_session": True}
+                             if session_key is not None else {})})
             # A super-admin's choice of where it runs, in the same transaction
             # as the claim: written only when the choice was honoured, and
             # before the query runs, so a run that then fails is still on the
@@ -1245,7 +1354,9 @@ def _run(request: dict, client: WebClient) -> None:
         # can't write, and a mis-classification can't mutate data — the RO
         # db role is no longer the only barrier between a "read" and a write.
         # RW/DDL tiers must be able to write, so this is scoped to RO only.
-        if mode == "ro":
+        # A tab session sets read-only per run, before the transaction
+        # starts (tab_session.Lease); its connection lives on between runs.
+        if mode == "ro" and session_key is None:
             options += " -c default_transaction_read_only=on"
         # The super role is given when the connection opens, not with SET ROLE
         # after it. RESET ROLE returns to the connection-time role. With SET
@@ -1261,9 +1372,12 @@ def _run(request: dict, client: WebClient) -> None:
 
         # Autocommit, a transaction, a super-admin's autocommit script, or
         # manual DBA execution: see _txn_mode.
-        txn_mode = _txn_mode(main_stmts, prelude_stmts, unrestricted)
-        autocommit = txn_mode in ("autocommit", "script")
-        script_autocommit = txn_mode == "script"
+        txn_mode = _txn_mode(main_stmts, prelude_stmts, unrestricted,
+                             wrapped=bool(report.txn_wrapper),
+                             segmented=bool(report.txn_segments))
+        autocommit = txn_mode in ("autocommit", "script", "segments")
+        script_autocommit = txn_mode in ("script", "segments")
+        segmented = txn_mode == "segments"
         if txn_mode == "escalate":
             _escalate_to_dba(
                 client, request,
@@ -1292,7 +1406,7 @@ def _run(request: dict, client: WebClient) -> None:
         route = replica.route
         while True:
             try:
-                with psycopg.connect(
+                connect_kw: dict[str, Any] = dict(
                     host=route.host if route else target.host,
                     port=route.port if route else target.port,
                     dbname=request["database_name"],
@@ -1303,7 +1417,21 @@ def _run(request: dict, client: WebClient) -> None:
                     **cfg.target_ssl_kwargs(route.host if route else target.host),
                     autocommit=autocommit,
                     options=options,
-                ) as conn:
+                )
+                lease: tab_session.Lease | None = None
+                if session_key is not None:
+                    lease = tab_session.Lease(
+                        key=session_key, person=requester,
+                        connect=functools.partial(psycopg.connect, **connect_kw),
+                        autocommit=autocommit, read_only=(mode == "ro"),
+                        app_name=app_name,
+                        open_sql=[f"SET search_path = "
+                                  f"{search_path_for('ddl')}"])
+                with (lease if lease is not None
+                      else psycopg.connect(**connect_kw)) as conn:
+                    if lease is not None:
+                        request["_tab_session"] = {
+                            "state": "new" if lease.new else "reused"}
                     # `infinity` / `-infinity` timestamps come back as text instead of
                     # raising while the row is being read. pg_roles.rolvaliduntil is
                     # infinity for any role without VALID UNTIL, which made
@@ -1314,7 +1442,11 @@ def _run(request: dict, client: WebClient) -> None:
                     # being dropped: nine statements finished as "0 rows" and read as
                     # if nothing had happened.
                     notice_buf: list[dict] = []
-                    conn.add_notice_handler(_notice_collector(notice_buf))
+                    notice_handler = _notice_collector(notice_buf)
+                    conn.add_notice_handler(notice_handler)
+                    if lease is not None:
+                        lease.on_release(
+                            lambda: conn.remove_notice_handler(notice_handler))
                     with conn.cursor() as cur:
                         # Pin search_path with pg_catalog FIRST so a same-named object in
                         # a writable schema (e.g. a malicious public.now()) can't shadow a
@@ -1337,9 +1469,17 @@ def _run(request: dict, client: WebClient) -> None:
                         # write queries, where the bot runs someone else's SQL and a
                         # shadowed operator could change what it means, keep the strict
                         # order.
-                        scope = "" if autocommit else "LOCAL "
-                        path = search_path_for(mode, request.get("default_schema"))
-                        cur.execute(f"SET {scope}search_path = {path}")
+                        #
+                        # A tab session set its path when it opened, and a SET
+                        # search_path of the person stays. A default schema
+                        # of this run changes it for the session.
+                        scope = "" if (autocommit or lease is not None) else "LOCAL "
+                        if lease is None:
+                            path = search_path_for(mode, request.get("default_schema"))
+                            cur.execute(f"SET {scope}search_path = {path}")
+                        elif request.get("default_schema"):
+                            path = search_path_for("ddl", request.get("default_schema"))
+                            cur.execute(f"SET search_path = {path}")
 
                         # Record which target backend is about to run this, so a user
                         # (or the runaway watchdog) can actually stop it. Without a pid
@@ -1368,9 +1508,13 @@ def _run(request: dict, client: WebClient) -> None:
                         # Prelude SET LOCAL statements (auto-rewritten to LOCAL by
                         # query_safety). In autocommit only a super-admin's script
                         # has them, and they run as session SETs there.
+                        # In a tab session they are session SETs too: they
+                        # stay for the next run of the tab.
                         for s in prelude_stmts:
-                            cur.execute(audit_tag + (_session_set(s.rewritten)
-                                                     if autocommit else s.rewritten))
+                            cur.execute(audit_tag + (
+                                _session_set(s.rewritten)
+                                if (autocommit or lease is not None)
+                                else s.rewritten))
 
                         # An EXPLAIN plan is delivered inline as a code block rather
                         # than a file — but only for a lone EXPLAIN statement, and
@@ -1383,8 +1527,17 @@ def _run(request: dict, client: WebClient) -> None:
                         # Run main statements, capture per-statement result.
                         stmt_results: list[_StmtResult] = []
                         notice_mark = 0
+                        # The script's own BEGIN / COMMIT / ROLLBACK, each sent
+                        # before the main statement at its position.
+                        segs = _Segments(report.txn_segments, len(main_stmts))
                         for i, s in enumerate(main_stmts, start=1):
-                            if script_autocommit:
+                            if segmented:
+                                segs.run_until(cur, i - 1, audit_tag)
+                                request["_script_progress"] = (segs.committed,
+                                                               len(main_stmts))
+                                request["_script_failed_at"] = i
+                                request["_script_in_block"] = segs.in_block
+                            elif script_autocommit:
                                 # Read by _fail and _escalate_to_dba when
                                 # statement i fails after the ones before it
                                 # committed.
@@ -1423,9 +1576,19 @@ def _run(request: dict, client: WebClient) -> None:
                             res.notices = notice_buf[notice_mark:]
                             notice_mark = len(notice_buf)
                             stmt_results.append(res)
+                            segs.ran_one()
 
+                        if segmented:
+                            segs.run_until(cur, len(main_stmts), audit_tag)
+                            for key in ("_script_failed_at", "_script_in_block"):
+                                request.pop(key, None)
                         if not autocommit:
-                            conn.commit()
+                            # A super-admin's BEGIN ... ROLLBACK script: a test
+                            # run. Every change is undone here.
+                            if report.txn_wrapper == "rollback":
+                                conn.rollback()
+                            else:
+                                conn.commit()
                         if script_autocommit:
                             request.pop("_script_progress", None)
                             if mode in ("rw", "ddl"):
@@ -1459,7 +1622,8 @@ def _run(request: dict, client: WebClient) -> None:
                   # per statement, and the explicit commit ran above.
                   committed_mutation=bool(
                       committed["mutation"]
-                      or (not autocommit and mode in ("rw", "ddl"))))
+                      or (not autocommit and mode in ("rw", "ddl")
+                          and report.txn_wrapper != "rollback")))
 
     except psycopg.errors.QueryCanceled as e:
         _db_clock_error(request_id, e)
@@ -1496,6 +1660,11 @@ def _run(request: dict, client: WebClient) -> None:
             f"ask the DBA team to raise the limit.\n"
             f"_Postgres said:_ {scrubbed}"
         )
+        if admins.is_super_admin(request.get("requester_slack_id") or ""):
+            from . import long_run
+            msg += (f"\nAs a super-admin, you can give one request up to "
+                    f"{_fmt_duration(long_run.max_sec())}. Put "
+                    f"`SET statement_timeout = '30min';` before the statement.")
         _fail(client, request, msg)
         return
 
@@ -1873,6 +2042,8 @@ def _finalize(client: WebClient, request: dict, stmt_results: list,
     # answers "did all nine of them run".
     try:
         notes = _run_notes(stmt_results, replica=replica)
+        if request.get("_tab_session"):
+            notes["session"] = request["_tab_session"]
         with db.transaction() as cur:
             cur.execute("UPDATE requests SET run_notes = %s WHERE id = %s",
                         (json.dumps(notes), request_id))
@@ -2126,6 +2297,9 @@ def _run_mssql(client: WebClient, request: dict, target, mode: str, report,
     from . import mssql_exec
     request_id = request["id"]
     main_stmts = [s for s in report.statements if s.kind != "set"]
+    main_stmts, limits = _mssql_run_list(main_stmts, report)
+    # RECONFIGURE, CREATE DATABASE and the like cannot run in a transaction.
+    autocommit = bool(getattr(report, "mssql_autocommit", False))
     result_format = request.get("result_format") or "csv"
     db_name = request["database_name"]
     audit_tag = sql_audit_comment.for_request(request)
@@ -2163,7 +2337,7 @@ def _run_mssql(client: WebClient, request: dict, target, mode: str, report,
     try:
         t_start = time.monotonic()
         _db_clock_start(request_id)
-        if kill_spid is not None:
+        if kill_spid is not None or autocommit:
             # Autocommit is set before EXECUTE AS, so no statement of this
             # session runs in a transaction.
             conn.autocommit = True
@@ -2193,7 +2367,8 @@ def _run_mssql(client: WebClient, request: dict, target, mode: str, report,
                     _mssql_statements(cur, run, main_stmts, request, target,
                                       mode, write_run, stmt_results,
                                       result_format, audit_tag, max_rows,
-                                      max_csv_bytes, unmask)
+                                      max_csv_bytes, unmask,
+                                      limits=limits, autocommit=autocommit)
                     if not run.begin_commit():
                         raise MssqlStopped(_MSSQL_STOPPED_MESSAGE)
                 except Exception as e:
@@ -2201,7 +2376,11 @@ def _run_mssql(client: WebClient, request: dict, target, mode: str, report,
                     if run.cancelled and not isinstance(e, MssqlStopped):
                         raise MssqlStopped(_MSSQL_STOPPED_MESSAGE) from e
                     raise
-                conn.commit()
+                # A super-admin's BEGIN TRAN ... ROLLBACK script: a test run.
+                if report.txn_wrapper == "rollback":
+                    conn.rollback()
+                else:
+                    conn.commit()
         elapsed = time.monotonic() - t_start
         _db_clock_stop(request_id)
     finally:
@@ -2212,7 +2391,38 @@ def _run_mssql(client: WebClient, request: dict, target, mode: str, report,
     # result is too large to deliver.
     _finalize(client, request, stmt_results, csv_paths,
               max_csv_bytes=max_csv_bytes, target=target, elapsed=elapsed,
-              committed_mutation=mode in ("rw", "ddl"))
+              committed_mutation=(mode in ("rw", "ddl")
+                                  and report.txn_wrapper != "rollback"))
+
+
+def _mssql_run_list(main_stmts: list, report) -> tuple[list, list[int]]:
+    """What `_mssql_statements` runs for a request, and for each item the most
+    statements that the server may count in it.
+
+    Without `report.mssql_batches`, each statement runs as a batch of its own,
+    as before. With it (a super-admin's script with GO, DECLARE or control
+    flow, see query_safety.MssqlBatch), a batch that declares a variable or
+    holds IF, WHILE, BEGIN ... END or TRY ... CATCH goes to the server whole,
+    as written: a T-SQL variable lives for one batch, and sqlparse keeps a
+    block as one statement anyway. The other batches run statement by
+    statement. GO <n> repeats a batch n times."""
+    batches = getattr(report, "mssql_batches", None) or []
+    if not batches:
+        return main_stmts, [1] * len(main_stmts)
+    items: list = []
+    limits: list[int] = []
+    for b in batches:
+        if b.one:
+            stmt = query_safety.StatementInfo(raw=b.text, rewritten=b.text,
+                                              kind=report.main_tier,
+                                              leading=_MSSQL_BATCH)
+            items += [stmt] * b.repeat
+            limits += [b.limit] * b.repeat
+        else:
+            own = main_stmts[b.first:b.first + b.count]
+            items += own * b.repeat
+            limits += [1] * (len(own) * b.repeat)
+    return items, limits
 
 
 class MssqlKillRefused(RuntimeError):
@@ -2263,9 +2473,15 @@ def _mssql_rollback(conn, request_id: int) -> None:
 def _mssql_statements(cur, run, main_stmts, request: dict, target, mode: str,
                       write_run: bool, stmt_results: list, result_format: str,
                       audit_tag: str, max_rows: int, max_csv_bytes: int,
-                      unmask: bool) -> None:
+                      unmask: bool, limits: list[int] | None = None,
+                      autocommit: bool = False) -> None:
     """Run the statements of a SQL Server request on `cur`, in order, and
-    append their results to `stmt_results`. The caller commits or rolls back."""
+    append their results to `stmt_results`. The caller commits or rolls back.
+
+    `limits[i]` is the statement count the server may find in item i: more
+    than one only for a batch sent whole (`_mssql_run_list`). `autocommit`:
+    each statement commits on its own, so no transaction can be lost and the
+    server count is not required."""
     from . import mssql_exec
     request_id = request["id"]
     # Whether the session had an open transaction after the last statement.
@@ -2290,7 +2506,9 @@ def _mssql_statements(cur, run, main_stmts, request: dict, target, mode: str,
 
         guard_kw: dict[str, Any] = (
             {"require_count": True, "before_run": before_run}
-            if write_run else {})
+            if write_run and not autocommit else {})
+        if limits and limits[i - 1] > 1:
+            guard_kw["max_statements"] = limits[i - 1]
         # geography / geometry / hierarchyid come back as SQL Server's own
         # serialisation, which pyodbc hands over as opaque bytes and we render
         # as hex. Only the server can turn that into `POINT (28.9784
@@ -2310,7 +2528,7 @@ def _mssql_statements(cur, run, main_stmts, request: dict, target, mode: str,
         # the wrap can never apply, and the describe would be a wasted
         # round trip.
         s_run, wrapped = s, None
-        if mode == "ro" and s.leading.upper() not in _MSSQL_EXEC:
+        if mode == "ro" and s.leading.upper() not in _MSSQL_EXEC | {_MSSQL_BATCH}:
             try:
                 cols = mssql_exec.describe_columns(cur, s.rewritten)
                 wrapped = (mssql_exec.wrap_udt_projection(s.rewritten, cols)
@@ -2399,6 +2617,7 @@ def _execute_main_statement(
     audit_tag: str = "",
     exemptions: bool = True,
     require_count: bool = False,
+    max_statements: int = 1,
     before_run=None,
 ) -> _StmtResult:
     """Execute one main (non-SET) statement and capture its outcome.
@@ -2453,7 +2672,7 @@ def _execute_main_statement(
     # `require_count` (a SQL Server write) turns a missing count into a stop:
     # the refused SHOWPLAN compile can roll back the open transaction.
     stmt_guard.check(cur, stmt.rewritten, engine=engine, request_id=request_id,
-                     require_count=require_count)
+                     require_count=require_count, max_statements=max_statements)
 
     # Ask the database where the result columns come from, BEFORE anything opens
     # a portal on this cursor. Two reasons it has to be here and not later:
@@ -2733,7 +2952,11 @@ _MSSQL_EXEC: frozenset[str] = frozenset({"EXEC", "EXECUTE"})
 # Statements whose result sets never get a masking exemption. An exemption is
 # decided from the tables that the statement names. A procedure reads tables
 # that the EXEC does not name, so its rows must not ride on such a decision.
-_MSSQL_NO_EXEMPTION: frozenset[str] = _MSSQL_WRITES | _MSSQL_EXEC
+# The leading word of a batch sent whole (`_mssql_run_list`). It names many
+# tables, so its results get no masking exemption.
+_MSSQL_BATCH = "BATCH"
+_MSSQL_NO_EXEMPTION: frozenset[str] = (_MSSQL_WRITES | _MSSQL_EXEC
+                                       | frozenset({_MSSQL_BATCH}))
 
 
 def _file_size(path: Path | None) -> int:
@@ -3991,7 +4214,8 @@ def reconcile_orphaned_executing() -> int:
     # result streaming), so anything older is genuinely dead: its connection,
     # and therefore its query, cannot have survived.
     stuck = db.fetch_all(
-        "SELECT id FROM requests WHERE status = 'executing' "
+        "SELECT id, requester_slack_id, executed_at IS NULL AS not_started "
+        "  FROM requests WHERE status = 'executing' "
         "   AND (executed_at IS NULL "
         "        OR executed_at < NOW() - make_interval(secs => %s))",
         (lease,))
@@ -4000,23 +4224,30 @@ def reconcile_orphaned_executing() -> int:
     note = ("Orphaned: the process that ran this query stopped (restart, crash "
             "or migration) before the query finished. If you still need it, "
             "submit it again.")
+    # A super-admin request may run up to `super_admin_timeout_max_sec`: its
+    # lease grows by the same extra time (long_run), so a live long query is
+    # not called an orphan.
+    from . import long_run
+    extra = long_run.ExtraCache()
     n = 0
     with db.transaction() as cur:
         for r in stuck:
+            row_lease = lease + (0 if r.get("not_started")
+                                 else extra(r.get("requester_slack_id")))
             cur.execute(
                 "UPDATE requests SET status = 'failed', completed_at = NOW(), "
                 "       error_message = COALESCE(error_message, %s) "
                 " WHERE id = %s AND status = 'executing' "
                 "   AND (executed_at IS NULL "
                 "        OR executed_at < NOW() - make_interval(secs => %s))",
-                (note, r["id"], lease),
+                (note, r["id"], row_lease),
             )
             if cur.rowcount:
                 n += 1
                 audit.log_in(cur, r["id"], "SYSTEM", "orphan reconciler",
                              "execution_orphaned",
                              {"reason": "executing lease expired",
-                              "lease_sec": lease})
+                              "lease_sec": row_lease})
     return n
 
 
@@ -4042,7 +4273,17 @@ def resubmit_approved_on_boot(client: WebClient) -> int:
 
 
 def shutdown() -> None:
+    # Tab sessions end with the process. A session worker ends after the run
+    # that it has now; an idle one ends at once.
+    try:
+        from . import exec_worker
+        exec_worker.close_sessions()
+    except Exception:  # noqa: BLE001 — never block a shutdown
+        log.exception("could not close the tab sessions")
     _pool.shutdown(wait=True, cancel_futures=False)
+    # In thread mode the sessions live in this process: close them after the
+    # last run.
+    tab_session.close_all()
 
 
 # =============================================================================

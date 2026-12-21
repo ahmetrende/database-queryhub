@@ -128,9 +128,9 @@ def test_the_identity_is_what_drives_the_classifier(env):
     seen = {}
     real = cs.query_safety.analyze
 
-    def spy(sql, engine="postgres", unrestricted=False):
+    def spy(sql, engine="postgres", unrestricted=False, session=False):
         seen["unrestricted"] = unrestricted
-        return real(sql, engine=engine, unrestricted=unrestricted)
+        return real(sql, engine=engine, unrestricted=unrestricted, session=session)
 
     env.setattr(cs.query_safety, "analyze", spy)
 
