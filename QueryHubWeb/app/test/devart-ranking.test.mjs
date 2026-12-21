@@ -1,12 +1,13 @@
 // The order of the typing list and its keys (Devart A3 and A4, gap plan
 // PR-5, 2026-12-11).
 //
-//   * Match class first: exact, prefix, initials, inside. Then the kind order
-//     of the place. Inside one kind: a prefix or initials match by name, an
-//     inside match by where the typed text starts.
+//   * The kind order of the place, then the name (2026-12-20). The typed
+//     text filters the list and does not sort it. The row with the best
+//     match score is selected (`sel`): exact, start, word start, capitals,
+//     first letters, inside.
 //   * Initials skip a leading v, tmp, prc, fnc or tbl word.
-//   * A column comes before a function, unless the typed text is the full
-//     function name.
+//   * A column comes before a function. The full function name selects the
+//     function.
 //   * The FROM tables' columns keep the table order.
 //   * Ctrl+PageUp / Ctrl+PageDown go to the first / last row.
 //   * A hover does not move the highlight.
@@ -28,6 +29,7 @@ const at = (sql, schema, engine = 'postgres', opts) => {
   return W.qhBuildSuggest(sql.replace('|', ''), c, schema, engine, opts);
 };
 const labels = (r) => (r ? r.items.map(i => i.label) : []);
+const picked = (r) => (r ? r.items[r.sel || 0].label : null);
 
 test('a prefix match sorts by name inside its kind', () => {
   const S = { tables: ['user_roles', 'Users', 'user_audit', 'usage'], columns: [], dbs: [] };
@@ -36,9 +38,12 @@ test('a prefix match sorts by name inside its kind', () => {
   }
 });
 
-test('an inside match sorts by where the typed text starts', () => {
+test('an inside match keeps its place by name, and the best match is selected', () => {
   const S = { tables: ['zz_order', 'a_order', 'aaaa_order', 'order'], columns: [], dbs: [] };
-  assert.deepEqual(labels(at('select * from orde|', S)), ['order', 'a_order', 'zz_order', 'aaaa_order']);
+  const r = at('select * from orde|', S);
+  assert.deepEqual(labels(r), ['a_order', 'aaaa_order', 'order', 'zz_order']);
+  assert.equal(picked(r), 'order');
+  assert.equal(r.weak, undefined, 'a start match is a hard selection');
 });
 
 test('initials skip a leading v, tmp, prc, fnc or tbl word', () => {
@@ -53,8 +58,9 @@ test('initials skip a leading v, tmp, prc, fnc or tbl word', () => {
 
 test('a column comes before a function, unless the text is the full function name', () => {
   const S = { tables: [], columns: ['user_id'], dbs: [], functions: ['user'], functionKind: { user: 'function' } };
-  assert.equal(labels(at('select us|', S))[0], 'user_id', 'us: the column');
-  assert.equal(labels(at('select user|', S))[0], 'user', 'user: the function');
+  assert.equal(picked(at('select us|', S)), 'user_id', 'us: the column');
+  assert.equal(labels(at('select user|', S))[0], 'user_id', 'user: the column keeps its place');
+  assert.equal(picked(at('select user|', S)), 'user', 'user: the function is selected');
 });
 
 test('the FROM tables keep their column order', () => {
@@ -67,10 +73,71 @@ test('the FROM tables keep their column order', () => {
 });
 
 test('the sort rule is one function for both lists', () => {
-  const a = { rank: 1, typeRank: 0, label: 'b' }, b = { rank: 1, typeRank: 0, label: 'A' };
+  const a = { typeRank: 0, label: 'b' }, b = { typeRank: 0, label: 'A' };
   assert.ok(W.qhRankCmp(a, b) > 0, 'by name, any case');
   assert.equal(W.qhRankCmp({ ...a, keepOrder: true }, b), 0, 'a FROM column keeps its place');
-  assert.ok(W.qhRankCmp({ rank: 2, typeRank: 0, pos: 1, label: 'z' }, { rank: 2, typeRank: 0, pos: 3, label: 'a' }) < 0);
+  assert.ok(W.qhRankCmp({ typeRank: 0, label: 'z' }, { typeRank: 1, label: 'a' }) < 0, 'the kind order first');
+  assert.ok(W.qhRankCmp({ rank: 0, typeRank: 1, label: 'a' }, { rank: 2, typeRank: 0, label: 'z' }) > 0, 'the match class does not sort');
+});
+
+test('the match score follows the Devart classes', () => {
+  const S = W.QH_AC_SCORE;
+  assert.equal(W.qhMatchScore('orders', 'orders'), S.exact);
+  assert.equal(W.qhMatchScore('orders', 'ord'), S.start);
+  assert.equal(W.qhMatchScore('sales_order', 'order'), S.word, 'after _');
+  assert.equal(W.qhMatchScore('SalesOrder', 'ord'), S.word, 'at a capital');
+  assert.equal(W.qhMatchScore('SalesOrderHeader', 'soh'), S.caps);
+  assert.equal(W.qhMatchScore('sales_order_header', 'soh'), S.first);
+  assert.equal(W.qhMatchScore('reorder', 'order'), S.inner);
+  assert.equal(W.qhMatchScore('user_name', 'username'), S.exact + S.skip, 'the _ is skipped');
+  assert.equal(W.qhMatchScore('user_name', 'usern'), S.start + S.skip);
+  assert.equal(W.qhMatchScore('select', 'ele', true), null, 'a keyword matches at its start only');
+  assert.equal(W.qhMatchScore('orders', 'xyz'), null);
+  assert.equal(W.qhMatchScore('orders', ''), 0);
+  assert.ok(W.qhWordStartAt('col2', 3) && !W.qhWordStartAt('col22', 4) && !W.qhWordStartAt('ORDER', 2));
+});
+
+test('the best score is selected, the first one wins a tie', () => {
+  const S = { tables: ['reorder_log', 'order_items', 'orders', 'sales_order'], columns: [], dbs: [] };
+  const r = at('select * from order|', S);
+  assert.deepEqual(labels(r), ['order_items', 'orders', 'reorder_log', 'sales_order']);
+  assert.equal(picked(r), 'order_items', 'two start matches: the first one');
+  const w = at('select * from sales_ord|', { tables: ['big_sales_orders', 'sales_orders'], columns: [], dbs: [] });
+  assert.equal(picked(w), 'sales_orders');
+  const u = at('select * from username|', { tables: ['user_names'], columns: [], dbs: [] });
+  assert.deepEqual(labels(u), ['user_names'], 'the _ is skipped');
+});
+
+test('a match in the middle of a word only is a weak selection', () => {
+  const S = { tables: ['reorder_log', 'archive'], columns: [], dbs: [] };
+  const r = at('select * from order|', S);
+  assert.equal(picked(r), 'reorder_log');
+  assert.equal(r.weak, true);
+  assert.equal(at('select * from rch|', S).weak, true);
+  assert.equal(at('select * from arc|', S).weak, undefined);
+  assert.equal(at('select * from |', S, 'postgres', { force: true }).weak, true, 'no typed text');
+});
+
+test('a typing error at the end keeps the rows of the longest start', () => {
+  const S = { tables: ['orders', 'order_items', 'customers'], columns: [], dbs: [] };
+  const r = at('select * from ordx|', S);
+  assert.deepEqual(labels(r), ['order_items', 'orders']);
+  assert.equal(r.partial, 3);
+  assert.equal(r.weak, true, 'a commit character does not pick it');
+  assert.equal(r.soft, undefined, 'it is no new-name list: Tab still picks');
+  assert.equal(at('select * from orderz|', S).partial, 5);
+  assert.equal(at('select * from orders|', S).partial, undefined, 'a full match drops the partial rows');
+  assert.equal(at('select * from ox|', S), null, 'one letter is not enough');
+  assert.equal(at('select * from qqq|', S), null);
+});
+
+test('the cap keeps the best rows in the order of the place', () => {
+  const tables = Array.from({ length: 70 }, (_, i) => 'a' + String(i).padStart(2, '0') + '_xid');
+  const r = at('select * from xid|', { tables: tables.concat(['xid']), columns: [], dbs: [] });
+  assert.equal(r.items.length, W.QH_AC_MAX);
+  assert.ok(labels(r).includes('xid'), 'the exact match stays');
+  assert.equal(picked(r), 'xid');
+  assert.equal(labels(r)[labels(r).length - 1], 'xid', 'and keeps its place');
 });
 
 // ---------------------------------------------------------------------------

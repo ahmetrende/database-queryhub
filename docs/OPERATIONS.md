@@ -2865,6 +2865,53 @@ The next request reads it. Read the worker lines in the journal:
 journalctl -u queryhub-web | grep -E "worker pid|exec_worker"
 ```
 
+### 35.1 Tab sessions
+
+A super-admin's web editor tab keeps one PostgreSQL connection between its
+runs, as a desktop client does. A temp table, a `SET` value or a `WITH HOLD`
+cursor of one run is there for the next run in the same tab. The code is in
+`src/queryhub/tab_session.py`.
+
+1. The web sends a random key per tab (`sessionKey`). The server stores it in
+   `requests.session_key` only for a super-admin's PostgreSQL request that
+   runs now and not on a chosen replica.
+2. The runs of one tab go to one long-lived session worker. It holds the
+   connection and runs one request at a time.
+3. The connection uses the DDL login and the super role of the target for
+   every tier. A read-only run sets `default_transaction_read_only = on`
+   before its transaction starts. The audit row `execution_started` keeps the
+   tier and adds `tab_session: true`.
+4. Every run ends with `COMMIT` or `ROLLBACK`. No transaction stays open
+   between two runs.
+5. A run in a session may hold `SET` statements only, and it may use a
+   cursor `WITH HOLD` or a prepared statement alone (`FETCH`, `MOVE`,
+   `CLOSE`, `EXECUTE`, `DEALLOCATE`). A lone `SAVEPOINT`, `RELEASE`,
+   `ROLLBACK` or a cursor without `WITH HOLD` stays refused: the run ends its
+   transaction, so the next run cannot use it.
+6. The submit checks that connect to the target (EXPLAIN, statement
+   validation, DDL dependents) are skipped for these runs. They connect on
+   their own, where a temp table of the tab does not exist.
+7. A session closes after `tab_session_idle_sec` (default 900) without a
+   run. A restart, a budget kill or a terminated backend ends it too. The
+   next run opens a new one, and the Messages tab says so.
+
+Limits: `tab_session_max_per_person` (3) and `tab_session_max_total` (6) per
+process. A run over a limit uses its own connection. Each session holds one
+connection of the DDL login, which shares its connection limit with every
+other run.
+
+Turn it off without a deploy. Open sessions end at their next run:
+
+```sql
+UPDATE bot_config SET value = 'off' WHERE key = 'tab_session_enabled';
+```
+
+Read the session lines in the journal:
+
+```bash
+journalctl -u queryhub-web | grep -E "tab session"
+```
+
 ## 36. Pod teams from the People directory
 
 The pod teams follow the People directory. `scripts/sync_people_teams.py`

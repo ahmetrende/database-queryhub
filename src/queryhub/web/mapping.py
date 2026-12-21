@@ -1129,6 +1129,35 @@ def statement_kinds(row: dict) -> str:
                      for k, c in sorted(kinds.items(), key=lambda kv: -kv[1]))
 
 
+#: Why a run with a tab key used its own connection (tab_session.SKIP_*).
+_SESSION_SKIP_TEXT = {
+    "person_cap": "you already have the most tab sessions open",
+    "total_cap": "QueryHub already has the most tab sessions open",
+    "replica": "it ran on a chosen read replica",
+    "no_role": "this connection has no super-admin role",
+    "off": "tab sessions are turned off",
+}
+
+
+def _session_note_text(session: dict) -> str | None:
+    """One Messages line about the session of the editor tab, or None."""
+    state = session.get("state")
+    if state == "new":
+        from .. import tab_session
+        minutes = max(1, round(tab_session.idle_sec() / 60))
+        return ("This tab opened a new session. Temp tables, SET values and "
+                "WITH HOLD cursors stay for the next run in this tab. The "
+                f"session closes after {minutes} minutes without a run.")
+    if state == "reused":
+        return "This ran in the session of this tab."
+    if state == "skipped":
+        why = _SESSION_SKIP_TEXT.get(session.get("reason") or "")
+        if why:
+            return (f"This ran on its own connection, because {why}. "
+                    f"The next run in this tab cannot see its temp tables.")
+    return None
+
+
 def _run_note_messages(row: dict, when: str,
                        replica_name: str | None = None) -> list[dict]:
     """The statement summary and the server's own output, for the Messages tab.
@@ -1158,6 +1187,15 @@ def _run_note_messages(row: dict, when: str,
     # super-admin chose has none: the client builds that sentence from
     # `ranOn`, and a server copy would show twice. The executor never records
     # `replica` for a chosen run, so none can appear.
+    session = notes.get("session")
+    if isinstance(session, dict):
+        text = _session_note_text(session)
+        if text:
+            # `detail`: the timeline shows it under its step. A step line
+            # without it is folded into the step and never shown.
+            out.append({"time": when, "kind": "info", "step": "started",
+                        "detail": True, "text": text})
+
     replica = notes.get("replica")
     if isinstance(replica, dict):
         from .. import replicas

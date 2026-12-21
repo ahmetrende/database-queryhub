@@ -21,6 +21,9 @@ import './qh-results-tools.jsx';
 // packages on window.__qhCM, then qh-cm.jsx reads them. Both load before
 // qh-editor.jsx. qh-cm.jsx needs the app/src symlink beside it.
 import './cm-bridge.js';
+// The SQL grammar for the typing list (2026-12-20). The bridge puts it on
+// window.__qhGrammar. The parser loads in a Web Worker on the first list only.
+import './grammar-bridge.js';
 import './qh-cm.jsx';
 import './qh-editor.jsx';
 import './qh-panels.jsx';

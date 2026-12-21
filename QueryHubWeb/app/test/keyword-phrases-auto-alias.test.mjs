@@ -62,11 +62,13 @@ test('the typing list uses the engine keywords', () => {
 
 // ---------- phrases ----------
 
-test('a phrase is one item, ranked above its first word', () => {
+test('a phrase is one item, and it replaces a word that cannot stand alone', () => {
   const k = kws('SELECT * FROM t ord|');
   assert.ok(k.includes('ORDER BY'));
   const exact = kws('SELECT * FROM t order|');
-  assert.ok(exact.indexOf('ORDER BY') >= 0 && exact.indexOf('ORDER BY') < exact.indexOf('ORDER'), 'ORDER BY before ORDER');
+  assert.deepEqual(exact, ['ORDER BY'], 'ORDER alone is no SQL: ORDER BY takes its row');
+  const left = kws('SELECT * FROM t left|');
+  assert.ok(left.indexOf('LEFT') >= 0 && left.indexOf('LEFT') < left.indexOf('LEFT JOIN'), 'LEFT stays, LEFT JOIN follows it');
   assert.ok(kws('SELECT * FROM t gr|').includes('GROUP BY'));
   assert.ok(kws('SELECT * FROM t le|').includes('LEFT JOIN'));
 });
@@ -322,6 +324,6 @@ test('the Format options popup holds the alias switch and the rules', dom, () =>
 test('the source wires the alias into a pick and the CSS styles the rules box', () => {
   const src = web('qh-editor.jsx');
   assert.match(src, /if \(item\.type === 'table'( && tail !== '\.')?\) \{\n\s+const ao = qhAliasOptsLoad\(\);/);
-  assert.match(src, /qhAutoAlias\(value, from, A\.end, item\.label, engineId, qhAliasRules\(ao\.rules\), q, ao\)/);
+  assert.match(src, /qhAutoAlias\(value, from, wend, item\.label, engineId, qhAliasRules\(ao\.rules\), q, ao\)/);
   assert.match(web('QueryHub.html'), /\.qh-fmt-rules textarea \{/);
 });

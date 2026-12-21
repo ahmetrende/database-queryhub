@@ -302,8 +302,8 @@ test('both editor engines pass the options to the pick and to the JOIN items', (
   const count = (re) => (src.match(re) || []).length;
   // One shared copy (qhAcInsert, qhAcRefresh), and both engines call it.
   const fn = (name) => { const i = src.indexOf('\nfunction ' + name + '('); return src.slice(i, src.indexOf('\n}\n', i)); };
-  assert.equal(count(/qhAutoAlias\(value, from, A\.end, item\.label, engineId, qhAliasRules\(ao\.rules\), q, ao\)/g), 1);
-  assert.match(fn('qhAcInsert'), /qhAutoAlias\(value, from, A\.end, item\.label, engineId, qhAliasRules\(ao\.rules\), q, ao\)/);
+  assert.equal(count(/qhAutoAlias\(value, from, wend, item\.label, engineId, qhAliasRules\(ao\.rules\), q, ao\)/g), 1);
+  assert.match(fn('qhAcInsert'), /qhAutoAlias\(value, from, wend, item\.label, engineId, qhAliasRules\(ao\.rules\), q, ao\)/);
   assert.equal(count(/if \(al\) text \+= \(ao\.as \? ' AS ' : ' '\) \+ al;/g), 1);
   assert.equal(count(/qhJoinSuggestions\(vt, vc, sch, engineId, qhAliasRules\(jao\.rules\), jao\)/g), 1);
   assert.match(fn('qhAcRefresh'), /qhJoinSuggestions\(vt, vc, sch, engineId, qhAliasRules\(jao\.rules\), jao\)/);

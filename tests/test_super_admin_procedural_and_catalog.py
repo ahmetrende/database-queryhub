@@ -46,11 +46,12 @@ def test_call_gets_the_same_treatment():
     "DISCARD ALL;", "RESET ALL;", "PREPARE p AS SELECT 1;", "DECLARE c CURSOR FOR SELECT 1;",
 ])
 def test_structural_refusals_hold_even_for_a_super_admin(sql):
-    """These are not permission questions. Transaction control would end the
-    wrapper the executor opened (taking rollback-on-error and the audited
-    statement boundary with it); RESET/DISCARD would throw away the SET LOCAL
-    hardening — pinned search_path, statement timeout, role elevation; the
-    prepared/cursor family would stop the reviewed text being the run text."""
+    """Transaction control would end the wrapper the executor opened (taking
+    rollback-on-error and the audited statement boundary with it).
+    RESET/DISCARD would throw away the SET LOCAL hardening: pinned
+    search_path, statement timeout, role elevation. A savepoint, a cursor or a
+    prepared statement alone has nothing to work on, because each request
+    gets a new connection."""
     assert qs.analyze(sql, engine="postgres", unrestricted=True).blocked
 
 
@@ -64,9 +65,15 @@ def test_copy_stays_refused_for_a_super_admin():
 def test_the_super_admin_lists_are_exactly_these():
     """A guard on the per-engine lists: everything in them bypasses a refusal,
     so growing one is a security decision and should not happen by accident."""
-    expected = {"postgres": frozenset({"DO", "CALL", "LOCK", "CHECKPOINT",
-                                       "SECURITY"}),
-                "mssql": frozenset({"EXEC", "EXECUTE"}),
+    expected = {"postgres": frozenset({
+                    "DO", "CALL", "LOCK", "CHECKPOINT", "SECURITY",
+                    "SAVEPOINT", "RELEASE", "DECLARE", "FETCH", "MOVE", "CLOSE",
+                    "PREPARE", "EXECUTE", "DEALLOCATE", "NOTIFY", "LISTEN",
+                    "UNLISTEN"}),
+                "mssql": frozenset({
+                    "EXEC", "EXECUTE", "DBCC", "DECLARE", "OPEN", "FETCH",
+                    "CLOSE", "DEALLOCATE", "PRINT", "THROW", "WAITFOR", "BULK",
+                    "SAVE", "USE", "RECONFIGURE", "RAISERROR"}),
                 "clickhouse": engines._CLICKHOUSE_SUPER_LEADING}
     for name, spec in engines._ENGINES.items():
         assert spec.super_admin_leading == expected.get(name, frozenset()), name
@@ -124,17 +131,17 @@ def test_catalog_procedures_run_at_the_read_tier(sql):
     ("EXEC ('select 1')", "Dynamic SQL"),
     ("EXEC (@sql)", "Dynamic SQL"),
     ("EXEC sp_executesql N'select 1'", "Dynamic SQL"),
-    ("EXEC otherdb.dbo.p", "another database"),
+    ("EXEC srv.otherdb.dbo.p", "linked server"),
     ("EXEC xp_cmdshell 'dir'", "`xp_cmdshell` is not allowed"),
     ("EXEC dbo.p AT srv", "linked server"),
     ("EXEC dbo.p WITH RESULT SETS NONE", "cannot read this EXEC"),
     # Found in review (measured on sqlglot 30.14): each of these passed once.
-    ("EXEC sp_MSforeachtable 'DELETE FROM ?'", "read-only system procedures"),
-    ("EXEC sp_MSforeachdb 'SELECT 1'", "read-only system procedures"),
-    ("EXEC sys.sp_rename 'a', 'b'", "read-only system procedures"),
+    ("EXEC sp_MSforeachtable 'DELETE FROM ?'", "nobody reviewed"),
+    ("EXEC sp_MSforeachdb 'SELECT 1'", "nobody reviewed"),
+    ("EXEC sp_addlinkedserver 'x'", "linked server"),
     ('EXEC dbo.p AT"lnk"', "linked server"),
     ("EXEC dbo.p AT [lnk]", "linked server"),
-    ("EXEC otherdb..someproc", "another database"),
+    ("EXEC otherdb..someproc", "empty part"),
     ("EXEC dbo.p @a=1 EXEC xp_cmdshell 'dir'", "cannot read this EXEC"),
 ])
 def test_exec_refusals_hold_for_a_super_admin(sql, reason):
@@ -147,10 +154,14 @@ def test_call_stays_refused_on_sql_server_for_a_super_admin():
     assert qs.analyze("CALL p(1)", engine="mssql", unrestricted=True).blocked
 
 
-def test_a_prepared_execute_stays_refused_on_postgres_for_a_super_admin():
+def test_a_lone_postgres_execute_is_refused_for_a_super_admin():
+    """On PostgreSQL, EXECUTE runs a prepared statement. Alone in a request
+    there is none: each request gets a new connection."""
     r = qs.analyze("EXECUTE stmt;", engine="postgres", unrestricted=True)
     assert r.blocked
-    assert qs.BANNED_LEADING_REASONS["EXECUTE"] in r.blockers
+    assert r.blockers == [qs._NEEDS_COMPANY_MSG.format(word="EXECUTE")]
+    assert qs.analyze("EXECUTE stmt;", engine="postgres").blockers == [
+        qs.BANNED_LEADING_REASONS["EXECUTE"]]
 
 
 # ---- 2. system catalog is not PII -------------------------------------------

@@ -19,6 +19,21 @@ function nowTime() {
     p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds()) + '.' + p(d.getMilliseconds(), 3);
 }
 
+// One random key per editor tab, in memory only. A reload or another device
+// gets new keys, so it gets new sessions, as a desktop client does when it
+// connects again. Not saved with the workspace: a copied tab must not share
+// the session of the tab it came from.
+const QH_SESSION_KEYS = new Map();
+function qhSessionKey(tabId) {
+  let k = QH_SESSION_KEYS.get(tabId);
+  if (!k) {
+    k = (window.crypto && window.crypto.randomUUID) ? window.crypto.randomUUID()
+      : Math.random().toString(36).slice(2) + Date.now().toString(36) + Math.random().toString(36).slice(2);
+    QH_SESSION_KEYS.set(tabId, k);
+  }
+  return k;
+}
+
 let TAB_SEQ = 3;
 function freshTab(over) {
   return { id: 't' + (TAB_SEQ++), name: 'Untitled query', sql: '', conn: 'prod-replica', db: 'users_ro',
@@ -2161,6 +2176,10 @@ function App() {
         // when it is still ours to take; a draft that expired gets a fresh id
         // instead, which is why qid below comes from the RESPONSE, not from here.
         draftId: cur.reqId || null,
+        // The session of this tab: a super-admin's PostgreSQL runs of one tab
+        // share one server connection, so a temp table or a SET stays for the
+        // next run. The server ignores it for anyone else and for a schedule.
+        ...(runAtISO ? null : { sessionKey: qhSessionKey(id) }),
       });
       // `ranSql` and `ranDb` are the text and the database that ran. "Generate
       // script as" in Results reads the table and its key from them.
@@ -3251,40 +3270,44 @@ function TopChrome({ resolvedDark, theme, setTheme, user, onSignOut, onForgetWor
                 <div className="qh-user-idrow">
                   <Avatar user={user} size={40} />
                   <div className="qh-user-idtext">
-                    <div className="qh-user-name">{qhPersonName(user.name)}</div>
-                    <div className="qh-user-mail">{user.email}</div>
+                    <div className="qh-user-name" title={qhPersonName(user.name)}>{qhPersonName(user.name)}</div>
+                    <div className="qh-user-mail" title={user.email}>{user.email}</div>
                   </div>
                 </div>
-                <div className="qh-user-slack"><SlackMark size={12} />{user.team} · {user.slackId}</div>
-                <div className="qh-user-sync">{lastSync ? 'Server-synced · ' + qhAgo(lastSync) : 'Server sync: nothing this session'}</div>
+                <div className="qh-user-meta">
+                <div className="qh-user-slack" title={user.team + ' · ' + user.slackId}><SlackMark size={12} /><span className="qh-user-line">{user.team} · {user.slackId}</span></div>
+                <div className="qh-user-sync"><span className="qh-user-line">{lastSync ? 'Server-synced · ' + qhAgo(lastSync) : 'Server sync: nothing this session'}</span></div>
                 <div className="qh-user-ver">
-                  <span>{(window.QH_BUILD && window.QH_BUILD.version) || window.QH_VERSION}{window.QH_BUILD && window.QH_BUILD.date ? ' · ' + window.QH_BUILD.date : ''}</span>
+                  <span className="qh-user-line">{(window.QH_BUILD && window.QH_BUILD.version) || window.QH_VERSION}{window.QH_BUILD && window.QH_BUILD.date ? ' · ' + window.QH_BUILD.date : ''}</span>
                   {window.QH_BUILD && window.QH_BUILD.sha && (qhCommitUrl(window.QH_BUILD.sha)
                     ? <a className="qh-user-sha qh-mono" href={qhCommitUrl(window.QH_BUILD.sha)} target="_blank" rel="noopener noreferrer" onMouseDown={(e) => e.stopPropagation()} title="View this build on GitHub">{window.QH_BUILD.sha}</a>
                     : <span className="qh-user-sha qh-mono">{window.QH_BUILD.sha}</span>)}
                 </div>
+                </div>
               </div>
+              <div className="qh-user-sep" />
               <button className="qh-user-item" onMouseDown={(e) => { e.preventDefault(); onWhatsNew(); }}>
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 3l1.9 3.9 4.3.6-3.1 3 .7 4.3-3.8-2-3.8 2 .7-4.3-3.1-3 4.3-.6z"/></svg>
-                What's new
+                <span className="qh-user-label">What's new</span>
                 {unseenNews && <span className="qh-user-newpill">New</span>}
               </button>
               {user && user.provider === 'local' && onChangePassword && (
                 <button className="qh-user-item" onMouseDown={(e) => { e.preventDefault(); onChangePassword(); }}>
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg>
-                  Change password
+                  <span className="qh-user-label">Change password</span>
                 </button>
               )}
               {onForgetWorkspace && (
                 <button className="qh-user-item" title="Removes your open tabs and preferences from the server. This browser keeps its copy."
                   onMouseDown={(e) => { e.preventDefault(); onForgetWorkspace(); }}>
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
-                  Forget my workspace on the server
+                  <span className="qh-user-label">Forget my workspace on the server</span>
                 </button>
               )}
+              <div className="qh-user-sep" />
               <button className="qh-user-signout" onMouseDown={(e) => { e.preventDefault(); onSignOut(); }}>
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>
-              Sign out
+              <span className="qh-user-label">Sign out</span>
             </button>
             </div>
           )}

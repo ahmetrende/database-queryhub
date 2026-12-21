@@ -60,7 +60,7 @@ test('each engine has its own types, ClickHouse as written', () => {
 test('the list selects: a type is no new name', () => {
   const r = at('select cast(a as int');
   assert.equal(r.soft, undefined);
-  assert.equal(r.items[0].label, 'INT');
+  assert.equal(r.items[r.sel].label, 'INT', 'the exact type is selected');
 });
 
 test('the editor schema carries the catalog types', () => {

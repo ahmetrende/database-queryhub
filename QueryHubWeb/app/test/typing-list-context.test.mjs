@@ -51,10 +51,10 @@ const labels = (r) => (r ? r.items : []).map(i => i.type + ':' + i.label);
 test('a select list with a FROM list offers no other table: count comes first', () => {
   const r = typed('select coun| from public.users u');
   const l = labels(r);
-  assert.equal(l[0], 'function:count');
+  assert.equal(l[r.sel], 'function:count', 'the start match is selected');
   assert.ok(!l.includes('table:counties') && !l.includes('table:countries'), l.join(', '));
-  // The inside match of the FROM table comes after the prefix match.
-  assert.ok(l.indexOf('column:account_type_id') > l.indexOf('function:count'));
+  // The inside match of the FROM table keeps its place: the FROM columns go first.
+  assert.ok(l.indexOf('column:account_type_id') < l.indexOf('function:count'));
 });
 
 test('a FROM table stays in a value position, by name and by alias', () => {

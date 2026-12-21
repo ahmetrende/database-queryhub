@@ -484,12 +484,21 @@ def sweep_runaways() -> int:
     if limit <= 0:
         return 0
     stuck = db.fetch_all(
-        "SELECT id FROM requests "
+        "SELECT id, requester_slack_id, "
+        "       EXTRACT(EPOCH FROM NOW() - executed_at)::int AS age_sec "
+        "  FROM requests "
         " WHERE status = 'executing' AND executed_at IS NOT NULL "
         "   AND executed_at < NOW() - make_interval(secs => %s)",
         (limit,))
+    # A super-admin request may run up to `super_admin_timeout_max_sec`, so
+    # its watchdog limit grows by the same extra time (long_run).
+    from . import long_run
+    extra = long_run.ExtraCache()
     n = 0
     for r in stuck:
+        more = extra(r.get("requester_slack_id"))
+        if more and (r.get("age_sec") or 0) < limit + more:
+            continue
         # The ask is recorded first, so the executor thread, which sees the
         # stop first, words it as the watchdog and not as a statement timeout.
         request_cancel(r["id"], *RUNAWAY_ACTOR)

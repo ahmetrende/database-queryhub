@@ -54,16 +54,17 @@ def test_an_ordinary_explain_still_passes(sql):
     assert _report(sql).blocked is False
 
 
-def test_analyze_false_is_blocked_too_and_that_is_deliberate():
-    """`EXPLAIN (ANALYZE false)` does NOT execute, and it is blocked anyway.
+def test_analyze_false_only_plans_and_is_allowed():
+    """`EXPLAIN (ANALYZE false)` does NOT execute, so it is a plain EXPLAIN.
 
-    The gate matches the WORD, not the option's value. That is a false positive,
-    and it is the direction to be wrong in: teaching a security gate to parse
-    option values means the gate can now be wrong about `ANALYZE off`,
-    `ANALYZE 0`, `ANALYZE FALSE` and whatever the next Postgres release accepts.
-    Recorded as a test so nobody "fixes" it without deciding to.
+    Until 2026-12-21 the gate matched the WORD and blocked this on purpose.
+    Request 22808 hit that false positive, and the operator decided to remove
+    it. The gate now reads the option value: only FALSE, OFF and 0 mean "plan
+    only". Any other value, also one a later Postgres release adds, still
+    counts as a run and is blocked.
     """
-    assert _report("EXPLAIN (ANALYZE false) SELECT 1;").blocked is True
+    assert _report("EXPLAIN (ANALYZE false) SELECT 1;").blocked is False
+    assert _report("EXPLAIN (ANALYZE maybe) SELECT 1;").blocked is True
 
 
 def test_explain_analyze_keeps_its_own_stricter_gate():

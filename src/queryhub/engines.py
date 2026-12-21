@@ -357,8 +357,13 @@ POSTGRES = EngineSpec(
     read_only=False,
     blocked_functions=frozenset(),  # PG dangerous-fn list stays in ast_safety
     # LOCK, CHECKPOINT and SECURITY LABEL joined DO and CALL on 2026-12-19
-    # (operator: a super-admin does what a desktop client does).
-    super_admin_leading=frozenset({"DO", "CALL", "LOCK", "CHECKPOINT", "SECURITY"}),
+    # (operator: a super-admin does what a desktop client does). Savepoints,
+    # cursors, prepared statements and async messages joined on 2026-12-20.
+    # query_safety.SUPER_ADMIN_LEADING explains why each one is safe here.
+    super_admin_leading=frozenset({
+        "DO", "CALL", "LOCK", "CHECKPOINT", "SECURITY",
+        "SAVEPOINT", "RELEASE", "DECLARE", "FETCH", "MOVE", "CLOSE",
+        "PREPARE", "EXECUTE", "DEALLOCATE", "NOTIFY", "LISTEN", "UNLISTEN"}),
     routines_sql=_PG_ROUTINES_SQL,
     partitions_sql=_PG_PARTITIONS_SQL,
     sequences_sql=_PG_SEQUENCES_SQL,
@@ -417,6 +422,12 @@ _MSSQL_BANNED_LEADING = {
     "PRINT":       "PRINT is not allowed.",
     "THROW":       "THROW is not allowed.",
 }
+
+# The words of `_MSSQL_BANNED_LEADING` that a super-admin may run.
+_MSSQL_SUPER_LEADING = frozenset({
+    "EXEC", "EXECUTE", "DBCC", "DECLARE", "OPEN", "FETCH", "CLOSE",
+    "DEALLOCATE", "PRINT", "THROW", "WAITFOR", "BULK",
+    "SAVE", "USE", "RECONFIGURE", "RAISERROR"})
 
 _MSSQL_RW_KEYWORDS = frozenset({"INSERT", "UPDATE", "DELETE", "MERGE"})
 _MSSQL_DDL_KEYWORDS = frozenset({
@@ -603,7 +614,14 @@ MSSQL = EngineSpec(
     # A super-admin may run a stored procedure. query_safety still refuses
     # EXECUTE AS, dynamic SQL, linked servers, other databases and the
     # blocked procedures (`_mssql_exec_blockers`).
-    super_admin_leading=frozenset({"EXEC", "EXECUTE"}),
+    # DBCC, variables and cursors, PRINT, THROW, WAITFOR and BULK INSERT
+    # joined on 2026-12-20 (operator), then SAVE TRAN, USE, RECONFIGURE,
+    # RAISERROR, SET options, GO and IF / WHILE / BEGIN ... END / TRY ...
+    # CATCH blocks. ast_safety checks the shape of each one
+    # (_MSSQL_OPAQUE_STATEMENTS). A batch with DECLARE or control flow goes to
+    # the server whole (query_safety.MssqlBatch). BACKUP, RESTORE and
+    # SHUTDOWN stay refused.
+    super_admin_leading=_MSSQL_SUPER_LEADING,
     set_local_supported=False,   # T-SQL SET is a different construct
     supports_explain=False,      # no PG-style EXPLAIN (FORMAT JSON)
     block_catalog_refs=True,     # no cross-database / linked-server names

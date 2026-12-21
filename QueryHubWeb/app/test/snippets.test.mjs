@@ -79,9 +79,9 @@ test('the text drops the marker and gives the caret offset', () => {
 
 // ---------- the typing list ----------
 
-test('an exact key goes first, with the text and the caret of the snippet', () => {
+test('a key alone in the list is selected, with the text and the caret of the snippet', () => {
   const s = suggest('ssf|');
-  const it = s.items[0];
+  const it = s.items[s.sel || 0];
   assert.equal(it.type, 'snippet');
   assert.equal(it.label, 'ssf');
   assert.equal(it.desc, 'SELECT * FROM');
@@ -89,7 +89,12 @@ test('an exact key goes first, with the text and the caret of the snippet', () =
   assert.equal(it.caretAt, 14);
   assert.equal(s.start, 0);
   assert.equal(s.end, 3);
-  assert.equal(suggest('act|').items[0].label, 'act', 'an exact key beats a column that it starts');
+  // Devart: a snippet is low priority. It goes after the keywords and never
+  // beats a normal row for the selection.
+  const act = suggest('act|');
+  const labels = act.items.map(i => i.label);
+  assert.notEqual(act.items[act.sel || 0].type, 'snippet', 'a column that the key starts is selected');
+  assert.ok(labels.indexOf('act') > 0, labels.join(','));
 });
 
 test('a key that the token only starts goes after the keywords', () => {

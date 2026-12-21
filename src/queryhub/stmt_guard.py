@@ -197,9 +197,10 @@ def supported(engine: str) -> bool:
 
 
 def check(cur, sql: str, *, engine: str, request_id: int | None = None,
-          require_count: bool = False) -> None:
-    """Raise TooManyStatements if the server reads `sql` as more than one
-    statement. Silent when the engine has no resolver. Silent when the server
+          require_count: bool = False, max_statements: int = 1) -> None:
+    """Raise TooManyStatements if the server reads `sql` as more than
+    `max_statements` statements (one, unless the caller sends a reviewed
+    script as one batch). Silent when the engine has no resolver. Silent when the server
     would not answer, unless `require_count` is set: then raise
     CountUnavailable.
 
@@ -217,10 +218,11 @@ def check(cur, sql: str, *, engine: str, request_id: int | None = None,
         log.error("Request %s: the server gave no statement count for a write "
                   "- refusing to execute.", request_id)
         raise CountUnavailable(COUNT_UNAVAILABLE_MESSAGE)
-    if n <= 1:
+    if n <= max_statements:
         return
     log.error("Request %s: server reads the approved statement as %d "
-              "statements — refusing to execute.", request_id, n)
+              "statements, more than %d — refusing to execute.", request_id, n,
+              max_statements)
     raise TooManyStatements(
         f"The database server reads this as {n} separate statements, but it "
         f"was reviewed and approved as one. Refusing to run it — the approver "

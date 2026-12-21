@@ -1036,3 +1036,133 @@ def test_kill_is_refused_by_the_server_without_the_super_path(
 
 def test_kill_is_refused_by_the_classifier_for_everyone_else():
     assert query_safety.analyze("KILL 53", engine="mssql").blocked
+
+
+# --- super-admin session statements (operator, 2026-12-20) --------------------
+# They run on the super path, as in production: the super login has SHOWPLAN
+# through sysadmin, so the server counts the statements of the batch.
+
+
+def test_a_super_admin_script_with_declare_runs_as_one_batch(server, super_login, monkeypatch):
+    """A T-SQL variable lives for one batch, so the script goes to the server
+    as one batch. Each result becomes a table, a row count or a message."""
+    try:
+        results = _execute(
+            server,
+            "DECLARE @id int = 61; "
+            "INSERT INTO dbo.ledger (id, note) VALUES (@id, N'declared'); "
+            "SELECT id, note FROM dbo.ledger WHERE id = @id; "
+            "PRINT 'done'",
+            "ddl", monkeypatch, unrestricted=True,
+            super_login=super_login)
+        tables = [r for r in results if r.has_result_set]
+        assert len(tables) == 1
+        assert _csv_rows(tables[0].csv_path) == [["id", "note"], ["61", "declared"]]
+        notices = [n["text"] for r in results for n in r.notices]
+        assert "done" in notices
+        assert server.query("SELECT note FROM dbo.ledger WHERE id = 61") == [
+            ("declared",)]
+        assert server.locks_held("ddl") == 0
+    finally:
+        server.execute("DELETE FROM dbo.ledger WHERE id = 61")
+
+
+def test_a_super_admin_cursor_reads_into_a_variable(server, super_login, monkeypatch):
+    results = _execute(
+        server,
+        "DECLARE @id int; "
+        "DECLARE c CURSOR LOCAL FAST_FORWARD FOR "
+        "SELECT TOP 1 id FROM dbo.ledger ORDER BY id; "
+        "OPEN c; FETCH NEXT FROM c INTO @id; CLOSE c; DEALLOCATE c; "
+        "SET @id += 1000; "
+        "SELECT @id AS shifted",
+        "ddl", monkeypatch, unrestricted=True,
+            super_login=super_login)
+    first = server.query("SELECT TOP 1 id FROM dbo.ledger ORDER BY id")[0][0]
+    tables = [r for r in results if r.has_result_set]
+    assert _csv_rows(tables[-1].csv_path) == [["shifted"], [str(first + 1000)]]
+
+
+def test_throw_fails_the_script_and_rolls_back_its_write(server, super_login, monkeypatch):
+    import pyodbc
+    with pytest.raises(pyodbc.Error, match="stop here"):
+        _execute(server,
+                 "INSERT INTO dbo.ledger (id, note) VALUES (62, N'thrown'); "
+                 "THROW 50001, N'stop here', 1",
+                 "ddl", monkeypatch, unrestricted=True,
+            super_login=super_login)
+    assert server.query(
+        "SELECT COUNT(*) FROM dbo.ledger WITH (NOLOCK) WHERE id = 62") == [(0,)]
+    assert server.locks_held("ddl") == 0
+
+
+def test_dbcc_and_waitfor_run_for_a_super_admin(server, super_login, monkeypatch):
+    results = _execute(server, "DBCC USEROPTIONS", "ddl", monkeypatch,
+                       unrestricted=True, super_login=super_login)
+    rows = _csv_rows([r for r in results if r.has_result_set][0].csv_path)
+    assert ["textsize", "2147483647"] in rows or any(r[0] == "textsize" for r in rows)
+    started = time.monotonic()
+    _execute(server, "WAITFOR DELAY '00:00:01'", "ddl", monkeypatch,
+             unrestricted=True, super_login=super_login)
+    assert time.monotonic() - started >= 1
+
+
+# --- super-admin control flow, GO and session commands (operator, 2026-12-20) --
+
+
+def test_a_while_loop_and_try_catch_run_as_one_batch(server, super_login, monkeypatch):
+    results = _execute(
+        server,
+        "DECLARE @i int = 0;\n"
+        "WHILE @i < 5\nBEGIN\n  SET @i += 1;\n  IF @i = 3 BREAK;\nEND\n"
+        "BEGIN TRY\n  RAISERROR('boom', 16, 1);\nEND TRY\n"
+        "BEGIN CATCH\n  SELECT @i AS i, ERROR_MESSAGE() AS err;\nEND CATCH",
+        "ddl", monkeypatch, unrestricted=True, super_login=super_login)
+    tables = [_csv_rows(r.csv_path) for r in results if r.csv_path is not None]
+    assert tables[-1] == [["i", "err"], ["3", "boom"]]
+
+
+def test_go_runs_batches_in_order_and_repeats_one(server, super_login, monkeypatch):
+    try:
+        _execute(server,
+                 "CREATE TABLE dbo.qh_go (id int IDENTITY PRIMARY KEY, note nvarchar(20));\n"
+                 "GO\n"
+                 "INSERT INTO dbo.qh_go (note) VALUES (N'again');\n"
+                 "GO 3\n",
+                 "ddl", monkeypatch, unrestricted=True, super_login=super_login)
+        assert server.query("SELECT COUNT(*) FROM dbo.qh_go") == [(3,)]
+    finally:
+        server.execute("DROP TABLE IF EXISTS dbo.qh_go")
+
+
+def test_save_tran_rolls_back_to_the_savepoint_only(server, super_login, monkeypatch):
+    try:
+        _execute(server,
+                 "SET NOCOUNT ON; "
+                 "INSERT INTO dbo.ledger (id, note) VALUES (71, N'kept'); "
+                 "SAVE TRAN s1; "
+                 "INSERT INTO dbo.ledger (id, note) VALUES (72, N'undone'); "
+                 "ROLLBACK TRAN s1",
+                 "ddl", monkeypatch, unrestricted=True, super_login=super_login)
+        assert server.query("SELECT id FROM dbo.ledger WHERE id IN (71, 72)") == [(71,)]
+        assert server.locks_held("ddl") == 0
+    finally:
+        server.execute("DELETE FROM dbo.ledger WHERE id IN (71, 72)")
+
+
+def test_reconfigure_and_create_database_run_in_autocommit(
+        server, super_login, monkeypatch):
+    name = DATABASE + "_ac"
+    try:
+        _execute(server,
+                 "EXEC sp_configure 'show advanced options', 1; RECONFIGURE",
+                 "ddl", monkeypatch, unrestricted=True, super_login=super_login)
+        _execute(server, f"CREATE DATABASE [{name}]", "ddl", monkeypatch,
+                 unrestricted=True, super_login=super_login)
+        assert server.query(f"SELECT COUNT(*) FROM sys.databases WHERE name = N'{name}'") == [(1,)]
+        results = _execute(server, f"USE [{name}]; SELECT DB_NAME() AS db", "ddl",
+                           monkeypatch, unrestricted=True, super_login=super_login)
+        rows = _csv_rows([r for r in results if r.has_result_set][0].csv_path)
+        assert rows == [["db"], [name]]
+    finally:
+        server.execute(f"IF DB_ID(N'{name}') IS NOT NULL DROP DATABASE [{name}]")

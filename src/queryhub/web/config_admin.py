@@ -60,6 +60,7 @@ _TYPES = {
     "ai_max_calls_per_hour": "int", "ai_timeout_sec": "int",
     "ai_schema_max_tables": "int", "people_sync_max_disable": "int",
     "service_write_max_per_hour": "int",
+    "super_admin_timeout_max_sec": "int",
     # str
     "auto_approve_feed_channel": "str", "bot_display_icon": "str",
     "bot_display_name": "str", "kill_switch_message": "str", "log_level": "str",
@@ -108,7 +109,8 @@ _GROUPS = [
         "fingerprint_cache_enabled", "fingerprint_cache_ttl_days",
         "approval_cache_canonical", "approval_cache_footprint"]),
     ("execution", "Query execution", [
-        "query_timeout_sec", "execution_lease_sec", "max_rows",
+        "query_timeout_sec", "super_admin_timeout_max_sec",
+        "execution_lease_sec", "max_rows",
         "batch_enabled", "batch_max_items", "sql_audit_comment"]),
     ("safety", "Safety & pre-flight", [
         "ast_safety_enabled", "pre_flight_explain", "allow_explain_analyze",

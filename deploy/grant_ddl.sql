@@ -44,8 +44,11 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'queryhub_ddl')\gexec
 -- 2. Always (re-)set the password (rotation path).
 SELECT format('ALTER ROLE queryhub_ddl WITH LOGIN PASSWORD %L', :'ddl_password')\gexec
 
--- 3. Connection limit — DDL traffic is rare, keep it tight.
-ALTER ROLE queryhub_ddl CONNECTION LIMIT 3;
+-- 3. Connection limit. The DDL login carries more than DDL: super-admin
+--    requests enter the elevated role through it, and the DBA jobs and the
+--    read-only rollout scripts log in with it too. A limit of 3 failed a
+--    VACUUM job with 53300, so the fleet standard is 25.
+ALTER ROLE queryhub_ddl CONNECTION LIMIT 25;
 
 -- 3b. Session audit (DBA pgaudit standard): log every statement of this role.
 --     See deploy/pgaudit_role.sql. Optional: -v pgaudit_log=write|skip.

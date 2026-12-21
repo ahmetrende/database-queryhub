@@ -352,3 +352,53 @@ test('both editor engines use the options, and the CSS has the see-through rule'
   assert.equal(count('const accept = (item, line, rng, tail) => qhAcInsert(acEnv(), item, line, rng, tail);'), 2);
   assert.match(web('QueryHub.html'), /\.qh-ac-ed\.is-peek \{ opacity: \.25; \}/);
 });
+
+// ---------- the selected row and the weak selection (Devart, 2026-12-20) ----------
+
+test('the best match is highlighted where its kind puts it', dom, () => {
+  const ed = mount('SELECT * FROM ', null, { tables: ['a_orders', 'orders'], columns: [], dbs: [] });
+  ed.caret(14);
+  ed.type('orders');
+  const names = ed.opts().map(o => o.querySelector('.qh-ac-ed-name').textContent);
+  assert.deepEqual(names, ['a_orders', 'orders'], 'the list keeps the order of the place');
+  assert.equal(ed.hi(), 'orders', 'the exact match is selected');
+});
+
+test('a commit character does not pick a weak row until an arrow key', dom, () => {
+  const S = { tables: ['reorder_log'], columns: [], dbs: [] };
+  const ed = mount('SELECT * FROM ', { commitChars: ',' }, S);
+  ed.caret(14);
+  ed.type('order');
+  assert.equal(ed.hi(), 'reorder_log', 'Enter and Tab still pick it');
+  ed.press(',');
+  assert.equal(ed.drv.text.startsWith('SELECT * FROM reorder_log'), false, 'the comma does not pick it');
+  const ed2 = mount('SELECT * FROM ', { commitChars: ',' }, S);
+  ed2.caret(14);
+  ed2.type('order');
+  ed2.press('ArrowDown');
+  ed2.press(',');
+  assert.match(ed2.drv.text, /^SELECT \* FROM reorder_log/, 'after an arrow key the comma picks it');
+});
+
+test('a typing error at the end keeps the list: Tab corrects it, Enter keeps it', dom, () => {
+  const S = { tables: ['orders', 'users'], columns: [], dbs: [] };
+  const ed = mount('SELECT * FROM ', null, S);
+  ed.caret(14);
+  ed.type('ordx');
+  assert.equal(ed.opts().length, 1, 'the rows of the longest start show');
+  assert.ok(ed.win.document.querySelector('.qh-ac-ed-opt.is-frame'), 'the row is framed');
+  ed.press('Enter');
+  assert.match(ed.drv.text, /^SELECT \* FROM ordx/, 'Enter keeps the typed word');
+  const ed2 = mount('SELECT * FROM ', null, S);
+  ed2.caret(14);
+  ed2.type('ordx');
+  ed2.press('Tab');
+  assert.match(ed2.drv.text, /^SELECT \* FROM orders/, 'Tab writes the row');
+});
+
+test('qhListKey: a partial list picks on Tab only, until an arrow key', () => {
+  const ac = { items: [{ text: 'orders', label: 'orders', type: 'table' }], idx: 0, partial: 3 };
+  assert.equal(W.qhListKey(ac, 'ordx', 'Tab', {}), 'pick');
+  assert.equal(W.qhListKey(ac, 'ordx', 'Enter', {}), 'pass');
+  assert.equal(W.qhListKey({ ...ac, moved: true }, 'ordx', 'Enter', {}), 'pick');
+});

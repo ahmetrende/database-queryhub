@@ -53,7 +53,7 @@ REQUEST_RETURNING = (
     "requester_dm_channel_id, requester_dm_message_ts, "
     "bundle_id, position, risk_summary, origin, engine, required_tier, "
     "unmasked, run_on, ai_assisted, result_to_slack, default_schema, "
-    "ddl_dependents"
+    "ddl_dependents, session_key"
 )
 
 
@@ -138,6 +138,10 @@ class Prepared:
     # submit. None means not checked. See ddl_dependents.py and
     # migrations/218_request_ddl_dependents.sql.
     ddl_dependents: dict | None = None
+    # The random key of the web editor tab. Set only for a super-admin's
+    # PostgreSQL request that runs now: its run then uses the session of the
+    # tab (tab_session.py, migrations/238_tab_session.sql).
+    session_key: str | None = None
 
 
 @dataclass
@@ -197,6 +201,7 @@ def validate_submission(
     result_to_slack: bool = False,
     default_schema: str | None = None,
     preflight: bool = True,
+    session_key: str | None = None,
 ) -> Prepared | Rejection:
     """Run every submit-time check in the exact order the Slack modal
     always has. Returns a Prepared on success, a Rejection on the first
@@ -208,7 +213,11 @@ def validate_submission(
 
     `run_on` is auto | primary | replica; `replica_id` (a target id, as text)
     names the replica, and may be left out when the target has exactly one.
-    Only the web sends anything but auto."""
+    Only the web sends anything but auto.
+
+    `session_key` is the random key of the web editor tab. It is kept only
+    for a super-admin's PostgreSQL request that runs now and not on a chosen
+    replica; any other request drops it."""
     if kill_switch_on():
         return Rejection("kill_switch", kill_switch_message())
 
@@ -283,8 +292,15 @@ def validate_submission(
     # queued statement cannot keep unrestricted standing after the super-admin
     # row is gone. Nothing about this decision is stored on the request row.
     unrestricted = admins.is_super_admin(user_id)
+    # The tab key is kept only for a run in the session of the editor tab.
+    # Such a run may hold SET statements only, or a lone FETCH (query_safety).
+    session_key = keep_session_key(
+        session_key, unrestricted=unrestricted,
+        engine=getattr(target, "engine", None), run_on=run_on,
+        scheduled=bool(schedule_date or schedule_time))
     safety = query_safety.analyze(query, engine=target.engine,
-                                  unrestricted=unrestricted)
+                                  unrestricted=unrestricted,
+                                  session=bool(session_key))
     if safety.blocked:
         return Rejection("query", " ".join(safety.blockers)[:3000])
 
@@ -546,6 +562,13 @@ def validate_submission(
     # as before.
     schema_kw: dict[str, Any] = {"default_schema": default_schema} if default_schema else {}
 
+    # A run in the session of an editor tab can read a temp table of an
+    # earlier run. The checks below connect on their own, where that table
+    # does not exist, so they would refuse the request. A super-admin's
+    # request needs no approver, and the run itself reports a real error.
+    if session_key:
+        preflight = False
+
     if (preflight and pre_flight.is_enabled() and required_mode == "ro"
             and pre_flight.is_explainable(query)):
         ok, err, plan = pre_flight.explain(
@@ -692,6 +715,7 @@ def validate_submission(
         result_to_slack=result_to_slack,
         default_schema=default_schema,
         ddl_dependents=ddl_deps,
+        session_key=session_key,
     )
 
 
@@ -715,6 +739,21 @@ def _ddl_dependents_for(target, database: str, required_mode: str, query: str,
     except Exception:
         log.exception("ddl dependents read crashed; continuing without it")
         return None
+
+
+def keep_session_key(session_key: str | None, *, unrestricted: bool,
+                     engine: str | None, run_on: str, scheduled: bool) -> str | None:
+    """The tab key to store on the request, or None.
+
+    Kept only for a super-admin's PostgreSQL request that runs now and not on
+    a chosen replica. A key of the wrong shape is dropped, not refused: the
+    run then uses its own connection, as before."""
+    from . import tab_session
+    if (session_key and unrestricted and tab_session.valid_key(session_key)
+            and (engine or "postgres") == tab_session.ENGINE
+            and run_on != "replica" and not scheduled):
+        return session_key
+    return None
 
 
 def normalize_default_schema(value: str | None) -> str | None:
@@ -1148,6 +1187,11 @@ def create_request(
             row = cur.fetchone()
             if row is None:
                 raise RuntimeError("INSERT requests RETURNING produced no row")
+            if prep.session_key and new_status == "approved":
+                # Its run uses the session of the editor tab (tab_session.py).
+                cur.execute("UPDATE requests SET session_key = %s WHERE id = %s",
+                            (prep.session_key, row["id"]))
+                row = {**row, "session_key": prep.session_key}
             submit_details = {
                 "target_alias": prep.target.alias,
                 "database": prep.database,
