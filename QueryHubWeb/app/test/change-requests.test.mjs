@@ -6,6 +6,7 @@
 //   * The inbox shows the request to a super-admin, and never a person's own.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import { bareWindow, loadInto } from './_load.mjs';
 import { jsdomOpts, page } from './_mount.mjs';
@@ -102,4 +103,32 @@ test('the card shows every line and sends the decision', jsdomOpts, async () => 
   ui.click(ui.all('.qh-chg-acts .qh-btn-primary')[0]);
   await ui.flush();
   assert.deepEqual(calls, [['9', true, null]]);
+});
+
+test('Escape closes only the dialog on top', jsdomOpts, async () => {
+  const ui = app(() => answer(201, { request: {} }));
+  const h = ui.React.createElement;
+  let formClosed = 0;
+  ui.render(h('div', null,
+    h(ui.win.QhModal, { onClose: () => { formClosed += 1; } }, h('div', { className: 'qh-modal-title' }, 'Add person')),
+    h(ui.win.QhAskChangeHost, {})));
+  const call = settled(ui.win.qhApi.adminDelGrant('u:U0EXAMPLE001:7'));
+  await ui.flush(); await ui.flush();
+  assert.equal(ui.all('.qh-modal').length, 2);
+  const esc = () => ui.React.act(() => { ui.doc.dispatchEvent(new ui.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  esc();
+  await ui.flush();
+  assert.equal((await call).code, 'change_cancelled');
+  assert.equal(formClosed, 0, 'the form behind stays');
+  esc();
+  assert.equal(formClosed, 1, 'the form is on top again');
+});
+
+test('the reason dialog is drawn after every admin page', () => {
+  // Overlays share one z-index, so the last one in the page is on top. Before,
+  // the reason dialog was behind the Add person form and nobody could send it.
+  const src = readFileSync(new URL('../../qh-admin.jsx', import.meta.url), 'utf8');
+  const host = src.indexOf('<QhAskChangeHost');
+  assert.ok(host > 0);
+  assert.ok(host > src.lastIndexOf("{curNav === '"), 'a page is drawn after the reason dialog');
 });
