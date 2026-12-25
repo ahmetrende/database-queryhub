@@ -32,6 +32,12 @@ CLI = "cli"
 # Display names, for the surfaces that show a human which door was used.
 _LABELS = {SLACK: "Slack", WEB: "Web", IDP: "IdP", MCP: "MCP", CLI: "qh"}
 
+# Where the requester reads the result of a request from each door. Slack is
+# not here: only a Slack request gets a result file in Slack, and its requester
+# picks the file type.
+_RESULT_PLACES = {WEB: "in QueryHub", IDP: "in the IdP panel",
+                  MCP: "in the MCP client", CLI: "in the terminal"}
+
 #: The doors this module knows, in the order a list of channels shows them.
 #: A value that is not here comes after these, by name.
 ORDER = (SLACK, WEB, IDP, MCP, CLI)
@@ -48,6 +54,18 @@ def label(origin: str | None) -> str:
     itself — visibly unfamiliar, which is the honest answer — never as Slack."""
     key = normalize(origin)
     return _LABELS.get(key, key)
+
+
+def result_place(origin: str | None) -> str | None:
+    """Where the result of a request from this door shows, as words for a card.
+
+    None for a Slack request: its result is a file in Slack, and the card names
+    the file type. A door that this module does not know gets no file in Slack
+    either, so the card says that and does not name a file type."""
+    key = normalize(origin)
+    if key == SLACK:
+        return None
+    return _RESULT_PLACES.get(key, "not in Slack")
 
 
 def is_slack(origin: str | None) -> bool:

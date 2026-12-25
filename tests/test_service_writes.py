@@ -593,17 +593,49 @@ def test_the_approver_check_gets_the_tier_target_and_person(st, monkeypatch):
                                 "requester_slack_id": SUBJECT})]
 
 
-def test_a_jr_dba_never_approves(st, monkeypatch):
-    """The web pages make a Jr DBA ask for a change of access. The service door
-    is no way around that, also when `can_approve` says yes (a power grant)."""
-    from queryhub import jr_dba
+@pytest.fixture
+def jr(st, monkeypatch):
+    """The approver is a Jr DBA. `jr["held"]` is what the person has now."""
+    from queryhub import jr_dba, teams
+    seen = {"held": None}
     monkeypatch.setattr(jr_dba, "is_jr", lambda p: p == APPROVER)
+    monkeypatch.setattr(teams, "effective_grant_for_user", lambda p, t: seen["held"])
+    monkeypatch.setattr(db, "fetch_all", lambda *a, **k: [])
+    return seen
+
+
+def test_a_jr_dba_approves_only_read_access(st, jr):
+    """The same rule as on the web pages (admin_changes.py, rule 6), also when
+    `can_approve` says yes to more (a power grant)."""
     _live(st)
-    for r in (_post_grant(st),
-              _send(st, "DELETE", f"/grants/u:{SUBJECT}:1", _side(), key="k-2")):
+    refused = (
+        _post_grant(st, connectionId="test-core", tier="RW"),
+        _send(st, "DELETE", f"/grants/u:{SUBJECT}:1", _side(), key="k-2"),
+        _send(st, "POST", "/auto-approve", _auto(), key="k-3"),
+        # An earlier end takes access away.
+        _send(st, "PATCH", f"/grants/u:{SUBJECT}:1", _side(expiresAt=_in(1)), key="k-4"))
+    for r in refused:
         assert r.status_code == 403 and _code(r) == "approver_out_of_scope", r.text
         assert "Jr DBA" in r.json()["error"]["message"]
     assert _wrote(st) == [] and st["dms"] == []
+    assert _post_grant(st, key="k-5").status_code == 201
+    assert _send(st, "PATCH", f"/grants/u:{SUBJECT}:1", _side(expiresAt=_in(30)),
+                 key="k-6").status_code == 200
+    assert [c[0] for c in _wrote(st)] == ["grant_in", "extend"]
+
+
+def test_a_jr_dba_never_lowers_a_person_with_more_than_ro(st, jr):
+    jr["held"] = {"mode": "rw", "allowed_databases": None, "source": "team"}
+    r = _post_grant(st)
+    assert r.status_code == 403 and _code(r) == "approver_out_of_scope", r.text
+    assert "more than RO" in r.json()["error"]["message"] and _wrote(st) == []
+
+
+def test_a_jr_dba_does_not_extend_a_write_grant(st, jr):
+    _live(st, mode="rw", tid=3)
+    r = _send(st, "PATCH", f"/grants/u:{SUBJECT}:3", _side(expiresAt=_in(30)))
+    assert r.status_code == 403 and _code(r) == "approver_out_of_scope", r.text
+    assert _wrote(st) == []
 
 
 # ---- 4. PATCH and DELETE a grant ---------------------------------------------------

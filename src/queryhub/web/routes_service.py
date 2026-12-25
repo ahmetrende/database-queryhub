@@ -465,11 +465,12 @@ def _target(row: dict | None, *, replica_refused: bool = True) -> dict:
     return row
 
 
-def _obo_checks(obo: str | None, subject: str) -> str | None:
-    """Step 8, and the approver's name for the audit row and the DM."""
+def _obo_checks(obo: str | None, subject: str, *, gives_read: bool = False) -> str | None:
+    """Step 8, and the approver's name for the audit row and the DM. A caller
+    that sends `gives_read` calls `service_writes.check_jr_gives_read` later."""
     if obo is None:
         return None
-    service_writes.check_on_behalf_of(obo, subject)
+    service_writes.check_on_behalf_of(obo, subject, gives_read=gives_read)
     return service_writes.person_name(obo)
 
 
@@ -613,7 +614,7 @@ def _build_grant_create(call: _Call, body: dict) -> _Op:
     tier = _tier(body)
     call.ctx["tier"] = tier.upper()
     end = _grant_end(body)
-    obo_name = _obo_checks(obo, subject)
+    obo_name = _obo_checks(obo, subject, gives_read=tier == "ro")
     service_writes.check_subject(subject)
     t = _target(_target_row(alias=alias))
     env = targets.environment(alias)
@@ -622,6 +623,7 @@ def _build_grant_create(call: _Call, body: dict) -> _Op:
     if obo:
         service_writes.check_approver(obo, tier=tier, target_id=t["id"],
                                       subject=subject)
+        service_writes.check_jr_gives_read(obo, subject, tier=tier, target_id=t["id"])
     plan = {"grantId": f"u:{subject}:{t['id']}", "subject": subject,
             "connectionId": alias, "env": env, "tier": tier.upper(),
             "databases": dbs, "expiresAt": mapping.iso(end)}
@@ -674,7 +676,7 @@ def _build_grant_patch(call: _Call, body: dict, grant_id: str) -> _Op:
     subject, tid = _person_grant_id(grant_id)
     call.ctx.update(subject=subject, grant_id=grant_id)
     end = _grant_end(body)
-    obo_name = _obo_checks(obo, subject)
+    obo_name = _obo_checks(obo, subject, gives_read=True)
     service_writes.check_subject(subject)
     t = _target(_target_row(target_id=tid))
     alias, env = t["alias"], targets.environment(t["alias"])
@@ -688,6 +690,9 @@ def _build_grant_patch(call: _Call, body: dict, grant_id: str) -> _Op:
                              super_admin_only=bool(t.get("super_admin_only")))
     if obo:
         service_writes.check_approver(obo, tier=tier, target_id=tid, subject=subject)
+        service_writes.check_jr_gives_read(
+            obo, subject, tier=tier, target_id=tid,
+            longer=routes_admin.grant_gets_longer(live["expires_at"], end))
     if live["ended"]:
         raise Refused(409, "grant_ended",
                       "Refused: this grant has ended. Give the access again "

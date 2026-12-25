@@ -403,9 +403,13 @@ frontend and the endpoints it calls are explicitly outside it.
 
   ![Requests and approvals: a change request of Selin Arda with its lines, Approve and apply, and Deny](docs/whatsnew/jr-dba-change-requests-admin-after.png)
 
-- **A Jr DBA cannot approve a change that a service sends.** The service door refuses the
-  person as `onBehalfOf` with 403 `approver_out_of_scope`. Before, a Jr DBA could approve such a
-  change of access with no super-admin.
+- **A Jr DBA gives read access with no approval.** A Jr DBA gives RO to another person on
+  Grants, makes an RO grant longer, and decides an access request for RO. RW, DDL, a team grant,
+  an auto-approve rule and a removal still wait for a super-admin. In Slack, a Jr DBA with a power
+  grant could approve an access request for RW or DDL. Now only a super-admin approves it.
+
+- **A Jr DBA approves only read access for a service.** The service door refuses the person as
+  `onBehalfOf` for every other change, with 403 `approver_out_of_scope`.
 
 - **The Roles page shows a Jr DBA.** The row says what the account can do and when its power
   grant ends. An edit on Roles or Admin scopes is refused for a Jr DBA, because it removed

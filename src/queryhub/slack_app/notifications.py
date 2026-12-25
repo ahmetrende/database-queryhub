@@ -249,12 +249,25 @@ def _slack_date(dt, fallback: str) -> str:
 
 
 def _fmt_result_format(request: dict) -> str:
-    """Human label for the requester's pick of result file. Mirrors
-    the modal's radio choices: CSV / Excel (.xlsx) / none."""
+    """Where the result goes, as words for a card.
+
+    A Slack request names the file that its requester picked in the modal:
+    CSV / Excel (.xlsx) / none. A request from another door gets no file in
+    Slack, so the card names the place where the result shows. Every web, IdP
+    and MCP request stores `result_format = 'csv'`, and the card said "CSV"
+    for all of them."""
+    fmt = (request.get("result_format") or "csv").lower()
+    file_type = {"csv": "CSV", "xlsx": "Excel (.xlsx)"}.get(fmt, fmt.upper())
+    place = origins.result_place(request.get("origin"))
+    if place:
+        # The requester, or the global default, can ask for the result in
+        # Slack too (executor._deliver_result_to_requester reads the same two).
+        also = (request.get("result_to_slack")
+                or cfg.get_bool("web_result_to_slack", False))
+        return f"{place} and a {file_type} file in Slack" if also else place
     if not request.get("wants_result"):
         return "_no file_"
-    fmt = (request.get("result_format") or "csv").lower()
-    return {"csv": "CSV", "xlsx": "Excel (.xlsx)"}.get(fmt, fmt.upper())
+    return file_type
 
 
 def hosting_md(target) -> str:
@@ -2047,7 +2060,7 @@ def requester_card_blocks(
     """Build the requester's status card. Shape:
         :emoji: *status_text* — request #142  [RO]
         `target-alias` / `db_name`
-        result: CSV  (·  scheduled ...)
+        result: CSV | in QueryHub | ...  (·  scheduled ...)
         (optional body_extra context line: rejection reason, etc.)
         ```query```
         [Cancel request]  (with_cancel — pending cards only)

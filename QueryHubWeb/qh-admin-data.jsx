@@ -173,7 +173,7 @@ function useAdminState(pushToast, active, isAdminViewer) {
   const loadRoles = useAdminCb(() => qhApi.adminRoles().then(r => { setRoles(r.roles || []); setRolesEnforced(r.enforced !== false); setRolesState('ok'); }).catch(() => setRolesState('error')), []);
   const loadMask = useAdminCb(() => qhApi.adminMaskExemptions().then(r => { setMaskExemptions(r.exemptions || []); setMaskMeta({ maskingEnabled: r.maskingEnabled !== false, nameRules: r.nameRules || 0, valueDetectors: r.valueDetectors || [] }); }).catch(() => {}), []);
   const readEndpointReqs = (r) => { setEndpointReqs((r.requests || []).map(x => ({ ...x, tier: x.tier || null }))); if (r.accessDefaultDays >= 1) setAccessDefaultDays(r.accessDefaultDays); };
-  // Access requests are super-admin only. The first 403 stops the poll from
+  // A super-admin and a Jr DBA read the access requests. The first 403 stops the poll from
   // asking again, so a scoped DBA does not send a refused call every minute.
   const endpointDenied = React.useRef(false);
   const loadEndpointReqs = useAdminCb(() => (endpointDenied.current ? Promise.resolve()
@@ -603,7 +603,7 @@ function useAdminState(pushToast, active, isAdminViewer) {
       loadGrants(); loadAudit();
       const asked = rs.filter(x => x.status === 'rejected' && x.reason && x.reason.asked).length;
       const bad = rs.filter(x => x.status === 'rejected').length - asked;
-      if (asked && !bad) { pushToast && pushToast(QH_ASK_SENT); return; }
+      if (asked && !bad) { pushToast && pushToast(asked < rs.length ? (rs.length - asked) + ' done. ' + asked + (asked === 1 ? ' waits' : ' wait') + ' for a super-admin.' : QH_ASK_SENT); return; }
       pushToast && pushToast(bad ? ('Saved with ' + bad + ' error' + (bad === 1 ? '' : 's') + '.')
         : desired.length ? ('Access saved · ' + desired.length + ' connection' + (desired.length === 1 ? '' : 's') + '.')
         : untouched.size ? 'Access removed.' : 'All access removed.');

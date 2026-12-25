@@ -288,6 +288,7 @@ def test_the_admin_list_shows_a_withdrawn_request_as_withdrawn(monkeypatch):
     seen = []
     monkeypatch.setattr(routes_admin.admin, "require_admin",
                         lambda claims, need, **kw: claims["sub"])
+    monkeypatch.setattr(routes_admin.admins, "is_super_admin", lambda uid: True)
     monkeypatch.setattr(routes_admin.db, "fetch_all",
                         lambda sql, p=None: seen.append(p) or [])
     monkeypatch.setattr(routes_admin.people, "namer", lambda keys: lambda k: k)
@@ -299,6 +300,7 @@ def test_an_admin_cannot_decide_a_withdrawn_request(monkeypatch):
     decided = []
     monkeypatch.setattr(routes_admin.admin, "require_admin",
                         lambda claims, need, **kw: claims["sub"])
+    monkeypatch.setattr(routes_admin.admins, "is_super_admin", lambda uid: True)
     monkeypatch.setattr(routes_admin.access_requests, "get",
                         lambda rid: _ar(status="withdrawn", decided_at=NOW))
     monkeypatch.setattr(routes_admin.access_requests, "decide",

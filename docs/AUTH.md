@@ -432,7 +432,7 @@ unknown level raises `ValueError`, so a typo fails closed:
 | `review` | Any admin: a live `admin` role row. A temporary row and a row with a tier ceiling also pass. |
 | `approve` | Any admin, and also an approver such as a pod lead (`admins.holds_approval_role`). With `access_model_v2` off, there is no approver role, so only an admin passes. |
 | `dba` | A PERMANENT (no end date) and UNSCOPED (all teams, all targets) `admin` role row. A tier ceiling is allowed. A super-admin passes too. A temporary admin and a scoped admin do not pass. An approver-only role does not pass. |
-| `read` | A super-admin or a Jr DBA. It opens reads and previews of the pages where a Jr DBA asks for a change (section 3.3). It never opens a write. |
+| `read` | A super-admin or a Jr DBA. It opens reads and previews of the pages where a Jr DBA asks for a change (section 3.3). It opens no write, except the read access that a Jr DBA gives alone (section 3.3). |
 | `access` | A super-admin only: a permanent and unscoped `admin` role row with no tier ceiling. |
 
 Four routes take the `approve` level: the approval queue
@@ -585,8 +585,28 @@ super-admin approves it (migration 245, `src/queryhub/admin_changes.py`):
 - The audit log has `admin_change_asked`, `_approved`, `_denied`, `_failed` and
   `_withdrawn`. Each super-admin gets one Slack message for each request.
   QueryHub edits that message after the decision.
-- The service door has the same rule: a Jr DBA is never the approver of a change
-  (section 10.6, step 7).
+
+**Read access needs no approval.** A Jr DBA gives RO to another person at once
+(`admin_changes.check_gives_read`):
+
+- `POST /api/admin/grants` with tier RO for named people, and
+  `PATCH /api/admin/grants/{id}` with a later end for an RO grant.
+- `POST /api/admin/endpoint-requests/{id}/decision`, `/match` and `/ask` for an
+  access request that asks for RO. In Slack, the Approve button of such a
+  request.
+- `onBehalfOf` of a service, for the same two grant calls (section 10.6).
+
+These changes still wait for a super-admin:
+
+- RW, DDL, a team grant, a fleet grant and an auto-approve rule.
+- An earlier end and a removal.
+- RO for the Jr DBA, for another Jr DBA, and for a new or disabled person.
+- RO for a person who has more than RO on that connection. The new grant would
+  lower the access.
+- Any access on a super-admin-only connection. The bot's own database stays
+  closed.
+
+A power grant does not change this list. It covers queries, not access.
 
 ## 4. Refresh = the re-verification checkpoint
 
@@ -913,7 +933,9 @@ call.
 6. The body: 400 `bad_request`, or 400 with the code of the end check
    (`end_required`, `end_in_past`, `end_too_far`) or `tier_not_allowed`.
 7. `onBehalfOf` is not a live person: 403 `approver_invalid`. `onBehalfOf` is
-   the subject: 403 `self_grant_refused`.
+   the subject: 403 `self_grant_refused`. `onBehalfOf` is a Jr DBA and the
+   change is not read access that a Jr DBA gives alone (section 3.3): 403
+   `approver_out_of_scope`.
 8. The subject. QueryHub does not know the person: 404 `not_found`. The person
    is disabled: 403 `needs_human`. A DELETE has no subject check.
 9. The connection. Missing or deleted: 404 `not_found`. The control-plane

@@ -373,6 +373,16 @@ def jr_dba_refuses(principal_id: str, request: dict) -> bool:
     return request_tier(request) != "ro" and jr_dba.power(principal_id) is None
 
 
+def jr_dba_gives_only_read(principal_id: str, tier: str | None) -> bool:
+    """Whether this person is a Jr DBA and `tier` is above RO.
+
+    For the paths that GIVE access: an access request in Slack and the service
+    door. A power grant lets a Jr DBA approve a write query of another person.
+    It never lets a Jr DBA give write access (operator decision, 2026-12-25)."""
+    from . import jr_dba  # lazy to avoid cycle
+    return (tier or "ro").lower() != "ro" and jr_dba.is_jr(principal_id)
+
+
 def unmasked_needs_super_admin(principal_id: str, request: dict) -> bool:
     """Whether this request asks for unmasked data and this person is not a
     super-admin.
