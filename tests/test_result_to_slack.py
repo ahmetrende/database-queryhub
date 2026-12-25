@@ -152,7 +152,7 @@ def web(monkeypatch):
                         property(lambda self: st["slack"]))
     monkeypatch.setattr(deps, "slack_employment", lambda pid: "active")
     monkeypatch.setattr(db, "init_pool", lambda: None)
-    monkeypatch.setattr(notifications, "dm_all_admins", lambda *a, **k: None)
+    monkeypatch.setattr(notifications, "announce_restart", lambda *a, **k: None)
     monkeypatch.setattr(sessions, "verify_access",
                         lambda t: {"sub": st["sub"], "sid": "s1",
                                    "provider": st["provider"]} if t == "good" else None)

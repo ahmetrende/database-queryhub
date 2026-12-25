@@ -176,7 +176,7 @@ def test_the_text_of_each_notice(clean):
     assert "runs with no approval" in texts["run_started"] and WRITE not in texts["run_started"]
     assert "power grant" in texts["run_started"] and "*State:* running" in texts["run_started"]
     assert "Unmasked data" in texts["run_started"] and "a written reason" in texts["run_started"]
-    assert "ran with no approval" in texts["run_finished"] and "Rows: 3" in texts["run_finished"]
+    assert "executed with no approval" in texts["run_finished"] and "Rows: 3" in texts["run_finished"]
     assert "is closed" in texts["power_closed"] and f"<@{SUPER}> closed it" in texts["power_closed"]
     assert "Emergency" not in "".join(texts.values())
 
@@ -249,7 +249,7 @@ def test_the_end_of_a_run_changes_the_message_of_its_start(slack):
     assert len(client.posts) == 2 and len(client.files) == 2      # no new message
     assert [(u["channel"], u["ts"]) for u in client.updates] == [("D0ONE", "1.0"),
                                                                  ("D0TWO", "2.0")]
-    assert "ran with no approval" in client.updates[0]["text"]
+    assert "executed with no approval" in client.updates[0]["text"]
     assert "Rows: 3" in client.updates[0]["text"] and "a written reason" in client.updates[0]["text"]
 
 
@@ -263,7 +263,7 @@ def test_a_receiver_who_missed_the_start_gets_one_message_at_the_end(slack):
     for _ in range(3):
         emergency_notices.tick(client)
     assert [p["channel"] for p in client.posts] == ["D0ONE", "D0TWO"]
-    assert "ran with no approval" in client.posts[1]["text"]
+    assert "executed with no approval" in client.posts[1]["text"]
     assert [u["channel"] for u in client.updates] == ["D0ONE"]
     assert db.fetch_one("SELECT count(*) AS n FROM jr_event_outbox "
                         " WHERE principal_id = %s AND sent_at IS NULL", (JR,))["n"] == 0

@@ -236,9 +236,7 @@ def create_app() -> FastAPI:
         try:
             from ..slack_app import notifications
             from .routes_queries import _bot_client
-            notifications.dm_all_admins(
-                _bot_client(), ":arrows_counterclockwise: *QueryHub web* "
-                "restarted. It is online again.")
+            notifications.announce_restart(_bot_client(), "web")
         except Exception:
             log.exception("web startup admin DM failed")
 

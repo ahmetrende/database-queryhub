@@ -17,7 +17,7 @@ def client(monkeypatch):
     logging.disable(logging.CRITICAL)
     monkeypatch.setattr(db, "init_pool", lambda: None)
     from queryhub.slack_app import notifications
-    monkeypatch.setattr(notifications, "dm_all_admins", lambda *a, **k: None)
+    monkeypatch.setattr(notifications, "announce_restart", lambda *a, **k: None)
     with TestClient(app.create_app()) as c:
         yield c
 
@@ -66,7 +66,7 @@ def test_build_stamp_is_a_meta_tag_not_an_inline_script(tmp_path, monkeypatch):
     logging.disable(logging.CRITICAL)
     monkeypatch.setattr(db, "init_pool", lambda: None)
     from queryhub.slack_app import notifications
-    monkeypatch.setattr(notifications, "dm_all_admins", lambda *a, **k: None)
+    monkeypatch.setattr(notifications, "announce_restart", lambda *a, **k: None)
 
     (tmp_path / "index.html").write_text(
         "<html><head><title>t</title></head><body></body></html>",

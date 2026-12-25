@@ -181,6 +181,7 @@ restart.
 | `kill_switch` | `off` | Master stop: reject all new submissions. It also refuses every approval that runs a request: the web decision, the web batch approve, the web batch decision, the Slack Approve button, "Approve all remaining" and the approval of a CSV import. The web answers HTTP 409 with the code `kill_switch_on`, and Slack sends an ephemeral message. Both say "Kill switch is on. Resume queries first." A deny and a request for changes still work. The web app turns the approve buttons off. When an admin sets it `on` from the web or with `/sql kill on`, QueryHub sets the switch first, then cancels every running read-only query. Writes and DDL continue to run. The `kill_switch_set` audit row records the message. A `kill_switch_cancelled` row after it records `cancelledCount`. A direct SQL update cancels nothing. `GET /api/admin/kill/history` lists the pauses. |
 | `kill_switch_message` | _(notice)_ | Message shown while the kill switch is on. |
 | `catalog_refresh_after_ddl` | `on` | After a DDL request completes, refresh the schema catalog of its target and database in a background thread, with the RO credential. The tree, the suggestions and the hover then show a new table without the wait for the hourly run. `off` leaves the hourly run as the only refresh. Migration 215 seeds it. |
+| `schema_catalog_digest_hour` | `9` | Hour of the day, 0 to 23, in the display timezone. From this hour the hourly catalog job sends the admins one summary DM of the connections whose schema catalog stopped or recovered. The summary has one line for each cause. It goes at most once a day. A day with nothing new and nothing fixed sends none. |
 | `query_timeout_sec` | `300` | Statement timeout for an executing query. |
 | `execution_lease_sec` | `900` | How long a claimed execution lease lasts before the app considers it stale. |
 | `exec_isolation` | `process` | Where an approved request runs. `process`: in its own worker process, so one heavy result cannot freeze the bot or the web (docs/OPERATIONS.md §35). `thread`: in a thread of the process, as before. The env var `QH_EXEC_ISOLATION` wins over this key. |
@@ -274,7 +275,7 @@ restart.
 |---|---|---|
 | `bot_display_name` | `""` | Override the bot's Slack display name. Empty = the Slack app default. |
 | `bot_display_icon` | `""` | Override the bot's Slack avatar/emoji. |
-| `service_restart_dm` | `off` | DM admins "back online" after a service restart. |
+| `service_restart_dm` | `off` | `on`: DM the admins after a restart. The bot and the web app of one deploy share one DM. |
 | `auth_event_dm_enabled` | `on` | DM users on any grant/revoke change that affects them. |
 | `auth_event_poll_seconds` | `20` | Poll cadence for the auth-event outbox (read when the poller thread starts). |
 | `emergency_mode_enabled` | `off` | `on`: a Jr DBA can open an emergency session and run production RW and DDL for one hour with no approval. `off`: nobody can open one, and an open session gives no power. |

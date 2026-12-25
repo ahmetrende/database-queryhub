@@ -83,7 +83,7 @@ END = NOW.isoformat()
      ["Request `9` runs with no approval", "`prod-one` / `d`", "DDL, 2 statements",
       "emergency session `5`", "*State:* running", "in the thread"]),
     ("run_finished", {"status": "completed", "rows": 4, "started": True},
-     ["Request `9` ran with no approval", "finished. Rows: 4"]),
+     ["Request `9` executed with no approval", "finished. Rows: 4"]),
     ("run_finished", {"status": "failed", "started": True},
      ["Request `9` failed", "failed. no such table"]),
     ("run_finished", {"status": "cancelled", "started": False},
@@ -131,7 +131,7 @@ def test_the_end_of_a_run_repeats_what_the_start_said():
     text = emergency_notices.text_of(
         _event("run_finished", {"status": "completed", "rows": 2, "started": True,
                                 "basis": "power"}, 9), {"query": "SELECT 1"}, started)
-    for s in ("Request `9` ran with no approval", "`prod-one` / `d`", "RW, 1 statement",
+    for s in ("Request `9` executed with no approval", "`prod-one` / `d`", "RW, 1 statement",
               "*Unmasked data.*", "power grant", "ticket &lt;1&gt;",
               "finished. Rows: 2"):
         assert s in text

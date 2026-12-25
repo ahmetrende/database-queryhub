@@ -34,7 +34,7 @@ HEX32 = re.compile(r"^[0-9a-f]{32}$")
 def app(monkeypatch):
     monkeypatch.setattr(db, "init_pool", lambda: None)
     from queryhub.slack_app import notifications
-    monkeypatch.setattr(notifications, "dm_all_admins", lambda *a, **k: None)
+    monkeypatch.setattr(notifications, "announce_restart", lambda *a, **k: None)
     application = web_app.create_app()
 
     def boom():

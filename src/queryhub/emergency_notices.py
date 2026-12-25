@@ -120,7 +120,7 @@ def _run_text(event: dict, request: dict | None, started: dict | None) -> str:
                              "runs with no approval", "running")
     elif status == "completed":
         rows = d.get("rows")
-        icon, head = ":white_check_mark:", "ran with no approval"
+        icon, head = ":white_check_mark:", "executed with no approval"
         state = f"finished. Rows: {rows if rows is not None else 'not counted'}"
     else:
         why = esc((req.get("error_message") or req.get("decision_reason")

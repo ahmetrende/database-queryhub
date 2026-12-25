@@ -333,7 +333,7 @@ def test_me_actually_returns_the_flag_over_http(monkeypatch):
 
     logging.disable(logging.CRITICAL)
     monkeypatch.setattr(db, "init_pool", lambda: None)
-    monkeypatch.setattr(notifications, "dm_all_admins", lambda *a, **k: None)
+    monkeypatch.setattr(notifications, "announce_restart", lambda *a, **k: None)
     monkeypatch.setattr(sessions, "verify_access",
                         lambda t: {"sub": "U0X", "sid": "s", "provider": "slack"}
                         if t == "good" else None)

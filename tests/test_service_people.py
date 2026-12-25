@@ -82,7 +82,7 @@ def st(monkeypatch):
     logging.disable(logging.CRITICAL)
     monkeypatch.setattr(db, "init_pool", lambda: None)
     from queryhub.slack_app import notifications
-    monkeypatch.setattr(notifications, "dm_all_admins", lambda *a, **k: None)
+    monkeypatch.setattr(notifications, "announce_restart", lambda *a, **k: None)
     s = {
         "settings": {"service_door_enabled": "on", "service_access_write": "on",
                      "service_write_max_per_hour": "20",
