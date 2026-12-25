@@ -113,3 +113,34 @@ def test_a_change_never_touches_the_requester_or_a_jr_dba(monkeypatch):
         with pytest.raises(changes.Refused) as e:
             changes.check_people(JR, {"U0SOMEONE1", who})
         assert e.value.code == "own_access"
+
+
+@pytest.mark.parametrize("method,path,body,want", [
+    # Left out, null, [] and ["*"] say the same words.
+    ("POST", "/admin/grants", {"subject": "U0NEWONE01", "connectionId": "example-prod"},
+     {"databases": "every database", "expiresAt": "no end"}),
+    ("POST", "/admin/grants", {"subject": "U0NEWONE01", "connectionId": "example-prod",
+                               "databases": ["*"], "expiresAt": None},
+     {"databases": "every database", "expiresAt": "no end"}),
+    ("POST", "/admin/grants", {"subject": "U0NEWONE01", "connectionId": "example-prod",
+                               "databaseId": "orders"}, {"databases": "orders"}),
+    ("POST", "/admin/roles", {"subject": "U0NEWONE01", "role": "approver"},
+     {"scopeTeamId": "every team", "scopeTargetId": "every connection",
+      "maxTier": "no limit", "validUntil": "no end"}),
+    ("POST", "/admin/scopes", {"admin": "U0NEWONE01", "canApprove": ["RO"], "connections": []},
+     {"connections": "every connection", "expiresAt": "the end that it has now, or no end"}),
+    ("POST", "/admin/auto-grants/bulk",
+     {"subject": "U0NEWONE01", "targets": [{"connectionId": "example-prod"},
+                                           {"connectionId": "example-test", "databaseId": "app"}]},
+     {"targets": "connectionId example-prod, every database, connectionId example-test, databaseId app"}),
+])
+def test_the_person_who_decides_reads_the_widest_choice(method, path, body, want):
+    got = dict(routes_changes._sent_lines(routes_changes._resolve(method, path, body)))
+    assert {k: got.get(k) for k in want} == want
+
+
+def test_an_edit_shows_only_the_fields_that_it_sends():
+    call = routes_changes._resolve("PATCH", "/admin/roles/12", {"maxTier": "RW"})
+    assert routes_changes._sent_lines(call) == [("maxTier", "RW")]
+    call = routes_changes._resolve("PATCH", "/admin/roles/12", {"validUntil": None})
+    assert routes_changes._sent_lines(call) == [("validUntil", "no end")]

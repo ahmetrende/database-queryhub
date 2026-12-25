@@ -302,8 +302,49 @@ def _say(value) -> str:
     if isinstance(value, (list, tuple)):
         return ", ".join(_say(v) for v in value) or "none"
     if isinstance(value, dict):
-        return ", ".join(f"{k} {_say(v)}" for k, v in value.items() if v is not None)
+        # A connection with no database named means all of them.
+        wide = ("connectionId" in value and not value.get("databaseId")
+                and value.get("databases") in (None, [], ["*"]))
+        return ", ".join([f"{k} {_say(v)}" for k, v in value.items()
+                          if v is not None and not (wide and k == "databases")]
+                         + (["every database"] if wide else []))
     return str(value)
+
+
+# Empty in these fields is the widest choice, not "nothing". The person who
+# decides must read it, also when the client leaves the field out.
+_WIDE = {"databases": "every database", "databaseId": "every database",
+         "connections": "every connection", "scopeTeamId": "every team",
+         "scopeTargetId": "every connection", "maxTier": "no limit",
+         "expiresAt": "no end", "validUntil": "no end"}
+# The fields that a new row gets when the call does not name them.
+_LEFT_OUT = {
+    "/grants": ("databases", "expiresAt"),
+    "/grants/fleet": ("expiresAt",),
+    "/auto-grants": ("databaseId",),
+    "/people/{slack_id}/row-limit": ("expiresAt",),
+    "/scopes": ("connections", "expiresAt"),
+    "/scopes/{admin_id}": ("connections", "expiresAt"),
+    "/roles": ("scopeTeamId", "scopeTargetId", "maxTier", "validUntil"),
+}
+
+
+def _sent_lines(call: Call) -> list[tuple[str, str]]:
+    """Every field of the call, and the wide defaults that it does not name."""
+    # `Who` names these people already.
+    skip = {"subject", "subjects", "user", "admin", "principal", "members", "dryRun"}
+    sent = call.model.model_dump(mode="json", exclude_unset=True)
+    if call.rule[0] != "PATCH":
+        for key in _LEFT_OUT.get(call.rule[1], ()):
+            if key not in sent:
+                # A scope keeps the end that it has when the call names none.
+                kept = key == "expiresAt" and call.rule[1].startswith("/scopes")
+                sent[key] = "the end that it has now, or no end" if kept else None
+    if call.rule[1] == "/grants":
+        one = sent.pop("databaseId", None)
+        sent["databases"] = sent.get("databases") or ([one] if one else None)
+    return [(k, _WIDE[k] if k in _WIDE and v in (None, [], ["*"], "") else _say(v))
+            for k, v in sent.items() if k not in skip]
 
 
 def _current_row(call: Call) -> list[tuple[str, str]]:
@@ -361,10 +402,7 @@ def _describe(call: Call) -> list[tuple[str, str]]:
         lines.append(("Who", ", ".join(_names(people, team_ids))))
     lines += _current_row(call)
     if call.model is not None:
-        sent = call.model.model_dump(mode="json", exclude_unset=True)
-        # `Who` names these people already.
-        skip = {"subject", "subjects", "user", "admin", "principal", "members", "dryRun"}
-        lines += [(k, _say(v)) for k, v in sent.items() if k not in skip]
+        lines += _sent_lines(call)
     return lines
 
 

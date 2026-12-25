@@ -146,6 +146,10 @@ function QhModal({ onClose, children, panelClass, panelStyle, labelledBy }) {
     qhInitialFocus(panel).focus();
 
     const onKey = (e) => {
+      // Only the top dialog takes the keys. Escape in the reason dialog of a
+      // Jr DBA must not close the form behind it.
+      const top = QH_MODAL_STACK[QH_MODAL_STACK.length - 1];
+      if (top && top.id !== idRef.current) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();

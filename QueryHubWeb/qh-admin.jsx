@@ -222,7 +222,6 @@ function AdminPanel({ st, user, modeEntry, onOpenSql }) {
           </div>
         )}
         {qhAsksForChange(curNav, user) && <div className="qh-askbar" role="note">A super-admin approves each change that you make here. Save asks you for a reason and sends the request.</div>}
-        <QhAskChangeHost onSent={st.loadChanges} />
         {curNav === 'inbox' && <InboxView st={st} user={user} role={isSuper ? 'super' : 'dba'} />}
         {curNav === 'kill' && <KillView st={st} user={user} canWrite={qhAdminLevel(user) !== 'admin'} />}
         {curNav === 'effective' && <EffectiveAccessView st={st} user={user} />}
@@ -240,6 +239,9 @@ function AdminPanel({ st, user, modeEntry, onOpenSql }) {
         {curNav === 'ai' && <AiAdminView st={st} />}
         {curNav === 'sessions' && <AdminSessions st={st} onOpenSql={onOpenSql} />}
         {curNav === 'peoplesync' && <AdminPeopleSync st={st} />}
+        {/* Last on purpose: overlays share one z-index, so the later one is on top.
+            A form can be a dialog itself (Add person), and this one must cover it. */}
+        <QhAskChangeHost onSent={st.loadChanges} />
       </div>
     </div>
   );
