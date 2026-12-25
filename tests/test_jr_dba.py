@@ -250,6 +250,15 @@ def test_a_plain_approval_never_unmasks():
     assert jr_dba.at_run({**asked, "unmask_approved_by": CAPPED}, _target()).unmask is False
 
 
+def test_an_approval_comes_before_a_power_grant(monkeypatch):
+    monkeypatch.setattr(jr_dba, "power", lambda pid, at_time=None: {"id": 1})
+    asked = _facts(unmasked=True)
+    assert jr_dba.at_run(asked, _target()) == jr_dba.Standing("power", True, True)
+    # A super-admin read it and kept the mask. The grant does not take it off.
+    s = jr_dba.at_run({**asked, "decided_by_slack_id": SUPER}, _target())
+    assert (s.basis, s.unmask) == ("approved", False)
+
+
 def test_an_emergency_never_unmasks():
     s = jr_dba.at_run(_facts(decided_by_slack_id="AUTO", emergency_id=3, unmasked=True),
                       _target())
@@ -327,3 +336,21 @@ def test_only_a_redirect_sign_in_counts_as_sso():
     assert deps.signed_in_with_sso({"provider": "somesso"})
     assert not deps.signed_in_with_sso({"provider": "local"})
     assert not deps.signed_in_with_sso({})
+
+
+@pytest.mark.parametrize("claims, yes", [
+    ({"provider": "idp", "panel_login": "sso"}, True),
+    ({"provider": "idp"}, False),
+    ({"provider": "idp", "panel_login": "password"}, False),
+    ({"provider": "idp", "panel_login": True}, False),
+])
+def test_a_panel_request_counts_only_when_the_person_drives_it(claims, yes):
+    from queryhub.web import deps
+    assert deps.signed_in_with_sso(claims) is yes
+    assert deps.own_session(claims) is yes
+
+
+def test_the_panel_mark_gives_nothing_to_another_sign_in():
+    from queryhub.web import deps
+    assert not deps.signed_in_with_sso({"provider": "local", "panel_login": "sso"})
+    assert not deps.own_session({"provider": "local", "client": "cli", "panel_login": "sso"})

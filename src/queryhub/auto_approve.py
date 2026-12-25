@@ -29,7 +29,7 @@ from . import config as cfg
 from . import db, engines
 
 if TYPE_CHECKING:
-    from . import jr_dba
+    from . import capped_admin, jr_dba
 
 # Tier ordering — ddl is the most permissive.
 _TIER_RANK = {"ro": 0, "rw": 1, "ddl": 2}
@@ -305,6 +305,7 @@ def decision(
     rows: list[dict] | None = None,
     refused: list[dict] | None = None,
     jr: jr_dba.View | None | Literal["ask"] = "ask",
+    capped: capped_admin.View | None | Literal["ask"] = "ask",
 ) -> dict | None:
     """May this request skip review, and on what basis? None means a human
     approves it.
@@ -335,6 +336,10 @@ def decision(
     No waiver decides for a Jr DBA (jr_dba.py): the level has its own rule.
     `jr` is `jr_dba.view(principal_id)`, for a caller that asks about many
     targets. Left out, this function reads the level itself.
+
+    An admin with a DDL ceiling (capped_admin.py) keeps the waivers. With no
+    waiver the role decides: a read, and a write on a test server. `capped` is
+    `capped_admin.view(principal_id)`, for the same callers as `jr`.
     """
     if target is None:
         return None
@@ -362,6 +367,11 @@ def decision(
                         target_server_id=getattr(target, "id", None),
                         database_name=database_name, at_time=at_time, rows=rows,
                         applies=applies)
+    if g is None and not archive and capped is not None:
+        from . import capped_admin      # lazy to avoid cycle
+        seen = capped_admin.view(principal_id) if capped == "ask" else capped
+        if seen is not None:
+            return capped_admin.decision(required_mode, target, seen)
     if g is not None or not archive:
         return g
     return _archive_role_basis(target, principal_id, required_mode, database_name)

@@ -104,6 +104,8 @@ function useAdminState(pushToast, active, isAdminViewer) {
   const [grantsState, setGrantsState] = useAdminStateHook('loading');
   const [autoRequests, setAutoRequests] = useAdminStateHook([]);
   const [autoGrants, setAutoGrants] = useAdminStateHook([]);
+  // Changes that a Jr DBA asked for. A super-admin gets all, a Jr DBA their own.
+  const [changeRequests, setChangeRequests] = useAdminStateHook([]);
   // The most days a rule made in the app may last (`maxDays` on GET
   // /admin/auto-grants, from `auto_approve_max_days`). Every auto-approve form
   // needs an end date and caps its picker at this. 90 until the list loads.
@@ -176,6 +178,10 @@ function useAdminState(pushToast, active, isAdminViewer) {
   const endpointDenied = React.useRef(false);
   const loadEndpointReqs = useAdminCb(() => (endpointDenied.current ? Promise.resolve()
     : qhApi.adminEndpointReqs().then(readEndpointReqs).catch((e) => { if (e && e.status === 403) endpointDenied.current = true; })), []);
+  // Only a super-admin and a Jr DBA read this list. The first 403 stops the poll.
+  const changesDenied = React.useRef(false);
+  const loadChanges = useAdminCb(() => (changesDenied.current || !qhApi.adminChangeRequests ? Promise.resolve()
+    : qhApi.adminChangeRequests().then(r => setChangeRequests(r.requests || [])).catch((e) => { if (e && e.status === 403) changesDenied.current = true; })), []);
   const loadPeople = useAdminCb(() => qhApi.adminPeople().then(r => setPeople(r.people || [])).catch(() => {}), []);
   const loadTeams = useAdminCb(() => qhApi.adminTeams().then(r => setTeams(r.teams || [])).catch(() => {}), []);
   const loadPeopleSync = useAdminCb(() => qhApi.adminPeopleSync().then(r => { setPeopleSync(r || null); setPeopleSyncState('ok'); }).catch(() => setPeopleSyncState('error')), []);
@@ -219,8 +225,8 @@ function useAdminState(pushToast, active, isAdminViewer) {
 
   useAdminEffect(() => {
     if (!active) return;
-    reloadAll();
-  }, [active, reloadAll]);
+    reloadAll(); loadChanges();
+  }, [active, reloadAll, loadChanges]);
 
   // Keep the approval queue live.
   //
@@ -241,7 +247,7 @@ function useAdminState(pushToast, active, isAdminViewer) {
   useAdminEffect(() => {
     if (!isAdminViewer) return undefined;
     const pull = () => {
-      loadQueue(); loadManualRuns(); loadAutoReqs(); loadEndpointReqs();
+      loadQueue(); loadManualRuns(); loadAutoReqs(); loadEndpointReqs(); loadChanges();
       loadKill();   // the approve buttons follow the kill switch
     };
     const tick = () => {
@@ -253,7 +259,7 @@ function useAdminState(pushToast, active, isAdminViewer) {
     const onVis = () => { if (!document.hidden) pull(); };
     document.addEventListener('visibilitychange', onVis);
     return () => { clearInterval(iv); document.removeEventListener('visibilitychange', onVis); };
-  }, [isAdminViewer, loadQueue, loadManualRuns, loadAutoReqs, loadEndpointReqs, loadKill]);
+  }, [isAdminViewer, loadQueue, loadManualRuns, loadAutoReqs, loadEndpointReqs, loadChanges, loadKill]);
 
   const fail = (e, fallback) => {
     pushToast && pushToast((e && e.message) || fallback);
@@ -261,6 +267,18 @@ function useAdminState(pushToast, active, isAdminViewer) {
     // switch as on, so the approve buttons turn off.
     if (e && e.code === 'kill_switch_on') loadKill();
   };
+
+  // An approval runs the change at once, so every list can be old after it.
+  const decideChange = (id, approve, note) => qhApi.adminDecideChange(id, approve, note)
+    .then(r => { const q = (r && r.request) || {};
+      loadChanges(); if (approve) reloadAll(); else loadAudit();
+      pushToast && pushToast(q.status === 'failed' ? 'Approved, but the change failed: ' + q.error
+        : approve ? 'Approved. The change is done.' : 'Denied. Nothing changed.');
+      return r; })
+    .catch(e => { if (e && e.status === 409) loadChanges(); throw e; });
+  const withdrawChange = (id) => qhApi.adminWithdrawChange(id)
+    .then(r => { loadChanges(); pushToast && pushToast('Request withdrawn.'); return r; })
+    .catch(e => { loadChanges(); fail(e, 'Withdraw failed.'); throw e; });
 
   // One decision for every open item of one batch (POST /queue/bundles/:id/
   // decision). All or nothing: a refusal changes no item.
@@ -524,13 +542,15 @@ function useAdminState(pushToast, active, isAdminViewer) {
   // requester), reject just records the decision. Both audited server-side.
   // `end` is { expiresAt } or { noEnd: true }, or null to take the default
   // (`access_grant_default_days`). It only counts on an approval.
-  const decideEndpoint = (id, ok, actor, end) => {
-    qhApi.adminDecideEndpoint(id, !!ok, null, ok ? end : null)
+  // `targetId` is the connection on the card. When another admin changed it, the
+  // server refuses and the list loads again. Resolves to true when it is decided.
+  const decideEndpoint = (id, ok, actor, end, targetId) => {
+    return qhApi.adminDecideEndpoint(id, !!ok, null, ok ? end : null, ok ? targetId : null)
       .then((r) => { loadEndpointReqs(); loadGrants(); loadAudit();
         pushToast && pushToast(ok
           ? 'Provisioned. QueryHub created the grant and told the requester in Slack.' + qhEndSay(r)
-          : 'Request denied. QueryHub told the requester in Slack.'); })
-      .catch(e => fail(e, 'Decision failed.'));
+          : 'Request denied. QueryHub told the requester in Slack.'); return true; })
+      .catch(e => { fail(e, 'Decision failed.'); loadEndpointReqs(); return false; });
   };
 
   // Match a typed server name to a connection (2026-12-06). The pick saves at
@@ -581,7 +601,9 @@ function useAdminState(pushToast, active, isAdminViewer) {
       .concat(gone.map(g => qhApi.adminDelGrant(g.id)));
     Promise.allSettled(jobs).then(rs => {
       loadGrants(); loadAudit();
-      const bad = rs.filter(x => x.status === 'rejected').length;
+      const asked = rs.filter(x => x.status === 'rejected' && x.reason && x.reason.asked).length;
+      const bad = rs.filter(x => x.status === 'rejected').length - asked;
+      if (asked && !bad) { pushToast && pushToast(QH_ASK_SENT); return; }
       pushToast && pushToast(bad ? ('Saved with ' + bad + ' error' + (bad === 1 ? '' : 's') + '.')
         : desired.length ? ('Access saved · ' + desired.length + ' connection' + (desired.length === 1 ? '' : 's') + '.')
         : untouched.size ? 'Access removed.' : 'All access removed.');
@@ -758,7 +780,7 @@ function useAdminState(pushToast, active, isAdminViewer) {
   // the one screen that manages it.
   const primaries = (connections || []).filter(c => !c.replicaOf);
   return {
-    queue, manualRuns, grants, grantsState, autoGrants, autoMaxDays, autoRequests, scopes, roles, rolesState, rolesEnforced, maskExemptions, maskMeta, people, teams, endpointReqs, accessDefaultDays, feedback, audit, metrics, connections: primaries, connectionRows: connections, killSwitch, config, peopleSync, peopleSyncState, loadPeopleSync, pushToast,
+    queue, manualRuns, changeRequests, loadChanges, decideChange, withdrawChange, grants, grantsState, autoGrants, autoMaxDays, autoRequests, scopes, roles, rolesState, rolesEnforced, maskExemptions, maskMeta, people, teams, endpointReqs, accessDefaultDays, feedback, audit, metrics, connections: primaries, connectionRows: connections, killSwitch, config, peopleSync, peopleSyncState, loadPeopleSync, pushToast,
     loadError, loading, reload: reloadAll,
     decide, decideBundle, batchApprove, approveBundle, toggleKill, killHistory,
     addGrant, updateGrant, revokeGrant, setSubjectGrants, extendGrant, changeGrant, removeGrant, setAutoGrantEnabled,

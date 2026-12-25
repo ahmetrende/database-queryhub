@@ -8,7 +8,7 @@ exact same scopes as Slack, never a parallel one.
 """
 from __future__ import annotations
 
-from .. import admins, jr_dba, targets
+from .. import admins, capped_admin, jr_dba, targets
 from .. import config as cfg
 from . import deps
 
@@ -67,7 +67,11 @@ def admin_block(principal_id: str) -> dict | None:
         can = ["RO"]
     return {"isAdmin": True, "isDba": admins.is_dba(principal_id), "role": "dba",
             # Only for a Jr DBA (jr_dba.py). A hint for the page and for qh.
-            **({"level": jr_dba.LEVEL} if jr_dba.is_jr(principal_id) else {}),
+            **({"level": jr_dba.LEVEL} if jr_dba.is_jr(principal_id) else
+               # An admin with a DDL ceiling: may ask for unmasked data, and
+               # does not see the Roles page (capped_admin.py).
+               {"level": capped_admin.LEVEL}
+               if capped_admin.is_capped(principal_id) else {}),
             "canApprove": can,
             "connections": ["*"] if star_conns else sorted(conns)}
 
@@ -94,11 +98,11 @@ def require_sync_principal(claims: dict) -> str:
 
 
 # The levels `require_admin` knows, from the widest to the narrowest.
-LEVELS = ("review", "approve", "dba", "access")
+LEVELS = ("review", "approve", "dba", "read", "access")
 
 
 def require_admin(claims: dict, need: str = "review", *, request: dict | None = None) -> str:
-    """Gate for /admin/* routes. `need` is one of four levels:
+    """Gate for /admin/* routes. `need` is one of five levels:
 
     - 'review': any admin, including a temporary or a scoped one.
     - 'approve': the approval routes only (queue, decision, bundle decision,
@@ -110,7 +114,10 @@ def require_admin(claims: dict, need: str = "review", *, request: dict | None = 
       admin role row (`admins.is_dba`). A tier ceiling is allowed, so a
       super-admin passes too. A temporary admin, a scoped admin and an
       approver do not pass.
-    - 'access': a super-admin only.
+    - 'read': a super-admin, or a Jr DBA. For the pages where a Jr DBA asks for
+      a change (admin_changes.py). It opens reads and previews, never a write.
+    - 'access': a super-admin only. For a Jr DBA the refusal carries
+      `askable`, and the web app keeps it when the route can be asked for.
 
     An unknown level raises ValueError, so a typo fails closed instead of
     falling back to 'review'. Pass `request` (a dict with tier +
@@ -126,9 +133,12 @@ def require_admin(claims: dict, need: str = "review", *, request: dict | None = 
                               "Refused: you need admin or approver access.")
     elif not admins.is_admin(uid):
         raise deps._error(403, "forbidden", "Refused: you need admin access.")
-    if need == "access" and not admins.is_super_admin(uid):
-        raise deps._error(403, "forbidden",
-                          "Refused: you need super-admin access.")
+    if need in ("read", "access") and not admins.is_super_admin(uid):
+        jr = jr_dba.is_jr(uid)
+        if need == "access" or not jr:
+            raise deps._error(403, "forbidden",
+                              "Refused: you need super-admin access.",
+                              askable=jr or None)
     # A super-admin is a DBA by definition. The super-admin check goes first,
     # so a super-admin costs no extra read.
     if need == "dba" and not (admins.is_super_admin(uid) or admins.is_dba(uid)):

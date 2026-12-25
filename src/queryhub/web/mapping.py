@@ -373,6 +373,7 @@ def saved_entry(row: dict, alias_of: "callable",
         "connectionId": (alias_of(tid) if tid else None),
         **({"connectionState": state_of(tid)} if state_of else {}),
         "databaseId": row.get("database_name"),
+        "defaultSchema": row.get("default_schema"),
         "sql": row["query"],
     }
 
@@ -735,6 +736,9 @@ AUDIT_KIND = {
     "kill_switch_cancelled": "kill",
     "emergency_opened": "scope", "emergency_extended": "scope",
     "emergency_closed": "scope",
+    "admin_change_asked": "scope", "admin_change_approved": "scope",
+    "admin_change_denied": "scope", "admin_change_failed": "scope",
+    "admin_change_withdrawn": "scope",
 }
 
 # Friendlier event labels for actions whose raw name reads poorly. Anything not
@@ -759,6 +763,11 @@ _EVENT_LABEL = {
     "emergency_opened": "Emergency session opened",
     "emergency_extended": "Emergency session extended",
     "emergency_closed": "Emergency session closed",
+    "admin_change_asked": "Change requested",
+    "admin_change_approved": "Change request approved",
+    "admin_change_denied": "Change request denied",
+    "admin_change_failed": "Approved change failed",
+    "admin_change_withdrawn": "Change request withdrawn",
     "row_limit_override_set": "Row limit set",
     "row_limit_override_removed": "Row limit removed",
 }

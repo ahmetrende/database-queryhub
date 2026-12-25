@@ -131,6 +131,10 @@ class Principal(NamedTuple):
 
     id: str
     name: str | None
+    #: The panel says that the person drives this request, in a session that
+    #: the person opened with SSO. False for a token, an API key, the MCP door
+    #: and every panel that does not send the claim.
+    own_login: bool = False
 
 
 def verify(token: str, method: str, path: str, body: bytes) -> Principal:
@@ -222,4 +226,6 @@ def verify(token: str, method: str, path: str, body: bytes) -> Principal:
         # known to the company and simply have no QueryHub standing.
         raise AssertionError_("not_onboarded",
                               "No QueryHub account is registered to that address.")
-    return Principal(row["slack_user_id"], row.get("name"))
+    # Read from the signed claims only, and only the exact value counts.
+    return Principal(row["slack_user_id"], row.get("name"),
+                     claims.get("login") == "sso")

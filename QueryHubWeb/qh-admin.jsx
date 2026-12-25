@@ -51,7 +51,17 @@ function qhAdminLevel(user) {
   if (user && user.role === 'super') return 'super';
   return user && user.isDba === true ? 'dba' : 'admin';
 }
+// The pages where a Jr DBA asks and a super-admin approves. The same list as
+// the pages of admin_changes.ROUTES on the server.
+const QH_ADMIN_ASK = ['grants', 'auto', 'scopes', 'teams', 'roles', 'config'];
+function qhAsksForChange(id, user) {
+  return !!(user && user.level === 'jr_dba') && QH_ADMIN_ASK.indexOf(id) >= 0;
+}
 function qhAdminCanOpen(id, user) {
+  // An admin with a DDL ceiling does not open the Roles page (capped_admin.py).
+  if (id === 'roles' && user && user.level === 'capped') return false;
+  // A Jr DBA opens these pages and asks for a change (qh-admin-changes.jsx).
+  if (qhAsksForChange(id, user)) return true;
   const need = QH_ADMIN_NEED[id], lv = qhAdminLevel(user);
   if (!need) return true;
   return need === 'super' ? lv === 'super' : lv === 'super' || lv === 'dba';
@@ -60,6 +70,7 @@ function qhFailingConnCount(rows) {
   return (rows || []).filter(c => !c.deleted && !!c.health && !c.health.ok).length;
 }
 function qhAdminLockReason(id) {
+  if (id === 'roles') return 'Your admin role does not open this page';
   return QH_ADMIN_NEED[id] === 'dba' ? 'DBA or super-admin only' : 'Super-admin only';
 }
 const QH_LOCK_ICON = <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></svg>;
@@ -210,6 +221,8 @@ function AdminPanel({ st, user, modeEntry, onOpenSql }) {
             <button className="qh-btn qh-btn-primary qh-btn-sm" disabled={st.loading} onClick={() => st.reload && st.reload()}>{st.loading ? 'Retrying…' : 'Retry'}</button>
           </div>
         )}
+        {qhAsksForChange(curNav, user) && <div className="qh-askbar" role="note">A super-admin approves each change that you make here. Save asks you for a reason and sends the request.</div>}
+        <QhAskChangeHost onSent={st.loadChanges} />
         {curNav === 'inbox' && <InboxView st={st} user={user} role={isSuper ? 'super' : 'dba'} />}
         {curNav === 'kill' && <KillView st={st} user={user} canWrite={qhAdminLevel(user) !== 'admin'} />}
         {curNav === 'effective' && <EffectiveAccessView st={st} user={user} />}
@@ -217,7 +230,7 @@ function AdminPanel({ st, user, modeEntry, onOpenSql }) {
         {curNav === 'auto' && <AutoView st={st} user={user} />}
         {curNav === 'scopes' && <ScopesView st={st} user={user} />}
         {curNav === 'teams' && <TeamsView st={st} user={user} />}
-        {curNav === 'roles' && <RolesView st={st} user={user} canWrite={isSuper} />}
+        {curNav === 'roles' && <RolesView st={st} user={user} canWrite={isSuper || qhAsksForChange('roles', user)} />}
         {curNav === 'mask' && <MaskingView st={st} user={user} />}
         {curNav === 'conns' && <ConnectionsView st={st} user={user} readOnly={!isSuper} />}
         {curNav === 'audit' && <AuditView st={st} />}
@@ -1081,4 +1094,4 @@ function ApproveStep({ step, bundle, onChange, onCancel }) {
 }
 
 Object.assign(window, { QhQueryDetail, QhQueryChips, QhManualRunCard, qhAdminKeyOf, QCHK, navFromAdminHash, QH_ADMIN_SECTIONS,
-  qhDdlTargets, qhDdlTargetsTyped, qhDdlTypeWhy, ApproveStep, AdminPanel, AdminIcons, qhApprovalsHistoryRows, QhApprovalsHistory, qhQueueIsDdl, qhQueueBatchIds, qhQueuePrune, qhQueueBatchNote, qhExpiresIn, qhRequesterHolds, qhFailingConnCount, qhAdminLevel, qhAdminCanOpen, qhAdminLockReason, qhKillLasted, qhKillCancelSay, qhKillWho, qhKillCols, QhKillTable, KillHistory, QhQueueKillBar, qhNoteCheck, qhNoteAdd, QH_NOTE_MIN });
+  qhDdlTargets, qhDdlTargetsTyped, qhDdlTypeWhy, ApproveStep, AdminPanel, qhAsksForChange, AdminIcons, qhApprovalsHistoryRows, QhApprovalsHistory, qhQueueIsDdl, qhQueueBatchIds, qhQueuePrune, qhQueueBatchNote, qhExpiresIn, qhRequesterHolds, qhFailingConnCount, qhAdminLevel, qhAdminCanOpen, qhAdminLockReason, qhKillLasted, qhKillCancelSay, qhKillWho, qhKillCols, QhKillTable, KillHistory, QhQueueKillBar, qhNoteCheck, qhNoteAdd, QH_NOTE_MIN });

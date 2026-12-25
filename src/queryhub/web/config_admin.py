@@ -16,7 +16,7 @@ import os
 from zoneinfo import available_timezones
 
 from .. import config as cfg
-from .. import db, service_writes
+from .. import admin_changes, db, service_writes
 
 # Every valid IANA timezone name, computed once. Used to validate the
 # `web_display_timezone` value on save; the UI offers these as a dropdown so
@@ -174,10 +174,17 @@ def _label(key: str) -> str:
     return key.replace("_", " ").strip().capitalize()
 
 
-def build_config() -> dict:
-    """Read bot_config and shape it into typed, grouped items for the screen."""
+def build_config(for_super: bool = True) -> dict:
+    """Read bot_config and shape it into typed, grouped items for the screen.
+
+    For a Jr DBA (`for_super=False`) the value of a token, a password or a key
+    is hidden. `locked` marks a setting that the person cannot ask to change."""
     rows = db.fetch_all(
         "SELECT key, value, description, updated_at FROM bot_config ORDER BY key")
+    if not for_super:
+        rows = [{**r, "value": admin_changes.HIDDEN}
+                if r["value"] and admin_changes.is_secret_setting(r["key"]) else r
+                for r in rows]
     by_key = {r["key"]: r for r in rows}
     used: set[str] = set()
 
@@ -190,6 +197,8 @@ def build_config() -> dict:
             "key": key, "label": _label(key), "value": r["value"],
             "type": _kind(key, r["value"]), "description": r["description"] or "",
             "updatedAt": r["updated_at"].isoformat() if r["updated_at"] else None,
+            **({} if for_super or admin_changes.requestable_setting(key, _TYPES)
+               else {"locked": True}),
         }
 
     groups = []

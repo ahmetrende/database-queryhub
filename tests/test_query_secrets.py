@@ -216,7 +216,7 @@ def test_a_template_is_saved_masked(monkeypatch):
 def test_a_favourite_is_saved_masked(monkeypatch):
     seen = []
     monkeypatch.setattr(favorites.db, "insert_returning", lambda sql, p: seen.append(p) or {})
-    monkeypatch.setattr(favorites, "_trim", lambda pid: None)
+    monkeypatch.setattr(favorites, "_has_room", lambda *a: True)
     favorites.add(principal_id="U0EXAMPLE001", query=ROLE, target_server_id=None,
                   database_name=None)
     assert MASKED in seen[0]

@@ -69,6 +69,12 @@ async function qhFetch(path, opts = {}, _retried = false) {
     // copy at the top level, outside the `error` envelope (qhWsConflictOf).
     e.body = body;
     if (res.status === 403 && err.code === 'ui_super_admin_only') qhGoToPortalNotice();
+    // A change that a Jr DBA can ask for (qh-admin-changes.jsx). The page still
+    // gets an error, because nothing changed: it says that a request waits.
+    if (res.status === 403 && err.askable && window.qhAskChange) {
+      const said = await window.qhAskChange({ method: opts.method || 'GET', path, body: opts.body ? JSON.parse(opts.body) : null });
+      if (said) { e.message = said.message; e.code = said.code; e.asked = said.code === 'change_asked'; }
+    }
     throw e;
   }
   return body;
@@ -516,7 +522,7 @@ const qhApi = {
   // `end` (approve only) is { expiresAt } or { noEnd: true }. Without it the
   // server ends the grant in `access_grant_default_days` days. Only these two
   // keys go out, so a stray field cannot reach the body.
-  adminDecideEndpoint:(id, approve, note, end) => qhFetch('/admin/endpoint-requests/' + encodeURIComponent(String(id).replace(/^er_/, '')) + '/decision', { method: 'POST', body: JSON.stringify({ approve: !!approve, note: note || null, ...(end && end.noEnd ? { noEnd: true } : {}), ...(end && end.expiresAt ? { expiresAt: end.expiresAt } : {}) }) }),
+  adminDecideEndpoint:(id, approve, note, end, targetId) => qhFetch('/admin/endpoint-requests/' + encodeURIComponent(String(id).replace(/^er_/, '')) + '/decision', { method: 'POST', body: JSON.stringify({ approve: !!approve, note: note || null, ...(end && end.noEnd ? { noEnd: true } : {}), ...(end && end.expiresAt ? { expiresAt: end.expiresAt } : {}), ...(approve && targetId != null ? { targetId: Number(targetId) } : {}) }) }),
   // Teams + people directory (super-admin).
   adminPeople:     ()     => qhFetch('/admin/people'),
   // Addresses that two or more people share. QueryHub refuses a sign-in with one.
@@ -567,6 +573,12 @@ const qhApi = {
   adminPeopleSyncDryRun:    ()               => qhFetch('/admin/people-sync/dry-run', { method: 'POST' }),
   adminPeopleSyncDecide:    (holdId, approve) => qhFetch('/admin/people-sync/holds/' + encodeURIComponent(holdId) + '/decision', { method: 'POST', body: JSON.stringify({ approve: !!approve }) }),
   adminFeedback:   ()     => qhFetch('/admin/feedback'),
+  // Change requests of a Jr DBA (2026-12-25). `method`, `path` and `body` are
+  // the call that the server refused.
+  adminChangeRequests:   ()  => qhFetch('/admin/change-requests'),
+  adminAskChange:        (b) => qhFetch('/admin/change-requests', { method: 'POST', body: JSON.stringify(b) }),
+  adminDecideChange:     (id, approve, note) => qhFetch('/admin/change-requests/' + encodeURIComponent(id) + '/decision', { method: 'POST', body: JSON.stringify({ approve: !!approve, note: note || null }) }),
+  adminWithdrawChange:   (id) => qhFetch('/admin/change-requests/' + encodeURIComponent(id) + '/withdraw', { method: 'POST' }),
   adminConfig:     ()      => qhFetch('/admin/config'),
   adminConfigSave: (changes) => qhFetch('/admin/config', { method: 'PUT', body: JSON.stringify({ changes }) }),
   // The AI assistant (M13). `aiStatus` says `enabled: false` when it is off.

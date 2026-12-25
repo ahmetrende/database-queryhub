@@ -3,8 +3,8 @@ which session reads it.
 
 A plain approve runs the request masked. "Approve unmasked" is a separate
 decision that only a super-admin can make. The rows open only in a session
-that the person opened. The panel and a `qh` session with a password are not
-such a session.
+that the person opened. A `qh` session with a password is not such a session.
+A panel request is one only when the panel says that the person drives it.
 """
 import pytest
 from fastapi import HTTPException
@@ -18,6 +18,7 @@ SSO = {"sub": JR, "name": "One", "provider": "companysso"}
 PASSWORD = {"sub": JR, "name": "One", "provider": "local"}
 QH_PASSWORD = {**PASSWORD, "client": "cli"}
 PANEL = {"sub": JR, "name": "One", "provider": "idp"}
+PANEL_SSO = {**PANEL, "panel_login": "sso"}
 
 
 class _Cur:
@@ -197,7 +198,7 @@ def test_a_session_that_the_person_did_not_open_gets_no_unmasked_row(ran, read, 
     assert e.value.detail["code"] == "unmasked_own_session"
 
 
-@pytest.mark.parametrize("claims", [SSO, PASSWORD, {**SSO, "client": "cli"}])
+@pytest.mark.parametrize("claims", [SSO, PASSWORD, PANEL_SSO, {**SSO, "client": "cli"}])
 @pytest.mark.parametrize("read", READERS)
 def test_a_session_of_the_person_reads_them(ran, read, claims):
     assert read(claims) is not None

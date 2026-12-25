@@ -195,8 +195,8 @@ def person_name(principal_id: str) -> str | None:
 
 
 def check_on_behalf_of(on_behalf_of: str, subject: str | None) -> None:
-    """Step 8 of the contract: the approver is a live person, and is not the
-    person who gets the change."""
+    """Step 8 of the contract: the approver is a live person, is not the
+    person who gets the change, and is not a Jr DBA."""
     if not (requesters.is_allowed(on_behalf_of)
             or admins.holds_approval_role(on_behalf_of)):
         raise Refused(403, "approver_invalid",
@@ -205,6 +205,13 @@ def check_on_behalf_of(on_behalf_of: str, subject: str | None) -> None:
         raise Refused(403, "self_grant_refused",
                       "Refused: onBehalfOf and subject are the same person. "
                       "Another person must approve this change.")
+    from . import jr_dba
+    if jr_dba.is_jr(on_behalf_of):
+        # The web pages have the same rule (admin_changes.py): a Jr DBA asks
+        # for a change of access. An open power grant does not change it.
+        raise Refused(403, "approver_out_of_scope",
+                      "Refused: onBehalfOf is a Jr DBA. A super-admin must "
+                      "approve this change.")
 
 
 def check_subject(subject: str) -> None:

@@ -617,19 +617,23 @@ def handle_favorite_button(ack: Ack, body: dict, client: WebClient) -> None:
         "FROM requests WHERE id = %s", (rid,))
     if req is None or req["requester_slack_id"] != uid:
         return
-    favorites.add(
-        principal_id=uid, query=req["query"],
-        target_server_id=req["target_server_id"],
-        database_name=req["database_name"],
-    )
+    try:
+        favorites.add(
+            principal_id=uid, query=req["query"],
+            target_server_id=req["target_server_id"],
+            database_name=req["database_name"],
+        )
+        text = (f":star: Query `#{rid}` is now in your favorites. "
+                f"Pick it from the *Load from favorites* dropdown in `/sql`.")
+    except favorites.FavoritesFull as e:
+        text = f":warning: Query `#{rid}` is not in your favorites. {e}"
     # Confirm via an ephemeral-style DM line; the button stays (re-clicking
     # is a harmless no-op dedup).
     try:
         opened = client.conversations_open(users=uid)
         notifications._post(client,
             channel=opened["channel"]["id"],
-            text=f":star: Query `#{rid}` is now in your favorites. "
-                 f"Pick it from the *Load from favorites* dropdown in `/sql`.",
+            text=text,
         )
     except Exception:
         log.exception("favorite confirm DM failed (req=%s)", rid)
@@ -1489,6 +1493,10 @@ def _maybe_save_favorite(client: WebClient, user: dict, parsed: dict,
             target_server_id=target_id,
             database_name=database,
         )
+    except favorites.FavoritesFull as e:
+        notifications.dm_requester(
+            client, user["id"],
+            f":warning: QueryHub did not add the query to your favorites. {e}")
     except Exception:
         log.exception("favorite save failed for user=%s", user.get("id"))
 
@@ -2783,7 +2791,7 @@ def _bundle_pending_items(bundle_id: int) -> list[dict]:
     cover one database (migration 229)."""
     return db.fetch_all(
         "SELECT id, query, target_server_id, database_name, requester_slack_id, "
-        "       required_tier, engine, scheduled_for, bundle_id "
+        "       required_tier, engine, scheduled_for, bundle_id, unmasked "
         "  FROM requests "
         " WHERE bundle_id = %s AND status = 'pending' "
         " ORDER BY position",

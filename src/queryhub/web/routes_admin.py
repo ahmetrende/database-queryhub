@@ -32,6 +32,7 @@ from .. import (
     audit_insight,
     auto_approve,
     auto_approve_limits,
+    capped_admin,
     connection_health,
     connection_probe,
     core_decide,
@@ -43,6 +44,7 @@ from .. import (
     grants,
     idp_sync_guard,
     jr_dba,
+    jr_power,
     kill_switch,
     local_users,
     manual_runs,
@@ -564,8 +566,8 @@ class ConfigIn(BaseModel):
 def admin_config(claims: dict = Depends(deps.current_user)):
     """Every fleet-wide setting from bot_config, typed + grouped for the
     System configuration screen. Real values, no mock."""
-    admin.require_admin(claims, "access")
-    return {"config": config_admin.build_config()}
+    uid = admin.require_admin(claims, "read")
+    return {"config": config_admin.build_config(for_super=admins.is_super_admin(uid))}
 
 
 @router.put("/config")
@@ -642,7 +644,7 @@ def admin_grants(claims: dict = Depends(deps.current_user)):
     """Every active per-user + per-team grant across the fleet. Grants are
     (subject, target) with an allowed-databases list; `id` is synthesized so
     a later DELETE can address the composite key."""
-    admin.require_admin(claims, "access")
+    admin.require_admin(claims, "read")
     out = user_grant_entries()
     return {"grants": out + team_grant_entries()}
 
@@ -725,7 +727,7 @@ def admin_auto_grants(claims: dict = Depends(deps.current_user)):
     A rule that is switched off is listed too, with `enabled: false`: the list
     is where it is switched on again. `runCount` is how many queries the rule
     approved, read from the `auto_approved` audit rows that cite it."""
-    admin.require_admin(claims, "access")
+    admin.require_admin(claims, "read")
     # `maxDays`: the most days a rule made in the app may last
     # (`auto_approve_max_days`). The forms cap their end pickers at it. A rule in
     # this list may be older than the limit, or have no end at all.
@@ -842,7 +844,11 @@ def admin_scopes(claims: dict = Depends(deps.current_user)):
     """Every current admin (permanent + active temp) with their derived
     role / approvable tiers / connection scope — reuses admin_block so the
     scope shown is exactly the one the gate enforces."""
-    admin.require_admin(claims, "access")
+    admin.require_admin(claims, "read")
+    # A role with an end reads `temp` like a short grant from Slack, but only
+    # the short grant has no `admins` row: DELETE and PUT refuse that one.
+    stored = {r["slack_user_id"] for r in db.fetch_all(
+        "SELECT slack_user_id FROM admins WHERE enabled = TRUE")}
     out = []
     for a in admins.list_active():
         blk = admin.admin_block(a["slack_user_id"]) or {}
@@ -853,6 +859,7 @@ def admin_scopes(claims: dict = Depends(deps.current_user)):
             "canApprove": blk.get("canApprove", []),
             "connections": blk.get("connections", []),
             "source": a.get("source"),
+            "editable": a["slack_user_id"] in stored,
             "expiresAt": mapping.iso(a.get("expires_at")),
         })
     return {"scopes": out}
@@ -2197,6 +2204,9 @@ def _resolve_team(name: str | None) -> dict | None:
     Matches `display_name` as well as `name` under the new model: a pod's code
     is `team-a` and what everyone calls it is `Team A`, and an admin
     typing what the screen shows should not get "no such team".
+
+    The code of one team can be the display name of another. The team whose
+    shown name matches comes first then: that is the name the admin saw.
     """
     n = (name or "").strip()
     if not n:
@@ -2206,7 +2216,8 @@ def _resolve_team(name: str | None) -> dict | None:
             "SELECT id, COALESCE(display_name, name) AS name FROM team "
             " WHERE NOT is_deleted "
             "   AND (lower(name) = lower(%s) OR lower(display_name) = lower(%s)) "
-            " LIMIT 1", (n, n))
+            " ORDER BY (lower(COALESCE(display_name, name)) = lower(%s)) DESC, id "
+            " LIMIT 1", (n, n, n))
     return db.fetch_one(
         "SELECT id, name FROM teams WHERE lower(name) = lower(%s)", (n,))
 
@@ -2221,12 +2232,16 @@ def _count_super_admins() -> int:
 
 
 def _parse_grant_id(gid: str) -> dict | None:
-    """`u:<slackId>:<targetId>` / `t:<teamId>:<targetId>` → parts, else None."""
-    parts = (gid or "").split(":")
-    if len(parts) != 3 or parts[0] not in ("u", "t"):
+    """`u:<principalId>:<targetId>` / `t:<teamId>:<targetId>` → parts, else None.
+    A person who signs in with a password is `local:<user>`, so that id has a
+    colon of its own."""
+    kind, _, rest = (gid or "").partition(":")
+    subject, _, target = rest.rpartition(":")
+    extra = subject.removeprefix("local:") if kind == "u" else subject
+    if kind not in ("u", "t") or not extra or ":" in extra:
         return None
     try:
-        return {"kind": parts[0], "subject": parts[1], "target_id": int(parts[2])}
+        return {"kind": kind, "subject": subject, "target_id": int(target)}
     except ValueError:
         return None
 
@@ -2635,7 +2650,7 @@ def admin_fleet_grants(claims: dict = Depends(deps.current_user)):
 
     `syncedFrom` names the legacy table a mirrored row comes from. Such a row
     cannot be revoked here, because the mirror writes it again."""
-    admin.require_admin(claims, "access")
+    admin.require_admin(claims, "read")
     rows = db.fetch_all(
         "SELECT g.id, g.team_id, g.tier, g.auto_approve, g.reason, g.mirrored_from, "
         "       g.valid_until, g.created_at, g.enabled, p.display_name AS person, "
@@ -3346,7 +3361,9 @@ def admin_people(claims: dict = Depends(deps.current_user)):
         # When this person last sent a query, or null if never.
         "lastQueryAt": mapping.iso(r.get("last_query_at")),
     } for r in rows]
-    if not admins.is_super_admin(uid):
+    # A Jr DBA gets the full row too: the pages where they ask for a change
+    # show it.
+    if not (admins.is_super_admin(uid) or jr_dba.is_jr(uid)):
         people = [{k: v for k, v in p.items() if k in DBA_PEOPLE_FIELDS}
                   for p in people]
     return {"people": people}
@@ -3453,7 +3470,7 @@ def _teams_payload() -> list[dict]:
 @router.get("/teams")
 def admin_teams(claims: dict = Depends(deps.current_user)):
     """Every team with its members (super-admin view)."""
-    admin.require_admin(claims, "access")
+    admin.require_admin(claims, "read")
     return {"teams": _teams_payload()}
 
 
@@ -3917,7 +3934,7 @@ def admin_resolve_person(principal: str | None = None,
     # query params before the handler runs, so a required one answers 422 to a
     # non-admin — before the admin gate, which is the one thing every route
     # under /api/admin must do first (tests/test_admin_routes_gated.py).
-    admin.require_admin(claims, "access")
+    admin.require_admin(claims, "read")
     pid = (principal or "").strip()
     if not _valid_principal(pid):
         raise deps._error(400, "bad_request",
@@ -4059,7 +4076,7 @@ def admin_people_directory(q: str | None = None,
     person the same way. Nothing is written: granting access adds the person.
     `directory` is `ok`, `unavailable` (Slack could not be read, so only
     QueryHub people are listed) or `off` (no Slack)."""
-    admin.require_admin(claims, "access")
+    admin.require_admin(claims, "read")
     text = (q or "").strip()
     if len(text) < 2:
         raise deps._error(400, "bad_request", "Type at least two characters.")
@@ -4324,7 +4341,7 @@ def admin_add_person(body: NewPersonIn, claims: dict = Depends(deps.current_user
     in production. Apply writes the person, the teams, the copy and one audit
     row in one transaction.
     """
-    uid = admin.require_admin(claims, "access")
+    uid = admin.require_admin(claims, "read" if body.dryRun else "access")
     actor_name = claims.get("name")
     principal = (body.principal or "").strip()
     if not _valid_principal(principal):
@@ -4534,7 +4551,7 @@ def admin_copy_access(slack_id: str, body: CopyAccessIn,
     read-only" is a routine ask and copying RW by accident is not recoverable
     by the person who notices.
     """
-    uid = admin.require_admin(claims, "access")
+    uid = admin.require_admin(claims, "read" if body.dryRun else "access")
     mode_in = (body.mode or "merge").strip().lower()
     if mode_in not in ("merge", "replace"):
         raise deps._error(400, "bad_request",
@@ -5606,7 +5623,7 @@ def admin_team_effective_access(team_id: int, claims: dict = Depends(deps.curren
     leads. A fleet-wide admin approves every team and says nothing about this
     one.
     """
-    uid = admin.require_admin(claims, "access")
+    uid = admin.require_admin(claims, "read")
     team = _team_for_write(team_id)
     if team is None:
         raise deps._error(404, "not_found", "No such team.")
@@ -6196,7 +6213,7 @@ def admin_bulk_create_auto_grants(body: BulkAutoGrantIn,
     written and every refusal comes back. A TEAM can be the subject too: its
     waiver reaches every member, the way a team grant does.
     """
-    uid = admin.require_admin(claims, "access")
+    uid = admin.require_admin(claims, "read" if body.dryRun else "access")
     stype = (body.subjectType or "user").lower()
     if stype not in ("user", "team"):
         raise deps._error(400, "bad_request", "subjectType must be user or team.")
@@ -6312,6 +6329,10 @@ class EndpointDecisionIn(BaseModel):
     # old client that sends neither gets the default, which is the point.
     expiresAt: str | None = None
     noEnd: bool = False
+    # Approve only: the id of the connection on the admin's screen. When the
+    # request names another one by now, the answer is a 409 `match_changed` and
+    # nothing is granted. A client that does not send it gets no check.
+    targetId: int | None = None
 
 
 def _announce_endpoint_decision(row: dict, approved: bool, uid: str,
@@ -6484,9 +6505,15 @@ def admin_decide_endpoint(req_id: int, body: EndpointDecisionIn,
         row = access_requests.decide(
             req_id, status, uid, claims.get("name"), body.note,
             expires_at=body.expiresAt if body.approve else None,
-            no_end=bool(body.noEnd) and body.approve)
+            no_end=bool(body.noEnd) and body.approve,
+            seen_target_id=body.targetId if body.approve else None)
     except access_grant_default.EndRefused as e:
         raise deps._error(400, e.code, e.message)
+    except access_requests.MatchChanged:
+        raise deps._error(
+            409, "match_changed",
+            "Another admin changed the connection of this request. "
+            "Check the new connection, then approve.")
     if row is None:  # lost the race — another admin just decided it
         raise deps._error(409, "conflict", "This request already has a decision.")
 
@@ -6556,6 +6583,8 @@ def _apply_scope(body: ScopeIn, uid: str, actor_name: str | None) -> dict:
         raise deps._error(409, "conflict",
                           "Refused: you cannot demote the last super-admin. "
                           "Promote another person first.")
+    if jr_dba.is_jr(target):
+        raise deps._error(409, "jr_level", _JR_LEVEL_FIXED)
     # Parsed before anything is written, so a bad date is a 400, not half a scope.
     sent_end = "expiresAt" in body.model_fields_set
     new_end = _future_moment(body.expiresAt) if sent_end and body.expiresAt else None
@@ -6654,6 +6683,7 @@ def admin_delete_scope(admin_id: str, claims: dict = Depends(deps.current_user))
                               "A temporary admin grant ends on its own date.")
         audit.log_in(cur, None, uid, claims.get("name"), "admin_scope_removed",
                      {"admin": admin_id})
+        jr_power.close(cur, admin_id, uid)      # does nothing with no open grant
 
 
 # ---- Roles (access): who approves, who grants, who imports ------------------
@@ -6725,6 +6755,10 @@ def _role_row(r: dict) -> dict:
             "exceptDatabases": sorted(r.get("excluded_databases") or []),
             "maxTier": (r["max_tier"] or "").upper() or None,
             "anyTier": bool(r["any_tier"]),
+            # `jr_dba` or null (jr_dba.py), and the end of the open power grant
+            # of that account.
+            "level": r.get("level"),
+            "powerUntil": r.get("power_until"),
             "validUntil": r["valid_until"],
             "reason": r["reason"],
             # Three origins, and the screen has to tell them apart because two
@@ -6739,6 +6773,11 @@ def _role_row(r: dict) -> dict:
 # `can_approve` reads the ceiling off admin and approver rows and no others, so
 # storing one anywhere else puts a limit on the screen that limits nothing.
 _ROLES_WITH_CEILING = ("admin", "approver")
+
+
+_JR_LEVEL_FIXED = (
+    "This person is a Jr DBA. You cannot edit this role here, because an edit "
+    "removes the level. Use scripts/jr_dba_admin.py on the QueryHub host.")
 
 
 @router.get("/roles")
@@ -6761,15 +6800,25 @@ def admin_roles(claims: dict = Depends(deps.current_user)):
     recorded only in a source comment, and an authorization screen that shows
     a scoped role without saying it is dormant is telling the reader something
     untrue about who can approve their requests.
+
+    An admin with a DDL ceiling does not see it (operator decision,
+    2026-12-25). A Jr DBA does.
     """
-    admin.require_admin(claims, "review")
+    uid = admin.require_admin(claims, "review")
+    if capped_admin.is_capped(uid):
+        raise deps._error(403, "forbidden", "Refused: your admin role does not "
+                          "open the Roles page.")
     rows = db.fetch_all(
         "SELECT ra.id, ra.role, ra.scope_team_id, ra.all_teams, "
         "       ra.scope_target_id, ra.all_targets, "
         "       ra.max_tier, ra.any_tier, ra.valid_until, ra.reason, "
         "       ra.mirrored_from, ra.source, i.external_id, p.display_name, "
         "       p.enabled, t.display_name AS team_name, ts.alias, "
-        "       ra.scope_database_name, ra.excluded_databases "
+        "       ra.scope_database_name, ra.excluded_databases, ra.level, "
+        "       CASE WHEN ra.level IS NOT NULL THEN ("
+        "         SELECT g.ends_at FROM jr_power_grant g "
+        "          WHERE g.principal_id = i.external_id AND g.closed_at IS NULL "
+        "            AND g.ends_at > NOW()) END AS power_until "
         "  FROM role_assignment ra "
         "  JOIN principal p ON p.id = ra.principal_id "
         "  JOIN principal_identity i ON i.principal_id = p.id "
@@ -6967,7 +7016,7 @@ def admin_revoke_role(role_id: int, claims: dict = Depends(deps.current_user)):
     uid = admin.require_admin(claims, "access")
     with db.transaction() as cur:
         cur.execute(
-            "SELECT ra.role, ra.mirrored_from, ra.source, i.external_id "
+            "SELECT ra.role, ra.level, ra.mirrored_from, ra.source, i.external_id "
             "  FROM role_assignment ra "
             "  JOIN principal_identity i ON i.principal_id = ra.principal_id "
             "   AND i.provider = 'slack' AND NOT i.is_deleted "
@@ -7000,6 +7049,10 @@ def admin_revoke_role(role_id: int, claims: dict = Depends(deps.current_user)):
         audit.log_in(cur, None, uid, claims.get("name"), "role_revoked",
                      {"subject": row["external_id"], "role": row["role"],
                       "role_id": role_id})
+        if row.get("level"):
+            # A power grant is for a Jr DBA only. Left open, it would give
+            # power again on the day the person gets the level back.
+            jr_power.close(cur, row["external_id"], uid)
 
 
 class RolePatch(BaseModel):
@@ -7053,6 +7106,10 @@ def admin_update_role(role_id: int, body: RolePatch,
         if old["mirrored_from"]:
             raise deps._error(409, "conflict",
                               "This role mirrors the admins table. Change it there instead.")
+        if old.get("level"):
+            # The replacement row would have no level. The person would then be
+            # a plain admin, with more power than a Jr DBA has.
+            raise deps._error(409, "jr_level", _JR_LEVEL_FIXED)
         if old["source"]:
             raise deps._error(
                 409, "conflict",

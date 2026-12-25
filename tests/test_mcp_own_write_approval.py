@@ -38,7 +38,7 @@ def admin(monkeypatch):
 
 def _req(tier, origin="mcp", requester=ME):
     return {"id": 41, "requester_slack_id": requester, "target_server_id": 5,
-            "required_tier": tier, "engine": "postgres",
+            "required_tier": tier, "engine": "postgres", "unmasked": False,
             "query": "UPDATE ledgers SET n = 1 WHERE id = 2", "origin": origin}
 
 

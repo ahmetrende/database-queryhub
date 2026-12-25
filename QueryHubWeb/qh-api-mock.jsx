@@ -482,7 +482,7 @@ const MOCK_SCOPES = [
   // `dba.*` stay admin-only principals (no requesters row) — g_8 depends on it.
   { id: 's_3', admin: 'clara.alvarez', role: 'dba', canApprove: ['RO', 'RW'], connections: ['prod-main', 'prod-replica'], teams: ['payments'], expiresAt: null },
   // An end date (migration 147, 2026-10-23): this cover ends within the week.
-  { id: 's_4', admin: 'oncall.eli', role: 'dba', canApprove: ['RO'], connections: ['prod-replica'], source: 'temp', expiresAt: isoIn(1000 * 60 * 60 * 52) },
+  { id: 's_4', admin: 'oncall.eli', role: 'dba', canApprove: ['RO'], connections: ['prod-replica'], source: 'temp', editable: true, expiresAt: isoIn(1000 * 60 * 60 * 52) },
 ];
 
 // `enabled` is the server's field (CODE brief 2026-09-01 §4) — a disabled person
@@ -804,7 +804,9 @@ const ADMIN = {
   // only direct rows are the empty state cannot show an edit. The empty state is
   // still reachable by revoking it.
   roles: [{ id: 'r_seed1', subject: 'clara.alvarez', name: 'Clara Alvarez', role: 'approver', scopeTeamId: 't_payments', scopeTeamName: 'payments',
-    scopeTargetId: 'prod-main', scopeTargetName: 'prod-main', maxTier: 'RW', validUntil: null, reason: 'Payments team lead', source: 'direct' }],
+    scopeTargetId: 'prod-main', scopeTargetName: 'prod-main', maxTier: 'RW', validUntil: null, reason: 'Payments team lead', source: 'direct' },
+  { id: 'r_seed2', subject: 'selin.arda', name: 'Selin Arda', role: 'admin', level: 'jr_dba', powerUntil: isoIn(1000 * 86400 * 60),
+    scopeTeamId: null, scopeTeamName: null, scopeTargetId: null, scopeTargetName: null, maxTier: 'DDL', validUntil: null, reason: null, source: 'direct' }],
   autoReqs: MOCK_AUTO_REQS.slice(), manualRuns: MOCK_MANUAL_RUNS.slice(), manualClosed: {},
   endpointReqs: MOCK_ENDPOINT_REQS.slice(), feedback: MOCK_FEEDBACK.slice(),
   audit: MOCK_AUDIT.slice(), config: JSON.parse(JSON.stringify(MOCK_CONFIG)),
@@ -2848,7 +2850,8 @@ const qhApi = {
     const sql = String(b.sql || '').trim();
     const same = MOCK.savedSrv.find(s => s.sql === sql && s.connectionId === b.connectionId && s.databaseId === b.databaseId);
     const name = (b.name || '').trim() || (same && same.name) || (sql.slice(0, 40) + (sql.length > 40 ? '…' : ''));
-    const row = { id: same ? same.id : mockId('srv'), name, connectionId: b.connectionId, databaseId: b.databaseId, sql };
+    const row = { id: same ? same.id : mockId('srv'), name, connectionId: b.connectionId, databaseId: b.databaseId, defaultSchema: b.defaultSchema || null, sql };
+    if (!same && MOCK.savedSrv.length >= 50) return mockFail('You have 50 saved queries, which is the limit. Delete one, then save again.', 409, 'saved_full');
     MOCK.savedSrv = [row, ...MOCK.savedSrv.filter(s => s.id !== row.id && !(s.name === row.name && s.connectionId === row.connectionId && s.databaseId === row.databaseId))];
     return row;
   }),
@@ -3604,6 +3607,7 @@ const qhApi = {
     if (String(id).indexOf('mirror:') === 0) return mockFail('This role mirrors the admins table — change it in Admin scopes.', 409, 'mirrored');
     const r = ADMIN.roles.find(x => x.id === id);
     if (!r) return mockFail('No such active role.', 404, 'not_found');
+    if (r.level) return mockFail('This person is a Jr DBA. You cannot edit this role here.', 409, 'jr_level');
     if (r.source === 'synced') return mockFail('A sync controls this role. Change it at its source.', 409, 'synced');
     if (b.subject && b.subject !== r.subject) return mockFail('A role cannot move to another person — revoke it and create one for them.', 400, 'subject_immutable');
     // A field that is SENT is set; a field left out is kept (CODE 2026-09-23 §4).
@@ -4050,10 +4054,12 @@ const qhApi = {
     mockAudit('Asked the requester', (er.match && er.match.typed) + (message ? ' · ' + message : ''), 'access');
     return { ...er };
   }, 200),
-  adminDecideEndpoint: (id, approve, note, end) => mockDelay(() => {
+  adminDecideEndpoint: (id, approve, note, end, targetId) => mockDelay(() => {
     const er = ADMIN.endpointReqs.find(x => String(x.id).replace(/^er_/, '') === String(id).replace(/^er_/, ''));
     if (!er) return mockFail('Unknown request.', 404, 'not_found');
     let ends = null;
+    const held = er.match && er.match.saved ? er.match.saved.id : null;
+    if (approve && targetId != null && held != null && Number(held) !== Number(targetId)) return mockFail('Another admin changed the connection of this request. Check the new connection, then approve.', 409, 'match_changed');
     if (approve) {
       const e = end || {};
       if (e.noEnd && e.expiresAt) return mockFail('Send an end date or noEnd, not both.', 400, 'bad_request');
@@ -4998,6 +5004,73 @@ function qhScheduleToISO(when, now) {
       return wire(r);
     });
   };
+})();
+
+// Change requests of a Jr DBA (2026-12-25), as admin_changes.py: the write is
+// refused, the page asks for a reason, and a super-admin decides. The mock
+// keeps the refused call and runs it on an approval.
+(() => {
+  const isJr = () => (mockUser() || {}).level === 'jr_dba';
+  const line = (label, value) => ({ label, value: Array.isArray(value) ? value.join(', ') : String(value) });
+  const bodyLines = (b) => Object.keys(b || {}).filter(k => b[k] != null && ['subject', 'subjects', 'subjectType', 'user', 'dryRun', 'changes'].indexOf(k) < 0)
+    .map(k => line(k, b[k]));
+  const grantLines = (b) => [line('Who', (b.subjects && b.subjects.length ? b.subjects : [b.subject]).join(', '))].concat(bodyLines(b));
+  const LISTED = {
+    adminConfigSave: ['Change settings', (c) => Object.keys(c || {}).map(k => line(k, '→ ' + c[k]))],
+    adminAddGrant: ['Give access', grantLines],
+    adminExtendGrant: ['Change the end of access', (id, b) => bodyLines(b)],
+    adminDelGrant: ['Remove access', (id) => [line('Grant', id)]],
+    adminAddAutoGrantsBulk: ['Create auto-approve rules', grantLines],
+    adminSetAutoGrant: ['Switch an auto-approve rule on or off', (id, on) => [line('On', on ? 'yes' : 'no')]],
+    adminDelAutoGrant: ['Remove an auto-approve rule', (id) => [line('Rule', id)]],
+    adminAddRole: ['Give a role', grantLines],
+    adminUpdateRole: ['Change a role', (id, b) => bodyLines(b)],
+    adminDelRole: ['Remove a role', (id) => [line('Role', id)]],
+    adminSaveTeam: ['Change a team', (b) => bodyLines(b)],
+    adminDelTeam: ['Delete a team', (id) => [line('Team', id)]],
+  };
+  const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
+  const jr = { slackId: 'U09SA', name: 'Selin Arda' };
+  ADMIN.changeRequests = [
+    { id: '12', title: 'Give access', reason: 'The payments team moved the report to the replica today.', requester: jr, status: 'pending', createdAt: ago(18),
+      lines: [line('Who', 'Deniz Aslan (U07DA)'), line('connectionId', 'svc-prod-billing'), line('databases', 'billing'), line('tier', 'RO'), line('expiresAt', new Date(Date.now() + 14 * 86400000).toISOString())] },
+    { id: '11', title: 'Change settings', reason: 'Long reports stop at the limit every morning.', requester: jr, status: 'applied', createdAt: ago(60 * 26), decidedAt: ago(60 * 25), note: 'Fine until the archive is ready.', lines: [] },
+  ];
+  const view = (r) => { const { run, ...x } = r; return { ...x, mine: r.requester.slackId === (mockUser() || {}).slackId }; };
+  Object.keys(LISTED).forEach(name => {
+    const real = qhApi[name];
+    if (!real) return;
+    qhApi[name] = (...args) => {
+      if (!isJr()) return real(...args);
+      return Promise.resolve(window.qhAskChange ? window.qhAskChange({ mock: { name, args } }) : null).then(said =>
+        mockFail(said ? said.message : 'Refused: you need super-admin access.', 403, said ? said.code : 'forbidden', { asked: !!said && said.code === 'change_asked' }));
+    };
+    LISTED[name].push(real);
+  });
+  qhApi.adminChangeRequests = () => mockDelay(() => {
+    const me = mockUser() || {};
+    if (me.role !== 'super' && !isJr()) return mockFail('Refused: you need super-admin access.', 403, 'forbidden');
+    return { requests: ADMIN.changeRequests.map(view).filter(r => me.role === 'super' || r.mine), validDays: 7 };
+  }, 120);
+  qhApi.adminAskChange = (b) => mockDelay(() => {
+    const [title, lines, real] = LISTED[b.mock.name], me = mockUser() || {};
+    const r = { id: String(20 + ADMIN.changeRequests.length), title, reason: b.reason, requester: { slackId: me.slackId, name: me.name },
+      status: 'pending', createdAt: isoNow(), lines: lines(...b.mock.args), run: () => real(...b.mock.args) };
+    ADMIN.changeRequests.unshift(r);
+    return { request: view(r) };
+  }, 200);
+  qhApi.adminDecideChange = (id, approve, note) => mockDelay(() => {
+    const r = ADMIN.changeRequests.find(x => x.id === id);
+    if (!r || r.status !== 'pending') return mockFail('This request does not wait any more.', 409, 'already_decided');
+    Object.assign(r, { status: approve ? 'applied' : 'denied', decidedAt: isoNow(), decidedBy: (mockUser() || {}).name, note: note || null });
+    mockAudit(approve ? 'Change request approved' : 'Change request denied', r.title, 'scope');
+    return Promise.resolve(approve && r.run ? r.run() : null).then(() => ({ request: view(r) }));
+  }, 240);
+  qhApi.adminWithdrawChange = (id) => mockDelay(() => {
+    const r = ADMIN.changeRequests.find(x => x.id === id);
+    if (r) r.status = 'withdrawn';
+    return { request: view(r) };
+  }, 160);
 })();
 
 Object.assign(window, { qhApi, qhSignInWithSlack, qhTimeAgo, qhScheduleToISO, API_BASE });

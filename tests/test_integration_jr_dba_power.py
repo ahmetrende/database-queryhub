@@ -294,3 +294,24 @@ def test_the_grant_ends_with_the_level(clean):
     assert script.main(["level", "clear", JR, "--actor", SUPER, "--apply"]) == 0
     assert jr_dba.power(JR) is None and not jr_dba.is_jr(JR)
     assert "power_closed" in _kinds()
+
+
+def test_a_request_that_a_super_admin_approved_is_not_a_run_with_no_approval(clean):
+    _give()
+    waits = _send(clean[PROD], WRITE, origin="mcp")
+    assert (waits["status"], waits["jr_basis"]) == ("pending", None)
+    facts = {**jr_dba.run_facts(waits["id"]), "decided_by_slack_id": SUPER}
+    assert jr_dba.at_run(facts, clean[PROD]).basis == "approved"
+    assert jr_dba.at_run({**facts, "decided_by_slack_id": CAPPED}, clean[PROD]).basis == "power"
+
+
+def test_the_role_list_shows_the_level_and_the_grant(clean, monkeypatch):
+    from queryhub.web import routes_admin as ra
+    monkeypatch.setattr(ra.admin, "require_admin", lambda c, need: SUPER)
+
+    def mine():
+        return next(r for r in ra.admin_roles(claims={"sub": SUPER})["roles"]
+                    if r["subject"] == JR and r["role"] == "admin")
+    assert (mine()["level"], mine()["powerUntil"]) == ("jr_dba", None)
+    _give()
+    assert mine()["powerUntil"] == jr_dba.power(JR)["ends_at"]

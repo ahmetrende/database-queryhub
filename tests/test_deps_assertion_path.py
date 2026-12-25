@@ -158,6 +158,12 @@ def test_one_helper_turns_an_assertion_into_claims(monkeypatch):
     assert seen == {"token": "tok", "method": "POST", "path": "/mcp", "body": b"{}"}
 
 
+def test_the_claims_carry_the_mark_of_the_own_session(monkeypatch):
+    monkeypatch.setattr(deps.idp_assertion, "verify",
+                        lambda *a: idp_assertion.Principal("U123", "Deniz Arslan", True))
+    assert deps.assertion_claims("tok", "GET", "/api/me", b"")["panel_login"] == "sso"
+
+
 @pytest.mark.parametrize("code,person", [("not_onboarded", True), ("replayed", False)])
 def test_a_refusal_says_whether_it_is_about_the_person(monkeypatch, code, person):
     def refuse(*a, **k):

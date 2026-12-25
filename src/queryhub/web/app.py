@@ -316,6 +316,12 @@ def create_app() -> FastAPI:
     async def _http_error(request: Request, exc: HTTPException):
         detail = exc.detail if isinstance(exc.detail, dict) else {
             "code": "server_error", "message": str(exc.detail)}
+        if detail.get("askable"):
+            # `require_admin` marks a refusal of a Jr DBA. The mark stays only
+            # on a change that the person can ask for (admin_changes.ROUTES).
+            route = request.scope.get("route")
+            if not routes_changes.listed_route(request.method, getattr(route, "path", "")):
+                detail = {k: v for k, v in detail.items() if k != "askable"}
         return JSONResponse(status_code=exc.status_code, content={"error": detail})
 
     @app.exception_handler(RequestValidationError)
@@ -346,7 +352,7 @@ def create_app() -> FastAPI:
     # ---- routers ------------------------------------------------------
     # Auth (login, OAuth round-trip, refresh, sign-out) is routes_auth;
     # it is a router like the rest rather than a block inside this factory.
-    from . import (routes_admin, routes_ai, routes_data, routes_emergency, routes_imports,
+    from . import (routes_admin, routes_ai, routes_changes, routes_data, routes_emergency, routes_imports,
                    routes_mcp, routes_queries, routes_requests, routes_service, routes_workspace)
     app.include_router(routes_auth.router)
     # CSV and XLSX import into the dba schema, the web door of `/sql import`.
@@ -360,6 +366,8 @@ def create_app() -> FastAPI:
     app.include_router(routes_queries.router)
     app.include_router(routes_requests.router)
     app.include_router(routes_admin.router)
+    # Changes that a Jr DBA asks for (migration 245).
+    app.include_router(routes_changes.router)
     # Emergency mode of a Jr DBA (migration 240).
     app.include_router(routes_emergency.router)
     # A person's own workspace and UI preferences (migration 221).

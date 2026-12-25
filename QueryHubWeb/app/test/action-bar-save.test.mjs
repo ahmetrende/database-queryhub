@@ -62,12 +62,23 @@ test('the app wires Save to the server Saved list', () => {
   const call = app.slice(app.indexOf('<ActionBar'), app.indexOf('/>', app.indexOf('<ActionBar')));
   assert.match(call, /onSave=\{saveTabToSaved\} canSave=\{!!\(tab\.conn && tab\.db\)\}/);
   const fn = app.slice(app.indexOf('const saveTabToSaved = '), app.indexOf('const discardAndClose = '));
-  assert.match(fn, /qhApi\.saveSnippet\(\{ name: \(!tb\.autoName && tb\.name\) \|\| undefined, connectionId: tb\.conn, databaseId: tb\.db, sql \}\)/,
-    'an auto-named tab sends no name');
+  assert.match(fn, /qhApi\.saveSnippet\(\{ name: \(!tb\.autoName && tb\.name\) \|\| undefined, connectionId: tb\.conn, databaseId: tb\.db, sql, \.\.\.\(savedSchemaOf\(tb\) \? \{ defaultSchema: savedSchemaOf\(tb\) \} : null\) \}\)/,
+    'an auto-named tab sends no name, and the schema of the tab goes with the query');
   assert.match(fn, /setSavedList\(/);
   assert.match(fn, /\(x\.sql \|\| ''\)\.trim\(\) === sql \? \{ \.\.\.x, dirty: false \}/, 'an edit made during the save keeps the tab dirty');
   assert.match(fn, /pushToast\('Saved to your saved queries\.'\)/);
   assert.match(fn, /saveLock\.current/, 'a double click sends one save');
+});
+
+test('a close keeps the tab when the server refuses the save, and a saved query opens on its schema', () => {
+  const app = web('qh-app.jsx');
+  const fn = app.slice(app.indexOf('const saveSession = async'), app.indexOf('const saveTabToSaved = '));
+  assert.match(fn, /await qhApi\.saveSnippet\(/);
+  const refused = fn.slice(fn.indexOf('} catch (e) {'), fn.indexOf('} finally {'));
+  assert.match(refused, /pushToast\(\(e && e\.message\)/);
+  assert.match(refused, /return;/, 'nothing closes after a refusal');
+  assert.ok(fn.indexOf('await qhApi.saveSnippet(') < fn.indexOf('performClose(kind, id)'));
+  assert.match(app, /connState: s\.state, schema: s\.schema \|\| null \}/);
 });
 
 // ---------- the mock server ----------

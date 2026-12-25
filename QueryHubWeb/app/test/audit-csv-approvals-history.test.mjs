@@ -84,7 +84,7 @@ function mountQueue(queue, auditRows) {
   const win = d.window;
   win.React = React;
   win.ReactDOM = require_('react-dom');
-  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx', 'qh-admin-inbox.jsx');
+  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx', 'qh-admin-inbox.jsx', 'qh-admin-changes.jsx');
   const searches = [];
   win.qhApi = { adminAuditSearch: (p) => { searches.push(p); return Promise.resolve({ rows: auditRows }); } };
   const st = { queue, manualRuns: [], endpointReqs: [], autoRequests: [], grants: [], people: [], teams: [],

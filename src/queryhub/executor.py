@@ -38,7 +38,7 @@ if TYPE_CHECKING:  # only a type hint — no runtime dependency on slack_sdk
     from slack_sdk.web import WebClient
 
 from . import display_time
-from . import access, admins, audit, auto_approve, cancellation, cell_format, core_submit, db, emergency, engines, errors, jr_dba, local_users, origins, owner_roles, pg_types, pii, pii_lineage, profile_sync, query_safety, query_secrets, ratings, replicas, requesters, row_limits, schema_catalog, sql_audit_comment, stmt_guard, tab_session, targets, teams
+from . import access, admins, audit, auto_approve, cancellation, capped_admin, cell_format, core_submit, db, emergency, engines, errors, jr_dba, local_users, origins, owner_roles, pg_types, pii, pii_lineage, profile_sync, query_safety, query_secrets, ratings, replicas, requesters, row_limits, schema_catalog, sql_audit_comment, stmt_guard, tab_session, targets, teams
 from . import config as cfg
 from .slack_app import notifications
 
@@ -950,7 +950,7 @@ def _deliver_result_to_requester(request: dict) -> bool:
     if not cfg.ENV.slack_enabled:
         return False  # vanilla profile: results are read in the web UI
     if request.get("_web_only"):
-        return False  # an unmasked result of a Jr DBA: the web page only
+        return False  # unmasked data that a super-admin allowed: the web page only
     if local_users.is_local_identity(request.get("requester_slack_id") or ""):
         return False  # a local account has no Slack DM
     if not origins.is_slack(request.get("origin")):
@@ -1176,6 +1176,7 @@ def _run(request: dict, client: WebClient) -> None:
         # `approved`, and a wait list, a schedule or a restart can start it
         # long after the flag, the approver or the emergency is gone.
         standing = jr_dba.NONE
+        facts: dict = {}
         emergency_id: int | None = None
         jr_power = False
         if jr:
@@ -1209,15 +1210,22 @@ def _run(request: dict, client: WebClient) -> None:
         #
         # For a Jr DBA the answer is `standing.unmask`: a free server, or a
         # super-admin who chose "approve unmasked". A plain approval masks.
+        # For an admin with a DDL ceiling only that second choice counts
+        # (capped_admin.may_unmask).
+        if (not jr and not unrestricted and request.get("unmasked")
+                and capped_admin.is_capped(requester)):
+            facts = jr_dba.run_facts(request_id)
         unmask = (standing.unmask if jr else
-                  bool(request.get("unmasked")) and admins.is_super_admin(requester))
-        request["_web_only"] = bool(unmask and jr)
+                  bool(request.get("unmasked"))
+                  and (admins.is_super_admin(requester)
+                       or capped_admin.may_unmask(facts)))
+        request["_web_only"] = bool(unmask and not unrestricted)
         if unmask:
             audit.log(request["id"], requester, request.get("requester_name"),
                       "result_unmasked",
                       {"target": target.alias, "database": request["database_name"],
                        "tier": mode,
-                       **(_jr_unmask_details(standing, facts) if jr else
+                       **(_jr_unmask_details(standing, facts) if not unrestricted else
                           {"reason": "a super-admin got unmasked data"})})
 
         # Where it runs, the same way: `requests.run_on` is INTENT. A
@@ -1389,6 +1397,11 @@ def _run(request: dict, client: WebClient) -> None:
                           # DDL login and the super role, for any tier.
                           **({"tab_session": True}
                              if session_key is not None else {})})
+            if jr_power:
+                # The grant can be newer than the request. The sweep reads
+                # this column to write the notice of the end.
+                cur.execute("UPDATE requests SET jr_basis = 'power' WHERE id = %s",
+                            (request_id,))
             if emergency_id is not None or jr_power:
                 # No notice, no run: both are in this transaction. The sender
                 # reads the SQL from the request row, where it is masked.

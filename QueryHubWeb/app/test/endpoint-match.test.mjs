@@ -58,7 +58,7 @@ function mount(reqs, extra) {
   // (2026-12-07). One card per request, as the inbox shows the open one.
   const user = { name: 'Example Admin', role: 'super' };
   React.act(() => root.render(React.createElement('div', null,
-    reqs.map(er => React.createElement(win.QhAccessRequestCard, { key: er.id, er, st, user, readOnly: false })))));
+    reqs.map(er => React.createElement(win.QhAccessRequestCard, { key: er.id, er, st, user, readOnly: false, onDecided: extra && extra.onDecided })))));
   const doc = win.document;
   const card = (i) => doc.querySelectorAll('.qh-ercard')[i || 0];
   const btn = (c, text) => [...c.querySelectorAll('button')].find(b => b.textContent.trim().startsWith(text));
@@ -83,6 +83,18 @@ test('one exact match is green, and Provision saves it before it decides', opts,
   await ui.flush();
   assert.deepEqual(ui.calls.match, [['er_1', 7]]);
   assert.equal(ui.calls.decide.length, 1);
+  assert.equal(ui.calls.decide[0][4], 7, 'the approval names the connection on the card');
+});
+
+test('the row goes away only when the server decided', opts, async () => {
+  const PICKED = { ...EXACT_ON, id: 'er_6', match: { ...EXACT_ON.match, saved: EXACT_ON.match.exact } };
+  for (const ok of [true, false]) {
+    const gone = [];
+    const ui = mount([PICKED], { decideEndpoint: () => Promise.resolve(ok), onDecided: (id) => gone.push(id) });
+    ui.click(ui.btn(ui.card(), 'Provision'));
+    await ui.flush();
+    assert.deepEqual(gone, ok ? ['er_6'] : []);
+  }
 });
 
 test('a disabled exact match is yellow and blocks Provision', opts, () => {

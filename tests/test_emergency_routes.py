@@ -10,6 +10,8 @@ from queryhub.web import routes_emergency as re_
 JR, SUPER = "U0JRDBA001", "U0JRSUP001"
 SSO = {"sub": JR, "name": "One", "provider": "companysso"}
 PASSWORD = {"sub": JR, "name": "One", "provider": "local"}
+PANEL = {"sub": JR, "name": "One", "provider": "idp"}
+PANEL_SSO = {**PANEL, "panel_login": "sso"}
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 ROW = {"id": 5, "principal_id": JR, "principal_name": "One", "reason": "r" * 20,
        "opened_at": NOW, "ends_at": NOW + timedelta(hours=1), "extended_at": None,
@@ -42,13 +44,16 @@ def test_what_the_page_shows(box):
     assert re_.my_emergency(claims=SSO)["available"] is False
 
 
+@pytest.mark.parametrize("no, yes", [(PASSWORD, SSO), (PANEL, PANEL_SSO)])
 @pytest.mark.parametrize("route", [re_.open_emergency, re_.extend_emergency])
-def test_only_an_sso_session_opens_or_extends(box, route):
+def test_only_an_sso_session_opens_or_extends(box, route, no, yes):
+    assert re_.my_emergency(claims=no)["canOpen"] is False
+    assert re_.my_emergency(claims=yes)["canOpen"] is True
     with pytest.raises(HTTPException) as e:
-        route(re_.ReasonIn(reason="x" * 20), claims=PASSWORD)
+        route(re_.ReasonIn(reason="x" * 20), claims=no)
     assert (e.value.status_code, e.value.detail["code"]) == (403, "emergency_sso_only")
     assert box["calls"] == []
-    assert route(re_.ReasonIn(reason="x" * 20), claims=SSO)["session"]["id"] == "5"
+    assert route(re_.ReasonIn(reason="x" * 20), claims=yes)["session"]["id"] == "5"
 
 
 def test_a_password_session_may_close(box):

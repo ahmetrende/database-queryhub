@@ -102,7 +102,7 @@ const ITEM = { id: 'q1', submitter: { name: 'Selin Arda', initials: 'SA', slackI
 function detail(user, item) {
   const decided = [];
   const ui = page(['qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx',
-    'qh-admin-effective.jsx', 'qh-admin.jsx', 'qh-admin-inbox.jsx'], { url: 'https://localhost/#admin/inbox' });
+    'qh-admin-effective.jsx', 'qh-admin.jsx', 'qh-admin-inbox.jsx', 'qh-admin-changes.jsx'], { url: 'https://localhost/#admin/inbox' });
   const st = { queue: [item], manualRuns: [], endpointReqs: [], autoRequests: [], grants: [], people: [], teams: [],
     killSwitch: { enabled: false }, killHistory: () => Promise.resolve([]), decide: (...a) => decided.push(a) };
   ui.render(ui.React.createElement(ui.win.AdminPanel, { st, user, modeEntry: null }));
@@ -125,7 +125,7 @@ test('approve without masking is its own button, for a super-admin only', opts, 
 
 test('the page says what the ask of a Jr DBA means', () => {
   const src = web('qh-app.jsx');
-  assert.match(src, /isSuper \|\| isJr \?/);
+  assert.match(src, /isSuper \|\| asksUnmasked \?/);
   // A Jr DBA with a power grant needs no approval, so the text does not
   // promise one. It says who sees the request.
   assert.match(src, /Requests unmasked data/);

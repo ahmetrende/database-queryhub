@@ -593,3 +593,42 @@ def test_the_expired_test_matches_the_listing():
     """The slot is freed for exactly the rows GET /roles stops showing."""
     assert "valid_until <= NOW()" in CREATE
     assert "_retire_expired_role(" in EDIT
+
+
+# --- a Jr DBA ----------------------------------------------------------------
+
+
+def test_a_jr_dba_role_is_not_edited_here(edit):
+    """The replacement row has no level, so an edit made a Jr DBA a plain admin."""
+    from fastapi import HTTPException
+    ra = edit["ra"]
+    edit["cur"].old = _old(role="admin", scope_team_id=None, scope_target_id=None,
+                           all_teams=True, all_targets=True, max_tier="ddl", level="jr_dba")
+    with pytest.raises(HTTPException) as e:
+        ra.admin_update_role(901, ra.RolePatch(reason="new words"), claims={"sub": "x"})
+    assert (e.value.status_code, e.value.detail["code"]) == (409, "jr_level")
+    assert not any(q.startswith(("UPDATE", "INSERT")) for q in edit["cur"].sql)
+
+
+def test_the_scope_form_refuses_a_jr_dba(monkeypatch):
+    from fastapi import HTTPException
+
+    from queryhub.web import routes_admin as ra
+    monkeypatch.setattr(ra.jr_dba, "is_jr", lambda pid: True)
+    monkeypatch.setattr(ra.admins, "is_super_admin", lambda pid: False)
+    with pytest.raises(HTTPException) as e:
+        ra._apply_scope(ra.ScopeIn(admin="U0EXAMPLE002", canApprove=["RW"]), "U0EXAMPLE001", None)
+    assert (e.value.status_code, e.value.detail["code"]) == (409, "jr_level")
+
+
+@pytest.mark.parametrize("body", [REVOKE, _route("delete", "/scopes/{admin_id}")])
+def test_the_end_of_the_role_closes_the_power_grant(body):
+    assert "jr_power.close(cur, " in body
+
+
+def test_the_list_says_who_is_a_jr_dba():
+    from queryhub.web import routes_admin as ra
+    row = {**_old(role="admin", max_tier="ddl", level="jr_dba"), "enabled": True,
+           "power_until": "2027-01-01"}
+    got = ra._role_row(row)
+    assert (got["level"], got["powerUntil"]) == ("jr_dba", "2027-01-01")

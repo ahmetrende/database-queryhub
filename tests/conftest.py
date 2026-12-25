@@ -154,10 +154,14 @@ def no_super_admin_only_targets(monkeypatch, request):
 def no_jr_dba(monkeypatch, request):
     """Unit tests run with no Jr DBA (migration 240), for the reason given in
     `no_super_admin_only_targets`: the level is a column, and the read is SQL.
-    tests/test_jr_dba.py says who holds the level itself."""
+    tests/test_jr_dba.py says who holds the level itself.
+
+    The same holds for an admin with a DDL ceiling (capped_admin.py) and
+    tests/test_capped_admin.py."""
     if not request.node.get_closest_marker("integration"):
-        from queryhub import jr_dba
+        from queryhub import capped_admin, jr_dba
         monkeypatch.setattr(jr_dba, "is_jr", lambda pid: False)
+        monkeypatch.setattr(capped_admin, "is_capped", lambda pid: False)
     yield
 
 

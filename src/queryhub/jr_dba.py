@@ -285,16 +285,18 @@ def at_run(facts: dict, target) -> Standing:
     powers = target.engine == ENGINE and not closed
     if powers and is_free(target):
         return Standing("test", elevate=True, unmask=asked)
-    # For a power grant too, this says only that one is open now. The
-    # executor holds the row in the transaction that claims the request.
-    if not closed and power(facts.get("requester_slack_id")) is not None:
-        return Standing("power", elevate=powers, unmask=asked)
+    # An approval comes before a power grant. A super-admin read this request
+    # and chose the mask, so the run is not a run with no approval.
     by = facts.get("decided_by_slack_id")
     if by and admins.is_super_admin(by):
         unmasker = facts.get("unmask_approved_by")
         return Standing("approved", elevate=powers,
                         unmask=bool(asked and unmasker
                                     and admins.is_super_admin(unmasker)))
+    # For a power grant too, this says only that one is open now. The
+    # executor holds the row in the transaction that claims the request.
+    if not closed and power(facts.get("requester_slack_id")) is not None:
+        return Standing("power", elevate=powers, unmask=asked)
     if powers and facts.get("emergency_id") is not None:
         return Standing("emergency", elevate=True, unmask=False)
     return NONE

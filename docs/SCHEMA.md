@@ -213,6 +213,9 @@ NOSUPERUSER, NOCREATEDB, NOCREATEROLE, connection limit 20).
   See AUTH.md section 3.2.
 - **241_emergency_notice_channel** — New `bot_config`: `emergency_notice_channel` (empty).
 - **243_target_require_auth** — New `bot_config`: `target_require_auth` (empty).
+- **244_saved_query_schema** — New column `query_favorites.default_schema`.
+- **245_admin_change_request** — New table `admin_change_request`: a change that a Jr DBA
+  asks for and a super-admin approves. See AUTH.md section 3.3.
 
 ---
 
@@ -951,12 +954,13 @@ the modal shows them (same prefill mechanism as templates/history).
 | `slack_user_id` | Owner. CHECK pattern `^[UW][A-Z0-9]{8,}$`. |
 | `query`, `target_server_id`, `database_name` | The starred payload. `target_server_id` FK ON DELETE SET NULL. |
 | `label` | Optional. Without a label, the picker shows a query preview. |
+| `default_schema` | PostgreSQL: the default schema of the tab (migration 244). The web editor opens the query on it. NULL = the server default. A repeat save updates it. |
 | `created_at`, `last_used_at`, `use_count` | Lifecycle + usage stats. |
 
 A unique index on `(slack_user_id, md5(query), COALESCE(target_server_id,-1),
 COALESCE(database_name,''))` dedupes re-stars into a `last_used_at` touch.
 `favorites.add()` keeps at most `MAX_PER_USER` (50) favorites per user. It
-drops the least-recently-used ones.
+refuses a new one past the limit, and the person deletes one first.
 
 ### `editor_snippets`
 

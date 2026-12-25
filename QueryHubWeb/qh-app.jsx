@@ -213,7 +213,7 @@ function qhSaveReason(list, text) {
   return next;
 }
 
-function useServerClassify(sql, connId, dbId, again) {
+function useServerClassify(sql, connId, dbId, again, unmasked) {
   const [verdict, setVerdict] = React.useState(null);
   const keyRef = React.useRef('');
   const key = connId + '|' + dbId + '|' + sql;
@@ -229,18 +229,20 @@ function useServerClassify(sql, connId, dbId, again) {
       return undefined;
     }
     keyRef.current = key;
+    let live = true;   // the same text can be asked again with another mask choice
     const timer = setTimeout(() => {
-      api.classify({ connectionId: connId, databaseId: dbId, sql: trimmed })
-        .then(r => { if (keyRef.current === key) setVerdict(r ? { ...r, forKey: key } : r); })
+      api.classify({ connectionId: connId, databaseId: dbId, sql: trimmed, ...(unmasked ? { unmasked: true } : null) })
+        .then(r => { if (live && keyRef.current === key) setVerdict(r ? { ...r, forKey: key } : r); })
         // A failed classify must not break typing or block submission — the
         // local hint stays in charge and the server still has the final say at
         // submit time.
-        .catch(() => { if (keyRef.current === key) setVerdict(null); });
+        .catch(() => { if (live && keyRef.current === key) setVerdict(null); });
     }, QH_CLASSIFY_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
+    return () => { live = false; clearTimeout(timer); };
     // `again` asks once more for the same text: an emergency session opened or
-    // closed, and the answer to "does it wait?" is another one.
-  }, [key, again]);
+    // closed, and the answer to "does it wait?" is another one. So does the mask
+    // choice of a person who must ask for unmasked data.
+  }, [key, again, unmasked]);
 
   // The verdict can be for an older text until the new answer lands. The tier
   // chip may show it meanwhile. `forKey` says which text it judged, so the
@@ -1064,7 +1066,7 @@ function App() {
       // rows are dest:'server'; on a name+conn+db clash the server row wins).
       qhApi.saved().then(r => {
         const server = (r.saved || []).map(s => ({
-          id: s.id, name: s.name, conn: s.connectionId, db: s.databaseId, sql: s.sql, dest: 'server',
+          id: s.id, name: s.name, conn: s.connectionId, db: s.databaseId, sql: s.sql, schema: s.defaultSchema || null, dest: 'server',
           // ok | no_access | retired | gone | none. Absent on an older server,
           // which is why nothing here derives a state from a missing key.
           state: s.connectionState || null }));
@@ -1233,7 +1235,7 @@ function App() {
   const localClassify = qhClassify(verdictText);
   const [verdictAgain, setVerdictAgain] = React.useState(0);
   const refreshVerdict = React.useCallback(() => setVerdictAgain(n => n + 1), []);
-  const server = useServerClassify(verdictText, tab.conn, tab.db, verdictAgain);
+  const server = useServerClassify(verdictText, tab.conn, tab.db, verdictAgain, qhAsksUnmasked(user) && !!tab.unmasked);
   const classify = React.useMemo(() => {
     if (!server) return localClassify;
     return {
@@ -1541,7 +1543,7 @@ function App() {
     ...(tab.conn !== c.id || tab.db !== d.id ? { schema: null } : null) });
 
   const loadSaved = (s) => {
-    const f = freshTab({ name: s.name, autoName: false, sql: s.sql, conn: s.conn, db: s.db, connState: s.state });
+    const f = freshTab({ name: s.name, autoName: false, sql: s.sql, conn: s.conn, db: s.db, connState: s.state, schema: s.schema || null });
     setTabs(ts => [...ts, f]); setActiveId(f.id); reserveFor(f.id);
     setSideMode('conns');  };
   // "Insert at caret" on a saved query (2026-11-10, Devart D1): the SqlEditor
@@ -1798,17 +1800,33 @@ function App() {
     if (victims.length) setClosePrompt({ kind, id, victims });
     else performClose(kind, id);
   };
-  const saveSession = () => {
-    if (!closePrompt) return;
+  // The schema that a saved query keeps, or null.
+  const savedSchemaOf = (tb) => qhTabDefaultSchema(conns.find(c => c.id === tb.conn), tb.schema);
+  const closeSaveLock = useRef(false);
+  const saveSession = async () => {
+    if (!closePrompt || closeSaveLock.current) return;
     const { kind, id, victims } = closePrompt;
     const stamp = Date.now();
-    const entries = victims.map((tb, i) => ({ id: 'usv_' + stamp + '_' + i, name: tb.name, conn: tb.conn, db: tb.db, sql: tb.sql, dest: saveDest }));
-    if (saveDest === 'server') entries.forEach(e => qhApi.saveSnippet({ name: e.name, connectionId: e.conn, databaseId: e.db, sql: e.sql }).catch(() => {}));
+    const entries = victims.map((tb, i) => ({ id: 'usv_' + stamp + '_' + i, name: tb.name, conn: tb.conn, db: tb.db, sql: tb.sql, schema: savedSchemaOf(tb), dest: saveDest }));
+    // The tab closes only after the server kept the query. A refusal (the limit
+    // of saved queries, for example) leaves the tab and the question open.
+    if (saveDest === 'server') {
+      closeSaveLock.current = true;
+      try {
+        for (const e of entries) {
+          if (!(e.sql || '').trim()) continue;   // nothing to keep
+          await qhApi.saveSnippet({ name: e.name, connectionId: e.conn, databaseId: e.db, sql: e.sql, ...(e.schema ? { defaultSchema: e.schema } : null) });
+        }
+      } catch (e) {
+        pushToast((e && e.message) || 'Could not save the query. Try again.', 'err');
+        return;
+      } finally { closeSaveLock.current = false; }
+    }
     setSavedList(list => {
       let next = list.slice();
       for (const e of entries) {
         const i = next.findIndex(x => x.name === e.name && x.conn === e.conn && x.db === e.db);
-        if (i >= 0) next[i] = { ...next[i], sql: e.sql, dest: e.dest }; else next = [e, ...next];
+        if (i >= 0) next[i] = { ...next[i], sql: e.sql, schema: e.schema, dest: e.dest }; else next = [e, ...next];
       }
       return next;
     });
@@ -1827,9 +1845,9 @@ function App() {
     const sql = (tb.sql || '').trim();
     if (saveLock.current || !sql || !tb.conn || !tb.db) return;
     saveLock.current = true;
-    qhApi.saveSnippet({ name: (!tb.autoName && tb.name) || undefined, connectionId: tb.conn, databaseId: tb.db, sql })
+    qhApi.saveSnippet({ name: (!tb.autoName && tb.name) || undefined, connectionId: tb.conn, databaseId: tb.db, sql, ...(savedSchemaOf(tb) ? { defaultSchema: savedSchemaOf(tb) } : null) })
       .then(row => {
-        const e = { id: row.id, name: row.name, conn: row.connectionId, db: row.databaseId, sql: row.sql, dest: 'server',
+        const e = { id: row.id, name: row.name, conn: row.connectionId, db: row.databaseId, sql: row.sql, schema: row.defaultSchema || null, dest: 'server',
           state: row.connectionState || null };
         setSavedList(list => [e, ...list.filter(x => x.id !== e.id && !(x.name === e.name && x.conn === e.conn && x.db === e.db))]);
         // Only when the text is still the saved text: an edit during the save stays unsaved.
@@ -2928,7 +2946,7 @@ function App() {
                 isAdminUser={isAdminUser} onOpenFleet={() => setFleetOpen(qhFleetTabKey(tab))}
                 schedOpen={schedOpen} setSchedOpen={setSchedOpen} onSchedule={schedule}
                 why={why} onWhy={setWhy} whyNeedSched={needWhySched} whyErr={whyErr}
-                isSuper={isSuper} isJr={!!(user && user.level === 'jr_dba')} unmasked={!!tab.unmasked} onUnmask={(v) => patch(activeId, { unmasked: v })}
+                isSuper={isSuper} asksUnmasked={qhAsksUnmasked(user)} unmasked={!!tab.unmasked} onUnmask={(v) => patch(activeId, { unmasked: v })}
                 runOnConn={isSuper && conn && (conn.replicas || []).length ? conn : null} runOn={effRunOn(tab)}
                 onRunOn={(v) => patch(activeId, { runOn: v })}
                 schemas={qhIsPostgresConn(conn) ? qhSchemaChoices(editorSchema.schemas) : null}
@@ -3337,17 +3355,20 @@ const ICN_WHY_OK = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" s
 // read for one release, so a server that has not shipped the rename still works.
 // Drop the fallback when it goes.
 // Whether Run needs a reason now. The server's verdict decides, with one
-// addition: a Jr DBA who asks for unmasked data must say why, also on a read
+// addition: a person who asks for unmasked data must say why, also on a read
 // that needs no approval. The verdict does not know the mask choice of the
 // tab, so that part is decided here. The server refuses the request anyway.
 function qhNeedsWhy(server, user, tab) {
   if (server && server.requiresJustification) return true;
   return qhJrAsksReal(server, user, tab);
 }
-// A Jr DBA asks for unmasked data in this tab, and the server is not a free
+// A Jr DBA and an admin with a DDL ceiling ask for unmasked data. A super-admin
+// just gets it, and nobody else can ask.
+const qhAsksUnmasked = (user) => !!(user && (user.level === 'jr_dba' || user.level === 'capped'));
+// Such a person asks for unmasked data in this tab, and the server is not a free
 // server. The reason field then says what the reason is for.
 function qhJrAsksReal(server, user, tab) {
-  return !!(user && user.level === 'jr_dba' && tab && tab.unmasked && !(server && server.freeServer));
+  return !!(qhAsksUnmasked(user) && tab && tab.unmasked && !(server && server.freeServer));
 }
 const qhNeedsWhyWhenReviewed = (v) => !!(v && (v.requiresJustificationWhenReviewed !== undefined
   ? v.requiresJustificationWhenReviewed : v.requiresJustificationWhenScheduled));
@@ -3726,7 +3747,7 @@ function qhFitActionBar(el, overflows = qhActionBarOverflows, max = 3) {
   return level;
 }
 
-function ActionBar({ timeline, onSave, canSave, pickHint, paramHint, redacted, onRevealRedacted, why, onWhy, whyNeedSched, whyErr, conn, db, connAlias, dbAlias, dbTier, classify, pii, autoApprove, tierExceedsGrant, busy, status, hasSql, onPrimary, killed, riskHints, riskTop, onExplain, isAdminUser, onOpenFleet, schedOpen, setSchedOpen, onSchedule, onCancelRun, isSuper, unmasked, onUnmask, runOnConn, runOn, onRunOn, selLines, slackResult, toSlack, onToSlack, schemas, schema, onSchema, isJr }) {
+function ActionBar({ timeline, onSave, canSave, pickHint, paramHint, redacted, onRevealRedacted, why, onWhy, whyNeedSched, whyErr, conn, db, connAlias, dbAlias, dbTier, classify, pii, autoApprove, tierExceedsGrant, busy, status, hasSql, onPrimary, killed, riskHints, riskTop, onExplain, isAdminUser, onOpenFleet, schedOpen, setSchedOpen, onSchedule, onCancelRun, isSuper, unmasked, onUnmask, runOnConn, runOn, onRunOn, selLines, slackResult, toSlack, onToSlack, schemas, schema, onSchema, asksUnmasked }) {
   // The schema control shows on a PostgreSQL database with two or more
   // schemas. It also shows while a schema is set, so a schema that is sent is
   // always on screen.
@@ -3914,9 +3935,9 @@ function ActionBar({ timeline, onSave, canSave, pickHint, paramHint, redacted, o
           {/* Masking. For a developer this is a statement of fact; for a
               super-admin the same chip is the switch, so the state and the one
               control that can change it are a single object. */}
-          {isSuper || isJr ? (
+          {isSuper || asksUnmasked ? (
             <>
-              <MaskToggle unmasked={unmasked} pii={pii} onUnmask={onUnmask} asks={isJr} />
+              <MaskToggle unmasked={unmasked} pii={pii} onUnmask={onUnmask} asks={asksUnmasked} />
               {runOnConn && <RunOnToggle conn={runOnConn} runOn={runOn} tier={classify.tier} onRunOn={onRunOn} />}
             </>
           ) : (pii.columns.length > 0 || pii.star) && (
