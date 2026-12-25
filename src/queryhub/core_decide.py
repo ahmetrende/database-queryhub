@@ -38,7 +38,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from . import display_time
-from . import audit, auto_approve, core_submit, db, idp_outbox
+from . import admins, audit, auto_approve, core_submit, db, idp_outbox
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +77,17 @@ class FleetItemRefused(Exception):
         self.message = message
 
 
+class UnmaskRefused(Exception):
+    """An "approve unmasked" that may not happen. Nothing was written."""
+
+    code = "unmask_refused"
+    message = ("Refused: only a super-admin can approve unmasked data, "
+               "and only for a request that asks for it.")
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
+
+
 def is_fleet_item(request_id: int) -> bool:
     """True when the request is an item of a fleet run."""
     row = db.fetch_one(
@@ -110,29 +121,44 @@ def _check(decision: str, reason: str | None) -> None:
 
 
 def decide(request_id: int, decision: str, *, by_id: str,
-           by_name: str | None, reason: str | None = None) -> Outcome | None:
+           by_name: str | None, reason: str | None = None,
+           unmask: bool = False) -> Outcome | None:
     """Atomically move a pending request to its decided state + write the
     audit row. Returns None if the request wasn't pending (already decided
     / raced). `reason` is required for reject/changes. An approve raises
     `KillSwitchOn` while the kill switch is on. An item of a fleet run raises
     `FleetItemRefused`: every path that decides one request comes here, so
-    no path can approve part of a fleet run."""
+    no path can approve part of a fleet run.
+
+    `unmask` is the separate decision "approve unmasked" on a request that asks
+    for a result without masking. Only a super-admin makes it. A plain approve
+    of the same request runs it masked. It raises `UnmaskRefused` when it may
+    not happen. `decide_bundle` has no such choice."""
     _check(decision, reason)
     if is_fleet_item(request_id):
         raise FleetItemRefused()
+    if unmask and (decision != "approve" or not admins.is_super_admin(by_id)):
+        raise UnmaskRefused()
     if decision == "approve":
         require_kill_switch_off()
     with db.transaction() as cur:
         sched = None
+        extra = None
         if decision == "approve":
             pending = db.fetch_one(
-                "SELECT scheduled_for FROM requests WHERE id = %s AND status = 'pending'",
+                "SELECT scheduled_for, unmasked FROM requests "
+                " WHERE id = %s AND status = 'pending'",
                 (request_id,))
             if pending is None:
                 return None
             sched = pending.get("scheduled_for")
+            if pending.get("unmasked"):
+                # The audit row says which of the two approvals it was.
+                extra = {"unmasked": unmask}
+            elif unmask:
+                raise UnmaskRefused()
         out = _write(cur, request_id, decision, by_id=by_id, by_name=by_name,
-                     reason=reason, sched=sched)
+                     reason=reason, sched=sched, extra=extra, unmask=unmask)
     # After the commit: a lost outbox row must never undo the decision.
     if out is not None:
         idp_outbox.write_request_decided(out.row, out.decision)
@@ -141,20 +167,22 @@ def decide(request_id: int, decision: str, *, by_id: str,
 
 def _write(cur, request_id: int, decision: str, *, by_id: str,
            by_name: str | None, reason: str | None, sched,
-           extra: dict | None = None) -> Outcome | None:
+           extra: dict | None = None, unmask: bool = False) -> Outcome | None:
     """The guarded UPDATE and its audit row, on the caller's cursor.
 
     `sched` is the pending row's `scheduled_for` (approve only). `extra` adds
-    keys to the audit details. None when the row was not pending any more."""
+    keys to the audit details. `unmask` records who approved the result without
+    masking. None when the row was not pending any more."""
     ret = core_submit.REQUEST_RETURNING
     if decision == "approve":
         deferred = sched is not None and sched > datetime.now(timezone.utc)
         new_status = "scheduled" if deferred else "approved"
         cur.execute(
             f"UPDATE requests SET status = %s, decided_by_slack_id = %s, "
-            f" decided_by_name = %s, decided_at = NOW() "
+            f" decided_by_name = %s, decided_at = NOW()"
+            f"{', unmask_approved_by = %s' if unmask else ''} "
             f"WHERE id = %s AND status = 'pending' RETURNING {ret}",
-            (new_status, by_id, by_name, request_id))
+            (new_status, by_id, by_name, *((by_id,) if unmask else ()), request_id))
         row = cur.fetchone()
         if row is None:
             return None

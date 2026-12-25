@@ -178,5 +178,5 @@ test('Ctrl+/ works on a layout that types / with Shift, and Ctrl+Shift+/ on US d
 
 test('the shortcut list names the new keys', () => {
   const src = web('qh-editor.jsx');
-  for (const k of ['Indent / outdent the selected lines', 'Comment or uncomment the lines']) assert.ok(src.includes(k), k);
+  for (const k of ['Indent or outdent the selected lines', 'Comment or uncomment the lines']) assert.ok(src.includes(k), k);
 });

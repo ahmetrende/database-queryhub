@@ -16,6 +16,9 @@
 //     An edit that changes nothing writes nothing.
 //   * A locked subject (a team card, a person page) shows no user/team switch.
 //   * A connection whose tier differs by database stays out of the save.
+//   * Save writes the changed connections only.
+//   * A grant that has ended does not block Save, and stays as it is until the
+//     admin picks a new end or removes it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -272,8 +275,9 @@ test('the line beside Save counts additions and changes and names removals', opt
   const [[type, subject, targets, extra]] = ui.rec.saved;
   assert.equal(type, 'team');
   assert.equal(subject, 'Team Alpha');
-  assert.deepEqual(targets, [{ connectionId: 'prod-main', databases: ['*'], tier: 'RO', expiresAt: null }]);
-  assert.deepEqual(extra, { untouched: ['gamma-report'] }, 'the read-only connection is neither written nor deleted');
+  assert.deepEqual(targets, [], 'prod-main is back to what it was, so nothing is written');
+  assert.deepEqual([...extra.untouched].sort(), ['gamma-report', 'prod-main'],
+    'the read-only and the unchanged connection are neither written nor deleted');
 });
 
 test('an edit that changes nothing writes nothing, and says so', opts, () => {
@@ -379,4 +383,62 @@ test('the keyboard skips refused entries, and Escape closes the list', opts, () 
   ui.key(ui.combo(), 'Enter');
   assert.equal(ui.combo().getAttribute('aria-expanded'), 'true');
   assert.equal(ui.all('.qh-acced-row.is-pending', ui.ed()).length, 1);
+});
+
+// Production, 2026-12-22: one person held two grants that ended six weeks ago.
+// The editor read them as rows with a past date, and that kept Save off for
+// every other row. 5 of 35 subjects were in this state.
+const DAY = 86400000;
+const iso = (days) => new Date(Date.now() + days * DAY).toISOString();
+const withEnds = () => [
+  { ...grant('g1', 'prod-main', ['orders'], 'RO'), expiresAt: iso(1) },
+  { ...grant('g2', 'beta-cache', ['*'], 'RO'), expiresAt: iso(-45) },
+  { ...grant('g5', 'delta-logs', ['*'], 'RO'), expiresAt: iso(20) },
+];
+const endSelect = (ui, name) => ui.row(name).querySelector('.qh-exppick select');
+const pickEnd = (ui, name, v) => React.act(() => {
+  const el = endSelect(ui, name);
+  Object.getOwnPropertyDescriptor(ui.win.HTMLSelectElement.prototype, 'value').set.call(el, v);
+  el.dispatchEvent(new ui.win.Event('change', { bubbles: true }));
+});
+
+test('an ended grant does not block Save on the other rows, and Save leaves it alone', opts, () => {
+  const ui = mount('TeamsView', { grants: withEnds() });
+  ui.editTeam('Team Alpha');
+  assert.equal(ui.say(), 'Nothing to change.', 'an ended row is not a reason of its own');
+  assert.match(ui.row('beta-cache').textContent, /ended/i);
+  pickEnd(ui, 'prod-main', '90');
+  assert.equal(ui.save().disabled, false, 'Save stays off: ' + ui.say());
+  assert.equal(ui.say(), 'Changes 1 connection.');
+  ui.click(ui.save());
+  const [[, , targets, extra]] = ui.rec.saved;
+  assert.deepEqual(targets.map(t => t.connectionId), ['prod-main'], 'only the changed connection is written');
+  const days = (new Date(targets[0].expiresAt) - Date.now()) / DAY;
+  assert.ok(days > 89.9 && days < 90.1, 'the new end is 90 days away, got ' + days);
+  assert.deepEqual([...extra.untouched].sort(), ['beta-cache', 'delta-logs']);
+});
+
+test('an ended grant comes back with a new end date, and not without one', opts, () => {
+  const ui = mount('TeamsView', { grants: withEnds() });
+  ui.editTeam('Team Alpha');
+  ui.click(ui.button('RWWrite', ui.row('beta-cache')));
+  assert.equal(ui.save().disabled, true, 'a changed row with a past end would be refused by the server');
+  assert.match(ui.say(), /Pick a new end date for beta-cache\./);
+  pickEnd(ui, 'beta-cache', '30');
+  assert.equal(ui.save().disabled, false);
+  assert.equal(ui.save().textContent, 'Save changes');
+  ui.click(ui.save());
+  const [[, , targets]] = ui.rec.saved;
+  assert.deepEqual(targets.map(t => [t.connectionId, t.tier]), [['beta-cache', 'RW']]);
+});
+
+test('an ended grant can be removed from the list', opts, () => {
+  const ui = mount('TeamsView', { grants: withEnds() });
+  ui.editTeam('Team Alpha');
+  ui.click(ui.row('beta-cache').querySelector('.qh-acced-x'));
+  assert.equal(ui.say(), 'Removes access to beta-cache.');
+  ui.click(ui.save());
+  const [[, , targets, extra]] = ui.rec.saved;
+  assert.deepEqual(targets, []);
+  assert.deepEqual([...extra.untouched].sort(), ['delta-logs', 'prod-main'], 'the removed grant must not count as untouched');
 });

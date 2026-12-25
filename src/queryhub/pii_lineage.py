@@ -166,7 +166,11 @@ def _postgres(cur, sql: str, n_columns: int | None,
         return None
     try:
         cur.execute(f"SET LOCAL statement_timeout = {_PLAN_TIMEOUT_MS}")
-        cur.execute(tag + "EXPLAIN (VERBOSE, FORMAT JSON, COSTS OFF) " + sql)
+        # prepare=True sends the text on the extended protocol. There the
+        # server refuses a text with more than one command, so a tail after
+        # the statement cannot run. See "Why every EXPLAIN here" in pre_flight.
+        cur.execute(tag + "EXPLAIN (VERBOSE, FORMAT JSON, COSTS OFF) " + sql,
+                    prepare=True)
         row = cur.fetchone()
         plan = row[0] if isinstance(row, (list, tuple)) else row
         # dict_row cursors hand back {'QUERY PLAN': [...]}.

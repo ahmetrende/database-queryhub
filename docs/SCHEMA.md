@@ -205,6 +205,14 @@ NOSUPERUSER, NOCREATEDB, NOCREATEROLE, connection limit 20).
   `superadmin_owner_grant_sync` (report). What the daily owner-role sync does
   with an owner role that super-admin DDL cannot SET: `off`, `report` (DM the
   admins) or `apply` (grant it). See OPERATIONS.md, "Super-admin elevation".
+- **240_jr_dba_level** — `role_assignment.level` (`jr_dba`), `target_servers.free_for_jr`
+  with a trigger that clears it when the server changes, `emergency_session`,
+  `jr_event_outbox`, `jr_login_role_seen`, `web_sessions.client` (`cli`), and
+  `requests.emergency_id`, `jr_basis` and `unmask_approved_by`. New `bot_config`:
+  `emergency_mode_enabled` (off), `emergency_max_requests` and `emergency_max_per_day`.
+  See AUTH.md section 3.2.
+- **241_emergency_notice_channel** — New `bot_config`: `emergency_notice_channel` (empty).
+- **243_target_require_auth** — New `bot_config`: `target_require_auth` (empty).
 
 ---
 

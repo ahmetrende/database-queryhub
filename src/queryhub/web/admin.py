@@ -8,7 +8,7 @@ exact same scopes as Slack, never a parallel one.
 """
 from __future__ import annotations
 
-from .. import admins, targets
+from .. import admins, jr_dba, targets
 from .. import config as cfg
 from . import deps
 
@@ -66,6 +66,8 @@ def admin_block(principal_id: str) -> dict | None:
     else:
         can = ["RO"]
     return {"isAdmin": True, "isDba": admins.is_dba(principal_id), "role": "dba",
+            # Only for a Jr DBA (jr_dba.py). A hint for the page and for qh.
+            **({"level": jr_dba.LEVEL} if jr_dba.is_jr(principal_id) else {}),
             "canApprove": can,
             "connections": ["*"] if star_conns else sorted(conns)}
 

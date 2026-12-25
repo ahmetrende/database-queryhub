@@ -167,3 +167,24 @@ def test_lineage_cannot_write_past_the_end_of_the_row():
     cols = ["a"]
     out = pii.column_pii_map(cols, None, lineage=[{"x"}, {"full_name"}, {"email"}])
     assert all(i < len(cols) for i in out)
+
+
+def test_the_explain_goes_out_alone_on_the_extended_protocol():
+    """psycopg sends a text without parameters on the simple protocol, and the
+    server then runs each statement in it. A tail such as `; COMMIT; DELETE ...`
+    after the EXPLAIN ends the transaction and deletes for real: measured on
+    PostgreSQL 17, five of five rows gone. `prepare=True` uses the extended
+    protocol, where the server refuses a text with more than one command.
+    pre_flight sends its EXPLAINs the same way."""
+    sent = []
+
+    class _Cur:
+        def execute(self, sql, **kwargs):
+            sent.append((sql, kwargs))
+
+        def fetchone(self):
+            return [[{"Plan": {"Output": ["t.a"]}}]]
+
+    assert pii_lineage.source_columns(_Cur(), "SELECT a FROM t") is not None
+    explains = [kw for sql, kw in sent if "EXPLAIN" in sql]
+    assert explains == [{"prepare": True}]

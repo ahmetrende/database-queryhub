@@ -15,7 +15,7 @@ if TYPE_CHECKING:  # only a type hint — no runtime dependency on slack_sdk
     from slack_sdk.web import WebClient
 
 from .. import display_time
-from .. import admins, auto_approve, db, origins, query_safety, targets
+from .. import admins, auto_approve, db, local_users, origins, query_safety, targets
 from .. import config as cfg
 
 log = logging.getLogger(__name__)
@@ -47,11 +47,25 @@ _COLOR_DANGER = "#E53D3D"   # danger        — DDL / destructive / failed / rej
 _COLOR_NEUTRAL = "#5A6170"  # system        — cancelled
 
 
+def _safety(request: dict):
+    """The safety report of a request, for its card.
+
+    The strict read refuses a DO block and calls it RO. A request that was
+    accepted with the wide read (`jr_dba.analyze`) is stored above RO, so its
+    card uses the wide read too."""
+    query = request.get("query") or ""
+    report = query_safety.analyze(query)
+    if report.blocked and request.get("required_tier") in ("rw", "ddl"):
+        from .. import jr_dba
+        return jr_dba.analyze(query, engine=jr_dba.ENGINE, free=False)[0]
+    return report
+
+
 def _tier_color(request: dict) -> str:
     """Initial color when a request is first posted to admins.
     Pure tier mapping (RO=green, RW=amber, DDL=red). RW already
     implies mutation — no need to bump those to red on top."""
-    safety = query_safety.analyze(request.get("query") or "")
+    safety = _safety(request)
     tier = (safety.main_tier or "ro").lower()
     return {"ro": _COLOR_BRAND, "rw": _COLOR_AMBER,
             "ddl": _COLOR_DANGER}.get(tier, _COLOR_BRAND)
@@ -321,7 +335,7 @@ def _request_blocks(
     queries render cleanly. The body contains: header, destructive warning
     (if any), metadata fields (with full target endpoint), and action buttons.
     """
-    safety = query_safety.analyze(request["query"])
+    safety = _safety(request)
 
     # Compact card: one bold title line + a single-line meta context.
     # Endpoint / format / schedule / justification each get their own
@@ -455,6 +469,14 @@ def _request_blocks(
                 },
             }
         )
+    if request.get("unmasked"):
+        blocks.append({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": (
+                ":warning: *The requester asks for unmasked data.* "
+                "The Approve button here gives a masked result. To approve "
+                "unmasked data, open the request in QueryHub.")},
+        })
     if request.get("justification"):
         blocks.append(
             {
@@ -787,8 +809,8 @@ def _bundle_item_blocks(
     `wants_result`. The action buttons fire the existing single-request
     handlers (ACTION_APPROVE / REJECT / REQUEST_CHANGES), so the value
     is the item's request_id."""
-    safety = query_safety.analyze(item.get("query") or "")
-    tier_label = query_safety.required_mode(item.get("query") or "").upper()
+    safety = _safety(item)
+    tier_label = safety.main_tier.upper()
     header_text = (
         f"Item #{item_index} of {total}  ·  {item['target_alias']}  ·  "
         f"{_tier_emoji(tier_label)} {tier_label}"
@@ -958,7 +980,7 @@ def notify_admins_bundle(client: WebClient, bundle_id: int) -> None:
     # RO request (admins.notify_list_bundle).
     recipients = admins.notify_list_bundle(
         [_bundle_scope_item(bundle, it) for it in items])
-    for admin in recipients:
+    for admin in local_users.with_slack(recipients):
         admin_id = admin["slack_user_id"]
         blocks = _build_bundle_dm_blocks(bundle, items, admin_id)
         try:
@@ -1163,7 +1185,7 @@ def notify_admins_import(client: WebClient, imp: dict, parsed) -> None:
         return None
     blocks = _import_dm_blocks(imp, parsed, with_actions=True)
     overrides = display_overrides()
-    for admin in admins.list_active():
+    for admin in local_users.with_slack(admins.list_active()):
         aid = admin["slack_user_id"]
         try:
             opened = client.conversations_open(users=aid)
@@ -1687,7 +1709,8 @@ def notify_admins(
         raise LookupError("target server vanished between submit and notify")
     overrides = _display_overrides()
 
-    for admin in (admin_list if admin_list is not None else admins.list_active()):
+    for admin in local_users.with_slack(
+            admin_list if admin_list is not None else admins.list_active()):
         admin_id = admin["slack_user_id"]
         # Scope check: in-scope admins see action buttons; out-of-scope
         # admins still receive the DM (audit / transparency) but in
@@ -1805,7 +1828,7 @@ def post_dba_manual_dms(client: WebClient, request: dict, status_line: str) -> i
     blocks = _dba_manual_blocks(request, target, status_line)
     overrides = _display_overrides()
     posted_n = 0
-    for admin in admins.list_active():
+    for admin in local_users.with_slack(admins.list_active()):
         admin_id = admin["slack_user_id"]
         # The buttons' own guard is can_approve; an admin it would refuse gets
         # nothing rather than a card they cannot use.
@@ -1859,6 +1882,8 @@ def dm_user_scheduled(client: WebClient, request: dict) -> None:
             text + "\n" + request_context_md(request)}},
         _cancel_action_block(request),
     ]
+    if not local_users.has_slack(request["requester_slack_id"]):
+        return None
     opened = client.conversations_open(users=request["requester_slack_id"])
     channel_id = opened["channel"]["id"]
     posted = _post(client,
@@ -1931,7 +1956,7 @@ def dm_admins_now(client: WebClient, text: str) -> None:
     except Exception:
         log.exception("dm_admins_now: could not list admins")
         return
-    for adm in active:
+    for adm in local_users.with_slack(active):
         try:
             dm_requester(client, adm["slack_user_id"], text)
         except Exception:
@@ -1940,7 +1965,7 @@ def dm_admins_now(client: WebClient, text: str) -> None:
 
 def dm_requester(client: WebClient, principal_id: str, text: str,
                  blocks: list[dict] | None = None,
-                 color: str | None = None) -> str:
+                 color: str | None = None) -> str | None:
     """Generic DM helper. `color` is accepted for backward-compat with
     callers from the attachment-wrapped era but is now ignored —
     attachments trigger Slack's 'Show more' collapse on long
@@ -1948,6 +1973,8 @@ def dm_requester(client: WebClient, principal_id: str, text: str,
     don't collapse, so we always render at the top level now and let
     the tier-pill emoji carry the colour cue inside the card."""
     if not cfg.ENV.slack_enabled:  # vanilla profile: Slack is off — no-op
+        return None
+    if not local_users.has_slack(principal_id):  # a local account: no DM
         return None
     opened = client.conversations_open(users=principal_id)
     channel = opened["channel"]["id"]
@@ -2024,7 +2051,7 @@ def requester_card_blocks(
         [Cancel request]  (with_cancel — pending cards only)
     """
     request_id = request.get("id")
-    safety = query_safety.analyze(request.get("query") or "")
+    safety = _safety(request)
     target_alias = "?"
     if request.get("target_server_id"):
         t = targets.get(request["target_server_id"])
@@ -2123,6 +2150,8 @@ def dm_requester_card_tracked(client: WebClient, request: dict,
     request row, so the card can be chat.updated in place later (e.g. the
     [Cancel request] button replaced once the request is withdrawn)."""
     if not cfg.ENV.slack_enabled:  # vanilla profile: Slack is off — no-op
+        return None
+    if not local_users.has_slack(request["requester_slack_id"]):
         return None
     opened = client.conversations_open(users=request["requester_slack_id"])
     channel_id = opened["channel"]["id"]
@@ -2224,7 +2253,7 @@ def deliver_auto_approve_fyi(
                 "auto-approve feed post to %s failed for request %s — "
                 "falling back to admin DMs", feed_channel, request["id"])
 
-    for admin in admins.list_active():
+    for admin in local_users.with_slack(admins.list_active()):
         try:
             opened = client.conversations_open(users=admin["slack_user_id"])
             _post(client,
@@ -2270,7 +2299,12 @@ def dm_admins_auto_approved(
         f"from <@{requester}> on `{target.alias}/{request['database_name']}` "
         f"({why})."
     )
-    deliver_auto_approve_fyi(client, request, header, quiet=(query_tier == "ro"))
+    # Work of a Jr DBA on a free server is routine: one post in the feed. A
+    # run on a power grant sends its own notice (emergency_notices.py).
+    from .. import jr_dba
+    quiet = (query_tier == "ro"
+             or basis in (jr_dba.BASIS_TEST, jr_dba.BASIS_POWER))
+    deliver_auto_approve_fyi(client, request, header, quiet=quiet)
 
 
 def dm_admins_auto_approved_fingerprint(

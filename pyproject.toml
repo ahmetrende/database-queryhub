@@ -24,9 +24,13 @@ classifiers = [
 dependencies = [
     "psycopg[binary]>=3.2.0",
     "psycopg-pool>=3.2.0",
-    "cryptography>=42.0.0",
+    # The lower bounds of cryptography, sqlparse, PyJWT and certifi are the
+    # first versions with no open advisory on 2026-12-24 (OSV). A host that
+    # installs from these ranges, not from docker/requirements.lock, kept
+    # older versions for months. `pip install -e .` now moves it.
+    "cryptography>=50.0.0",
     "python-dotenv>=1.0.0",
-    "sqlparse>=0.6.0",
+    "sqlparse>=0.6.1",
     # Upper-bounded for the same reason as FastAPI below, with more at stake:
     # sqlglot is what the SQL-safety guards read. 30.11 re-spelled
     # `IS NOT NULL` in the AST and the always-true check quietly stopped
@@ -44,8 +48,12 @@ dependencies = [
     # FastAPI/Starlette, not implicitly on every fresh install.
     "fastapi>=0.115.0,<0.166",
     "uvicorn[standard]>=0.30.0,<0.56",
-    "PyJWT[crypto]>=2.9.0",
+    "PyJWT[crypto]>=2.15.0",
     "httpx>=0.27.0",
+    # Not imported by QueryHub: httpx brings it. It is named here for its
+    # lower bound only. Older bundles hold roots that were removed after an
+    # intermediate CA was compromised (GHSA-6q48-6c7w-9gw2).
+    "certifi>=2026.10.18",
 ]
 
 [project.optional-dependencies]
@@ -94,6 +102,9 @@ mssql = [
 # host that points a target at Secrets Manager.
 aws = [
     "boto3>=1.34",
+    # botocore brings it. Named for its lower bound only (GHSA-8988-9cw3-xx77,
+    # GHSA-gh4c-6fx4-qh6g, GHSA-vxq7-64xx-v4gw).
+    "urllib3>=2.8.0",
 ]
 # ClickHouse targets (engine = 'clickhouse'). The native-protocol driver, which
 # a readonly=1 login needs: it sends no settings unless given some, and a
@@ -108,6 +119,9 @@ clickhouse = [
 # SDK may change the API.
 ai = [
     "anthropic>=2.8,<3",
+    # anthropic brings it. Named for its lower bound only (GHSA-mf5v-w3w3-f6cg,
+    # GHSA-xcq7-p3pf-p88h).
+    "opentelemetry-api>=1.45.2",
 ]
 
 [project.urls]

@@ -151,6 +151,17 @@ def no_super_admin_only_targets(monkeypatch, request):
 
 
 @pytest.fixture(autouse=True)
+def no_jr_dba(monkeypatch, request):
+    """Unit tests run with no Jr DBA (migration 240), for the reason given in
+    `no_super_admin_only_targets`: the level is a column, and the read is SQL.
+    tests/test_jr_dba.py says who holds the level itself."""
+    if not request.node.get_closest_marker("integration"):
+        from queryhub import jr_dba
+        monkeypatch.setattr(jr_dba, "is_jr", lambda pid: False)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _logging_state_does_not_leak():
     """Restore global logging state after every test.
 
@@ -169,3 +180,19 @@ def _logging_state_does_not_leak():
     """
     yield
     logging.disable(logging.NOTSET)
+
+
+@pytest.fixture(autouse=True)
+def _drain_state_does_not_leak():
+    """Clear the drain flag after every test.
+
+    `lifecycle.begin_drain()` sets a flag for the whole process, and nothing
+    clears it. tests/test_integration_db.py opens the web app with
+    `with TestClient(...)`, so the shutdown code of the app sets the flag.
+    Each later test that calls the submit path then gets the "draining"
+    refusal. Three Jr DBA files failed for that reason in the full
+    integration run, and each of them passed alone.
+    """
+    from queryhub import lifecycle
+    yield
+    lifecycle._draining = False

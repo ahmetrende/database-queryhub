@@ -45,8 +45,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import admins, audit, db, owner_approvers
+from . import admins, audit, db, local_users, owner_approvers
 from . import config as cfg
+from . import slack_client
 
 log = logging.getLogger(__name__)
 
@@ -721,9 +722,8 @@ def client():
     """A Slack client, or None when Slack is not configured."""
     if not cfg.ENV.slack_enabled:
         return None
-    from slack_sdk import WebClient
     from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
-    c = WebClient(token=cfg.ENV.slack_bot_token, timeout=10)
+    c = slack_client.make(token=cfg.ENV.slack_bot_token, timeout=10)
     c.retry_handlers.append(RateLimitErrorRetryHandler(max_retry_count=3))
     return c
 
@@ -741,7 +741,7 @@ def send_card(slack, hold_id: int) -> int:
     from .slack_app import notifications, people_sync_card
     blocks, text = people_sync_card.blocks(row), people_sync_card.fallback(row)
     cards = []
-    for uid in super_admins():
+    for uid in filter(local_users.has_slack, super_admins()):
         try:
             channel = slack.conversations_open(users=uid)["channel"]["id"]
             posted = notifications._post(slack, channel=channel, text=text, blocks=blocks)
@@ -759,7 +759,7 @@ def send_report(slack, text: str) -> int:
         return 0
     from .slack_app import notifications
     sent = 0
-    for uid in super_admins():
+    for uid in filter(local_users.has_slack, super_admins()):
         try:
             channel = slack.conversations_open(users=uid)["channel"]["id"]
             notifications._post(slack, channel=channel, text=text)

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 
-from . import audit, auto_approve_limits, db, idp_outbox, window_options
+from . import audit, auto_approve_limits, db, idp_outbox, local_users, window_options
 from . import config as cfg
 
 log = logging.getLogger(__name__)
@@ -356,7 +356,7 @@ def _dm_admins(client, row: dict, alias: str, admins_told: list[dict]) -> int:
     fallback = (f"{(row.get('max_tier') or 'ro').upper()} auto-approve window request "
                 f"from <@{row['requester_slack_id']}> for {alias} (#{row['id']})")
     reached = 0
-    for a in admins_told:
+    for a in local_users.with_slack(admins_told):
         try:
             opened = client.conversations_open(users=a["slack_user_id"])
             channel = opened["channel"]["id"]

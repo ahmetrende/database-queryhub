@@ -43,6 +43,7 @@ from .. import (ai, cancellation, core_submit, db, engines, local_users, origins
 from .. import config as cfg
 from . import deps, mapping, sessions
 from .routes_data import _alias_of, _conn_state_resolver, _target_by_alias
+from .. import slack_client
 
 log = logging.getLogger(__name__)
 
@@ -58,8 +59,7 @@ def _bot_client():
     if not cfg.ENV.slack_enabled:
         return None  # vanilla profile: no Slack client; delivery/DMs no-op
     if _slack_client is None:
-        from slack_sdk import WebClient
-        _slack_client = WebClient(token=cfg.ENV.slack_bot_token)
+        _slack_client = slack_client.make(token=cfg.ENV.slack_bot_token)
     return _slack_client
 
 
@@ -164,12 +164,16 @@ def _employment_gate(uid: str, what: str) -> None:
     Gone: every session is revoked. No answer: the write is refused and the
     sessions stay, since a Slack outage says nothing about the person. Reads
     still pass on a recent answer (`deps.employment_verdict`); a write does
-    not accept one."""
+    not accept one. The one exception is a Slack outage that the operator
+    declared (`web_employment_outage_until`): until its end time a write with
+    no answer passes, and an audit row records it."""
     state = deps.slack_employment(uid)
     if state == "gone":
         sessions.revoke_user(uid, f"users.info: gone before {what}")
         raise deps._error(401, "unauthenticated",
                           "Refused: Slack reports that your account is gone.")
+    if state != "active" and deps.outage_pass_for_write(uid, what):
+        return
     if state != "active":
         raise deps._error(503, "server_error",
                           "Slack could not confirm your account just now. "
@@ -200,7 +204,9 @@ def _origin_for(claims: dict) -> str:
     assert its own origin, for the same reason it cannot assert its own
     authority.
     """
-    return origins.IDP if claims.get("provider") == origins.IDP else origins.WEB
+    if claims.get("provider") == origins.IDP:
+        return origins.IDP
+    return origins.CLI if claims.get("client") == "cli" else origins.WEB
 
 
 def _schedule_parts(claims: dict, runat_iso: str) -> tuple[str, str]:
@@ -240,6 +246,10 @@ _REJECTION_HTTP = {
     "needs_confirmation": (409, "confirmation_required"),
     # Asked for an unmasked result without super-admin standing.
     "not_super_admin": (403, "forbidden"),
+    # A Jr DBA asked for one in a session that the person did not open.
+    "unmasked_own_session": (403, "unmasked_own_session"),
+    # A Jr DBA's statement changes a login that QueryHub uses.
+    "shared_login": (403, "forbidden"),
     # Chose where the query runs without super-admin standing, and the three
     # ways a chosen replica cannot be one: the statement writes, the replica is
     # not one of this connection's enabled replicas, or there are several and
@@ -389,6 +399,8 @@ def submit_query(body: QueryIn, request: Request,
         result_to_slack=_result_to_slack(claims, body.resultToSlack),
         default_schema=body.defaultSchema,
         session_key=body.sessionKey,
+        sso=deps.signed_in_with_sso(claims),
+        own_session=deps.own_session(claims),
     )
     if isinstance(prep, core_submit.Rejection):
         _record_refusal(claims, "web", t.id, body.databaseId, body.sql, prep)
@@ -617,7 +629,7 @@ def submit_batch(body: BatchIn, request: Request,
                  claims: dict = Depends(deps.current_user)):
     deps.require_whitelisted(claims)
     deps.block_if_password_change_required(claims)
-    from .. import auto_approve, bundles, executor, teams
+    from .. import auto_approve, bundles, executor, jr_dba, teams
     uid = claims["sub"]
     name = claims.get("name") or uid
     client_ip, user_agent = _client_ctx(request)
@@ -775,13 +787,15 @@ def submit_batch(body: BatchIn, request: Request,
                                    "tier": p.required_mode}
             cur.execute(
                 "UPDATE requests SET status = %s, decided_by_slack_id = %s, "
-                " decided_by_name = %s, decision_reason = %s, decided_at = NOW() "
+                " decided_by_name = %s, decision_reason = %s, decided_at = NOW(), "
+                " jr_basis = %s "
                 "WHERE id = %s "
                 "RETURNING id, requester_slack_id, requester_name, target_server_id, "
                 "          database_name, query, wants_result, justification, status, "
                 "          scheduled_for, decided_by_slack_id, decided_by_name, "
-                "          bundle_id, position",
-                (new_status, decided_by, decided_name, decided_name, row["id"]))
+                "          bundle_id, position, jr_basis",
+                (new_status, decided_by, decided_name, decided_name,
+                 jr_dba.stored_basis(grant), row["id"]))
             fresh = cur.fetchone()
             if fresh is not None:
                 for k, v in fresh.items():
@@ -887,9 +901,16 @@ def classify_query(body: ClassifyIn, claims: dict = Depends(deps.current_user)):
     unrestricted = admins.is_super_admin(uid)
     # The editor sends every run of a super-admin with the key of its tab, so
     # the answer here is the one for a run in that session (tab_session.py).
-    safety = query_safety.analyze(sql, engine=t.engine,
-                                  unrestricted=unrestricted,
-                                  session=unrestricted)
+    from .. import emergency, jr_dba
+    jr = not unrestricted and jr_dba.is_jr(uid)
+    if jr:
+        safety, _ = jr_dba.analyze(sql, engine=t.engine, free=jr_dba.is_free(t))
+        if not safety.blocked and jr_dba.touches_login(sql, jr_dba.login_names(t.id)):
+            safety.blockers.append(jr_dba.LOGIN_MESSAGE)    # as submit does
+    else:
+        safety = query_safety.analyze(sql, engine=t.engine,
+                                      unrestricted=unrestricted,
+                                      session=unrestricted)
     required = safety.main_tier or "ro"
 
     # Does the user's grant on THIS database reach the required tier? This is
@@ -899,6 +920,7 @@ def classify_query(body: ClassifyIn, claims: dict = Depends(deps.current_user)):
     exceeds = rank.get(required, 3) > rank.get(current_mode or "", 0)
 
     will_auto = False
+    note = None
     if not safety.blocked and not exceeds:
         if unrestricted:
             will_auto = True
@@ -908,9 +930,14 @@ def classify_query(body: ClassifyIn, claims: dict = Depends(deps.current_user)):
             # or a waiver holder.
             from .. import auto_approve
             will_auto = auto_approve.decision(uid, required, t, database) is not None
+            if jr and not will_auto:
+                will_auto, note = emergency.preview(
+                    uid, sql, tier=required, sso=deps.signed_in_with_sso(claims),
+                    origin=_origin_for(claims), target=t, database=database)
 
     return {
         "tier": required.upper(),
+        "database": database,
         "statements": len(safety.statements or []),
         "blocked": bool(safety.blocked),
         "blockers": list(safety.blockers or []),
@@ -923,6 +950,10 @@ def classify_query(body: ClassifyIn, claims: dict = Depends(deps.current_user)):
                         or "").upper() or None,
         "tierExceedsGrant": exceeds,
         "willAutoApprove": will_auto,
+        # Why an open emergency session does not cover this text, or null.
+        "note": note,
+        # A server where a Jr DBA needs no approval.
+        "freeServer": bool(jr and jr_dba.is_free(t)),
         # Whether the submit path will demand a justification, answered exactly
         # as core_submit answers it — this endpoint exists so the editor never
         # has to guess, and it was guessing wrong in two directions: it said
@@ -1537,7 +1568,7 @@ def _own_bundle(bundle_id: int, uid: str) -> dict:
     return b
 
 
-def _bundle_sources(bundle_id: int, uid: str, statement: int) -> tuple[list[dict], list[dict]]:
+def _bundle_sources(bundle_id: int, claims: dict, statement: int) -> tuple[list[dict], list[dict]]:
     """The items of a bundle that have a stored table, in position order.
 
     Returns (sources, left_out). A source is one item with its server alias,
@@ -1546,9 +1577,11 @@ def _bundle_sources(bundle_id: int, uid: str, statement: int) -> tuple[list[dict
     expired. A failed item is in neither list: the page lists failures."""
     rows = db.fetch_all(
         "SELECT id, position, target_server_id, database_name, status, "
-        "       csv_file_path, row_count "
+        "       csv_file_path, row_count, unmasked "
         "FROM requests WHERE bundle_id = %s AND requester_slack_id = %s "
-        "ORDER BY position, id", (bundle_id, uid))
+        "ORDER BY position, id", (bundle_id, claims["sub"]))
+    for r in rows:
+        _require_unmasked_session(r, claims)
     csv.field_size_limit(cfg.get_int("csv_size_mb_ceiling", 100) * 1024 * 1024)
     sources: list[dict] = []
     left_out: list[dict] = []
@@ -1652,7 +1685,7 @@ def bundle_results(bundle_id: int, offset: int = 0, limit: int = 500, statement:
     statement = max(1, int(statement))
     offset = max(0, int(offset))
     limit = max(1, min(int(limit), 2000))
-    sources, left_out = _bundle_sources(bundle_id, uid, statement)
+    sources, left_out = _bundle_sources(bundle_id, claims, statement)
     cols, union, differ = _bundle_columns(sources)
     rows = [dict(zip(cols, cells)) for cells in
             _bundle_rows(sources, union, statement, skip=offset, limit=limit)]
@@ -1751,7 +1784,7 @@ def bundle_results_file(bundle_id: int, ext: str,
         shape = "combined"
     if fmt not in _BUNDLE_FORMATS:
         raise deps._error(404, "not_found", "No such format.")
-    sources, _left_out = _bundle_sources(bundle_id, uid, statement)
+    sources, _left_out = _bundle_sources(bundle_id, claims, statement)
     if not sources:
         raise deps._error(409, "conflict", "No database of this run returned a table.")
     out_ext, media = _BUNDLE_FORMATS[fmt]
@@ -1866,7 +1899,24 @@ def query_seen(request_id: int, claims: dict = Depends(deps.current_user)):
 
 # ---- results -------------------------------------------------------------------
 
-def _result_file(row: dict) -> Path:
+def _require_unmasked_session(row: dict, claims: dict) -> None:
+    """The rows of an unmasked result open only in a session that the person
+    opened (`deps.own_session`): with SSO or Slack, or with a password in the
+    browser. The panel and a `qh` session with a password get a 403 for them.
+    A super-admin reads them in any browser session, as before.
+
+    `requests.unmasked` is asked first: nothing runs unmasked without it."""
+    if (not row.get("unmasked") or deps.own_session(claims)
+            or not _ran_unmasked(row["id"])
+            or (claims.get("client") != "cli" and admins.is_super_admin(claims["sub"]))):
+        return
+    raise deps._error(403, "unmasked_own_session",
+                      "This result has unmasked data. Open it in QueryHub in the "
+                      "browser.")
+
+
+def _result_file(row: dict, claims: dict) -> Path:
+    _require_unmasked_session(row, claims)
     path = row.get("csv_file_path")
     if not path:
         raise deps._error(404, "not_found", "This query has no stored result.")
@@ -2259,7 +2309,7 @@ def query_result(request_id: int, statement: int = 1,
                 "message": f"{n if n is not None else '?'} row(s) affected.",
                 "runMs": mapping.run_ms(row)}
 
-    p = _result_file(row)
+    p = _result_file(row, claims)
     members = _statement_members(p)
 
     # A single result cell can exceed csv's default 128 KB field limit
@@ -2356,7 +2406,7 @@ def query_rows(request_id: int, offset: int = 0, limit: int = 100,
     row = _own_request(request_id, claims["sub"])
     if row["status"] != "completed" or not row.get("csv_file_path"):
         raise deps._error(409, "conflict", "This result has no table to page.")
-    p = _result_file(row)
+    p = _result_file(row, claims)
     offset = max(0, int(offset))
     limit = max(1, min(int(limit), 2000))
     csv.field_size_limit(cfg.get_int("csv_size_mb_ceiling", 100) * 1024 * 1024)
@@ -2402,7 +2452,7 @@ def query_result_csv(request_id: int, statement: int | None = None, bom: int = 0
     row = _own_request(request_id, claims["sub"])
     if row["status"] != "completed":
         raise deps._error(409, "conflict", "The result is not ready.")
-    p = _result_file(row)
+    p = _result_file(row, claims)
 
     if statement is not None and p.suffix.lower() == ".zip":
         # Stream the one member as CSV. Written to a temp file rather than held
@@ -2506,7 +2556,7 @@ def _export_response(request_id: int, statement: int | None, claims: dict,
     row = _own_request(request_id, claims["sub"])
     if row["status"] != "completed":
         raise deps._error(409, "conflict", "The result is not ready.")
-    p = _result_file(row)
+    p = _result_file(row, claims)
     if p.suffix.lower() == ".zip" and statement is None:
         raise deps._error(
             409, "conflict",
@@ -2585,7 +2635,7 @@ def query_result_xlsx(request_id: int, statement: int | None = None,
     row = _own_request(request_id, claims["sub"])
     if row["status"] != "completed":
         raise deps._error(409, "conflict", "The result is not ready.")
-    p = _result_file(row)
+    p = _result_file(row, claims)
     xlsx_media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
     audit_mod.log(request_id, claims["sub"], claims.get("name"),
                   "web_result_downloaded", {"format": "xlsx", "file": p.name,

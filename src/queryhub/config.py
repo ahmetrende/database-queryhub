@@ -200,6 +200,50 @@ def target_tls_rule(host: str | None) -> bool | None:
     return None
 
 
+#: The words libpq 16 reads in `require_auth`, strongest first.
+REQUIRE_AUTH_METHODS = ("scram-sha-256", "md5", "password", "gss", "sspi", "none")
+#: `require_auth` came with libpq 16. An older library refuses the option.
+REQUIRE_AUTH_MIN_LIBPQ = 160000
+
+
+def clean_require_auth(raw: str | None) -> str:
+    """`raw` in the one form libpq reads: lower case, with no space."""
+    return re.sub(r"\s+", "", raw or "").lower()
+
+
+def require_auth_problem(value: str | None) -> str | None:
+    """Why libpq refuses this `target_require_auth` value, or None.
+
+    libpq refuses the connection, not only the option. So a bad value stops
+    every PostgreSQL target. Each rule here was measured on libpq 18: an
+    unknown word, an empty item, a word that is given twice, and a list that
+    mixes `!` items with plain items all fail before the first packet."""
+    value = clean_require_auth(value)
+    if not value:
+        return None
+    items = value.split(",")
+    names = [i[1:] if i.startswith("!") else i for i in items]
+    bad = [n or "(empty)" for n in names if n not in REQUIRE_AUTH_METHODS]
+    if bad:
+        return (f"target_require_auth: libpq does not know {', '.join(bad)}. "
+                f"Use {', '.join(REQUIRE_AUTH_METHODS)}.")
+    if len(frozenset(names)) != len(names):
+        return "target_require_auth: give each method one time."
+    if any(i.startswith("!") for i in items) and not all(
+            i.startswith("!") for i in items):
+        return ("target_require_auth: put ! before every method or before "
+                "none. libpq refuses a list that mixes the two.")
+    try:
+        import psycopg
+        libpq = psycopg.pq.version()
+    except Exception:
+        return None
+    if libpq < REQUIRE_AUTH_MIN_LIBPQ:
+        return ("target_require_auth needs libpq 16 or later. This host has "
+                f"libpq {libpq // 10000}.")
+    return None
+
+
 def target_ssl_kwargs(host: str | None = None) -> dict:
     """psycopg SSL connect kwargs for a connection to a *target* database.
 
@@ -224,6 +268,13 @@ def target_ssl_kwargs(host: str | None = None) -> dict:
     The CA file is passed only with a verifying mode. libpq treats `require`
     plus a root file as verify-ca, so handing one cloud's bundle to a server
     that runs `require` would fail every connection to it.
+
+    `target_require_auth` (default empty) is libpq's `require_auth`, for every
+    PostgreSQL target. Without it, libpq sends the password in clear text to
+    any server that asks for it. `require` does not check who answered, so a
+    false server on the address of a target gets the password. With
+    `scram-sha-256` or `!password,!md5` libpq ends the connection first.
+
     Returns only the keys that are set, so it spreads cleanly into connect()."""
     mode = (get_setting("target_ssl_mode", "require") or "require").strip()
     rule = target_tls_rule(host)
@@ -235,4 +286,7 @@ def target_ssl_kwargs(host: str | None = None) -> dict:
     rootcert = (get_setting("target_ssl_rootcert", "") or "").strip()
     if rootcert and mode in _VERIFYING_MODES:
         kwargs["sslrootcert"] = rootcert
+    require_auth = clean_require_auth(get_setting("target_require_auth", ""))
+    if require_auth:
+        kwargs["require_auth"] = require_auth
     return kwargs

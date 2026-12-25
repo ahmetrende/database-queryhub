@@ -4,13 +4,15 @@ employment check used at the dangerous moments."""
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta, timezone
 
 from fastapi import Depends, HTTPException, Request
 from starlette.requests import HTTPConnection
 
-from .. import admins, db, requesters
+from .. import admins, audit, db, requesters
 from .. import config as cfg
 from . import idp_assertion, sessions
+from .. import slack_client
 
 log = logging.getLogger(__name__)
 
@@ -330,14 +332,13 @@ def slack_employment(principal_id: str) -> str:
     if not cfg.ENV.slack_enabled:
         return "active"
     try:
-        from slack_sdk import WebClient
         from slack_sdk.errors import SlackApiError
     except ImportError:
         log.error("SLACK_BOT_TOKEN is set but slack_sdk is not installed; "
                   "employment cannot be checked")
         return "unknown"
     try:
-        info = WebClient(token=cfg.ENV.slack_bot_token, timeout=5).users_info(
+        info = slack_client.make(token=cfg.ENV.slack_bot_token, timeout=5).users_info(
             user=principal_id)
     except SlackApiError as e:
         code = (getattr(e, "response", None) or {}).get("error")
@@ -373,19 +374,115 @@ def _vouched_recently(principal_id: str) -> bool:
         return False
 
 
+# The end of a Slack outage that the operator declared. While it lies ahead,
+# "Slack cannot answer" passes on the QueryHub row alone.
+OUTAGE_UNTIL_KEY = "web_employment_outage_until"
+# An end time further ahead than this is not used. A forgotten value cannot
+# keep the check off for weeks.
+OUTAGE_MAX_HOURS = 72
+
+
+def parse_outage_until(raw: str | None) -> datetime | None:
+    """The end time in `raw`, or None when `raw` is empty or not usable.
+
+    The value is ISO 8601 with a UTC offset, such as `2026-12-23T20:00+03:00`.
+    A time with no offset is refused: the reader cannot know its zone."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        until = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return until if until.tzinfo is not None else None
+
+
+def outage_until_usable(until: datetime | None) -> bool:
+    """True while `until` lies ahead, and at most `OUTAGE_MAX_HOURS` ahead."""
+    if until is None:
+        return False
+    now = datetime.now(timezone.utc)
+    return now < until <= now + timedelta(hours=OUTAGE_MAX_HOURS)
+
+
+def outage_pass() -> bool:
+    """True while the operator has declared a Slack outage that has not ended.
+
+    It applies only when Slack cannot answer. An answer of "gone" still
+    refuses, and an answer of "active" needs no pass. The enabled requester or
+    admin row is then the whole check, as it is with no Slack workspace."""
+    try:
+        raw = cfg.get_setting(OUTAGE_UNTIL_KEY, "")
+    except Exception:  # noqa: BLE001 -- no setting, no pass
+        log.warning("could not read %s", OUTAGE_UNTIL_KEY, exc_info=True)
+        return False
+    until = parse_outage_until(raw)
+    if (raw or "").strip() and until is None:
+        log.warning("%s holds a value that is not a time with an offset; it is ignored",
+                    OUTAGE_UNTIL_KEY)
+    return outage_until_usable(until)
+
+
+def outage_pass_for_write(principal_id: str, what: str) -> bool:
+    """`outage_pass()` for a write, with an audit row for each pass.
+
+    The row is the record of which writes went out with no Slack answer. If
+    the row cannot be written, there is no pass."""
+    if not outage_pass():
+        return False
+    try:
+        audit.log(None, principal_id, None, "employment_outage_pass",
+                  {"what": what, "until": cfg.get_setting(OUTAGE_UNTIL_KEY, "")})
+    except Exception:  # noqa: BLE001 -- no record, no pass
+        log.warning("could not record the outage pass for %s", principal_id, exc_info=True)
+        return False
+    log.warning("%s for %s passed with no Slack answer (%s)", what, principal_id,
+                OUTAGE_UNTIL_KEY)
+    return True
+
+
 def employment_verdict(principal_id: str) -> str:
     """The AUTH.md 'dangerous moment' check at sign-in and refresh, whichever
     provider did the login: "active", "gone", or "unconfirmed".
 
     When Slack cannot answer, the person passes only if Slack called them
-    active within `web_employment_grace_hours`. A transport error used to pass
+    active within `web_employment_grace_hours`, or while the operator has
+    declared a Slack outage (`outage_pass`). A transport error used to pass
     everyone, so during a Slack outage an offboarded person whose rows had not
     been removed yet kept refreshing, for as long as the outage lasted. A write
     asks `slack_employment` itself and does not accept an old answer."""
     state = slack_employment(principal_id)
     if state == "unknown":
-        return "active" if _vouched_recently(principal_id) else "unconfirmed"
+        if _vouched_recently(principal_id):
+            return "active"
+        if outage_pass():
+            log.warning("sign-in or refresh for %s passed with no Slack answer (%s)",
+                        principal_id, OUTAGE_UNTIL_KEY)
+            return "active"
+        return "unconfirmed"
     return state
+
+
+def signed_in_with_sso(claims: dict) -> bool:
+    """True when a person signed in through a browser redirect, and not with a
+    password that a program can send. An emergency session of a Jr DBA opens
+    only in such a session (emergency.py)."""
+    # The panel (`idp`) calls for the person, so it is not such a session.
+    return claims.get("provider") not in (None, "", "local", "idp")
+
+
+def own_session(claims: dict) -> bool:
+    """True when the person signed in to QueryHub: with SSO or with Slack, or
+    with a password in the browser. The rows of a Jr DBA's unmasked result go
+    only to such a session (jr_dba.py).
+
+    False for the panel (`idp`), which calls for the person. False for a `qh`
+    session with a password too: a program holds that password, and a model
+    can read along."""
+    provider = claims.get("provider")
+    if provider in (None, "", "idp"):
+        return False
+    return provider != "local" or claims.get("client") != "cli"
 
 
 def employment_checked(claims: dict) -> bool:

@@ -25,8 +25,9 @@ import json
 import logging
 import re
 
-from . import admins, db, grants, requesters, targets, teams
+from . import admins, db, grants, local_users, requesters, targets, teams
 from . import config as cfg
+from . import slack_client
 
 log = logging.getLogger(__name__)
 
@@ -218,6 +219,11 @@ def check_subject(subject: str) -> None:
         raise Refused(403, "needs_human",
                       "Refused: this person is disabled in QueryHub. A person "
                       "decides in the QueryHub UI.")
+    from . import jr_dba
+    if jr_dba.is_jr(subject):
+        raise Refused(403, "needs_human",
+                      "Refused: this person is a Jr DBA. Only a super-admin "
+                      "changes their access, in the QueryHub UI.")
 
 
 def approver_in_scope(on_behalf_of: str, *, tier: str, target_id: int,
@@ -459,11 +465,10 @@ def slack_account(user_id: str) -> dict:
         raise invalid
     try:
         from slack_sdk.errors import SlackApiError
-        from slack_sdk.web import WebClient
     except ImportError:
         raise Refused(502, "upstream", "Refused: Slack is not reachable.")
     try:
-        client = WebClient(token=cfg.ENV.slack_bot_token, timeout=10)
+        client = slack_client.make(token=cfg.ENV.slack_bot_token, timeout=10)
         user = client.users_info(user=user_id)["user"] or {}
     except SlackApiError as e:
         resp = getattr(e, "response", None)
@@ -536,12 +541,11 @@ def approver_message(service: str, what: str, request_ref: str) -> str:
 
 def send_dm(user_id: str, text: str) -> None:
     """Best effort. A failed DM never undoes a committed change."""
-    if not getattr(cfg.ENV, "slack_enabled", True):
+    if not getattr(cfg.ENV, "slack_enabled", True) or not local_users.has_slack(user_id):
         return
     try:
-        from slack_sdk.web import WebClient
 
-        client = WebClient(token=cfg.ENV.slack_bot_token)
+        client = slack_client.make(token=cfg.ENV.slack_bot_token)
         opened = client.conversations_open(users=user_id)
         client.chat_postMessage(channel=opened["channel"]["id"], text=text)
     except Exception:

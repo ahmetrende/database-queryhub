@@ -512,7 +512,7 @@ function EffectiveAccessView({ st, user }) {
       <aside className="qh-eff-pick">
         <div className="qh-eff-pick-top">
           <div className="qh-aview-title">Effective access</div>
-          <div className="qh-aview-sub">{full ? 'What a person or a team can actually reach, and why.' : 'What a person can actually reach, and why. Pick someone from the queue, or enter a Slack id.'}</div>
+          <div className="qh-aview-sub">{full ? 'What a person or a team can reach, and why.' : 'What a person can reach, and why. Pick someone from the queue, or enter a Slack id.'}</div>
           {full && <div className="qh-seg qh-seg-sm qh-eff-kind">
             <button className={'qh-seg-opt' + (kind === 'person' ? ' is-active' : '')} onClick={() => setKind('person')}>People · {people.length}</button>
             <button className={'qh-seg-opt' + (kind === 'team' ? ' is-active' : '')} onClick={() => setKind('team')}>Teams · {teams.length}</button>

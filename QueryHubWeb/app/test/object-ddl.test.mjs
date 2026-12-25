@@ -89,5 +89,5 @@ test('the tree menu, the app and the API are wired', () => {
   assert.match(app, /as the server stores it\./);
   assert.match(web('qh-api.jsx'), /'\/ddl\?name=' \+ encodeURIComponent\(name\)/);
   assert.match(web('qh-api-mock.jsx'), /\n  objectDdl: \(conn, dbn, name\) =>/);
-  assert.match(web('qh-editor.jsx'), /\['⇧ \+ ⌥ \/ Alt \+ D', 'CREATE script of the object at the caret'\]/);
+  assert.match(web('qh-editor.jsx'), /\['⇧ \+ ⌥ \/ Alt \+ D', 'Open the CREATE script of the object at the caret'\]/);
 });

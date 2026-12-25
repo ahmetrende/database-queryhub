@@ -290,8 +290,8 @@ test('the app gives the editor the same read as Script as CREATE', () => {
   assert.match(app, /onScriptCreate=\{scriptCreateHere\} onFetchDdl=\{fetchDdlHere\}/);
   assert.match(app, /const fetchDdlHere = \(name\) => \{[\s\S]{0,300}?return qhApi\.objectDdl\(c\.id, db\.id, name\);/);
   const src = web('qh-editor.jsx');
-  assert.match(src, /\['Tab after ALTER TABLE t', 'Template to add a column'\]/);
-  assert.match(src, /\['Tab after ALTER VIEW, FUNCTION or PROCEDURE name', 'Current definition, ready to edit'\]/);
+  assert.match(src, /\['Tab after ALTER TABLE t', 'Write a template to add a column'\]/);
+  assert.match(src, /\['Tab after ALTER VIEW, FUNCTION or PROCEDURE name', 'Write the current definition, ready to edit'\]/);
   assert.equal((src.match(/if \(tp\.kind === 'script'\) fetchAlter\(e\.target, tp\);/g) || []).length, 2, 'both editor copies');
   assert.equal((src.match(/const fetchAlter = \(ta, tp\) =>/g) || []).length, 2);
 });

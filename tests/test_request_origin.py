@@ -36,7 +36,7 @@ def test_the_idp_value_is_named_before_anything_writes_it():
 def test_an_unknown_origin_never_renders_as_slack():
     # The whole point. A surface nobody taught this module about shows as
     # itself — visibly unfamiliar — rather than as one of the first two.
-    assert origins.label("cli") == "cli"
+    assert origins.label("pager") == "pager"
     assert origins.label("IDP") == "IdP"          # case-folded
 
 

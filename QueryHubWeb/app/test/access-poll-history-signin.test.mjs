@@ -57,7 +57,7 @@ test('a sent request shows its id in the dialog, which stays open', opts, async 
   await fillAndSend(ui);
   const ok = ui.doc.querySelector('.qh-req-ok');
   assert.ok(ok, 'the outcome is in the dialog');
-  assert.match(ok.textContent, /You sent request er_42\. You get a DM when a DBA decides\./);
+  assert.match(ok.textContent, /You sent request er_42\. You get a message when a DBA decides\./);
   assert.equal(ui.closed(), 0, 'the dialog is still open');
   const close = [...ui.doc.querySelectorAll('.qh-modal-foot button')].find(b => b.textContent === 'Close');
   ui.click(close);

@@ -36,6 +36,17 @@ def is_local_identity(identity: str) -> bool:
     return (identity or "").startswith(LOCAL_PREFIX)
 
 
+def has_slack(identity: str | None) -> bool:
+    """True when Slack can open a DM to this principal. A local account has no
+    Slack user: Slack answers `user_not_found`, on every message."""
+    return bool(identity) and not is_local_identity(identity or "")
+
+
+def with_slack(people: list[dict]) -> list[dict]:
+    """The rows of `people` (each with `slack_user_id`) that Slack can DM."""
+    return [p for p in people if has_slack(p.get("slack_user_id"))]
+
+
 def username_of(identity: str) -> str | None:
     """Inverse of to_identity: local:<username> -> username (else None)."""
     if not is_local_identity(identity):

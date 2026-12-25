@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { bareWindow, loadInto } from './_load.mjs';
 
 const H = loadInto(bareWindow(), 'qh-data.jsx');
-const NO_WHERE = 'UPDATE/DELETE without WHERE — affects every row';
+const NO_WHERE = 'UPDATE or DELETE without WHERE changes every row.';
 const hasHint = (sql) => H.qhRiskHints(sql, H.qhClassify(sql)).some((h) => h.text === NO_WHERE);
 
 test('a write with its own WHERE gets no hint', () => {

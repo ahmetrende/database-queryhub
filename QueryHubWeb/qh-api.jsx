@@ -356,6 +356,14 @@ const qhApi = {
   scheduled:       ()   => qhFetch('/scheduled'),
   cancelScheduledSrv:(id)=> qhFetch('/scheduled/' + encodeURIComponent(id), { method: 'DELETE' }),
 
+  // ---- emergency mode of a Jr DBA (migration 240) ----
+  emergency:       ()     => qhFetch('/emergency'),
+  emergencyOpen:   (reason) => qhFetch('/emergency', { method: 'POST', body: JSON.stringify({ reason }) }),
+  emergencyExtend: (reason) => qhFetch('/emergency/extend', { method: 'POST', body: JSON.stringify({ reason }) }),
+  emergencyClose:  ()     => qhFetch('/emergency/close', { method: 'POST' }),
+  adminEmergency:  ()     => qhFetch('/admin/emergency'),
+  adminEmergencyClose:(id) => qhFetch('/admin/emergency/' + encodeURIComponent(id) + '/close', { method: 'POST' }),
+
   // ---- admin panel ----
   adminQueue:      ()     => qhFetch('/admin/queue'),
   adminDecision:   (id, b)=> qhFetch('/admin/queue/' + id + '/decision', { method: 'POST', body: JSON.stringify(b) }),

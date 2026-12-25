@@ -66,7 +66,8 @@ const connSt = (extra) => ({ endpointReqs: [], connectionRows: CONNS, connection
 
 test('fleet Remove opens an inline row, Keep access closes it, Revoke access removes', opts, async () => {
   const revoked = [];
-  const grants = [{ id: 'f1', subjectType: 'user', subject: 'U0EXAMPLE001', subjectName: 'Jordan Ray', tier: 'ro', autoApprove: true, expiresAt: null, reason: 'Support rota' }];
+  const grants = [{ id: 'f1', subjectType: 'user', subject: 'U0EXAMPLE001', subjectName: 'Jordan Ray', tier: 'ro', autoApprove: false, expiresAt: null, reason: 'Support rota' }];
+  grants.push({ ...grants[0], id: 'w1', autoApprove: true });   // the server keeps the auto-approve in its own row
   const ui = mount('FleetGrantsBlock', (win) => {
     win.qhApi = { adminFleetGrants: () => Promise.resolve({ grants }) };
     win.confirm = () => { throw new Error('window.confirm must not be used'); };
@@ -91,6 +92,10 @@ test('fleet Remove opens an inline row, Keep access closes it, Revoke access rem
   ui.click([...ui.doc.querySelector('.qh-fleet-confirm').querySelectorAll('button')].find(b => b.textContent === 'Revoke access'));
   await ui.flush();
   assert.deepEqual(revoked, [['f1', 'Jordan Ray']]);
+  // The auto-approve row alone: the access stays.
+  ui.click(ui.all('.qh-fleet-row .qh-revoke')[1]);
+  assert.match(ui.doc.querySelector('.qh-fleet-confirm').textContent, /^A DBA reviews the reads of Jordan Ray again\. Access does not change\./);
+  assert.ok([...ui.all('.qh-fleet-confirm button')].some(b => b.textContent === 'Revoke auto-approve'));
 });
 
 // ---------- the word for no end ----------

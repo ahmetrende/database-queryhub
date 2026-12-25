@@ -122,6 +122,8 @@ def mint_access(identity: dict[str, Any], session_id: int) -> str:
             "email": identity.get("email"),
             "avatar": identity.get("avatar"),
             "provider": identity.get("provider", "slack"),
+            # "cli" for a sign-in from the qh command. Absent for the page.
+            **({"client": identity["client"]} if identity.get("client") else {}),
             "iat": now,
             "exp": now + timedelta(minutes=access_ttl_minutes()),
         },
@@ -146,16 +148,18 @@ def _hash(token: str) -> str:
 
 def create_session(principal_id: str, *, provider: str,
                    user_agent: str | None,
-                   avatar_url: str | None = None) -> tuple[int, str]:
+                   avatar_url: str | None = None,
+                   client: str | None = None) -> tuple[int, str]:
     """New login → one web_sessions row. Returns (session_id, refresh_token)."""
     token = pysecrets.token_urlsafe(48)
     row = db.insert_returning(
         "INSERT INTO web_sessions "
-        " (slack_user_id, refresh_hash, auth_provider, user_agent, avatar_url, expires_at) "
-        "VALUES (%s, %s, %s, %s, %s, NOW() + make_interval(hours => %s)) "
+        " (slack_user_id, refresh_hash, auth_provider, user_agent, avatar_url, client, "
+        "  expires_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, NOW() + make_interval(hours => %s)) "
         "RETURNING id",
         (principal_id, _hash(token), provider, (user_agent or "")[:300],
-         avatar_url, refresh_ttl_hours()),
+         avatar_url, client, refresh_ttl_hours()),
     )
     return row["id"], token
 
@@ -212,7 +216,7 @@ def rotate_refresh(refresh_token: str) -> dict[str, Any] | None:
             "UPDATE web_sessions "
             "   SET refresh_hash = %s, prev_refresh_hash = %s, last_refresh_at = NOW() "
             " WHERE refresh_hash = %s AND revoked_at IS NULL AND expires_at > NOW() "
-            "RETURNING id, slack_user_id, auth_provider, avatar_url",
+            "RETURNING id, slack_user_id, auth_provider, avatar_url, client",
             (_hash(new_token), old_hash, old_hash),
         )
         row = cur.fetchone()
@@ -238,7 +242,7 @@ def rotate_refresh(refresh_token: str) -> dict[str, Any] | None:
                 " WHERE prev_refresh_hash = %s AND revoked_at IS NULL "
                 "   AND expires_at > NOW() "
                 "   AND last_refresh_at > NOW() - make_interval(secs => %s) "
-                "RETURNING id, slack_user_id, auth_provider, avatar_url",
+                "RETURNING id, slack_user_id, auth_provider, avatar_url, client",
                 (_hash(new_token), old_hash, old_hash, grace),
             )
             row = cur.fetchone()

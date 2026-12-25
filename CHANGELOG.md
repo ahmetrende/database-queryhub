@@ -11,6 +11,27 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Upgrading
 
+- **Run the `pip install` of your host install again.** The lower bounds of
+  `cryptography`, `sqlparse`, `PyJWT`, `certifi`, `urllib3` and
+  `opentelemetry-api` are now the first versions with no open advisory. A host
+  that installed from the old ranges keeps the old versions until you do this.
+  The container image gets the versions from `docker/requirements.lock`.
+- **`query_to_xml` and similar functions are refused on PostgreSQL**, except for a
+  super-admin. They run a text as SQL, and QueryHub cannot check that text.
+- **Apply migration 243 before you restart.** It adds the setting
+  `target_require_auth`, empty. Empty changes nothing. With `scram-sha-256` or
+  `!password,!md5`, QueryHub ends a PostgreSQL target connection when the server
+  asks for the password in clear text. See `docs/OPERATIONS.md`, "Target TLS",
+  step 6.
+- **Apply migration 241 before you restart.** It adds the setting
+  `emergency_notice_channel`, empty. Empty changes nothing.
+- **Apply migration 240 before you restart.** It adds the Jr DBA level, the free
+  servers, emergency mode and the mark of a `qh` sign-in. Nobody has the level and
+  emergency mode is off, so nothing changes until an operator turns it on. See
+  `docs/OPERATIONS.md`, section 38. Restart both `queryhub` and `queryhub-web`.
+- **Apply migration 239 before you restart.** It adds the setting
+  `web_employment_outage_until`, empty. Empty changes nothing. Restart both `queryhub`
+  and `queryhub-web`.
 - **Apply migration 234 before you restart.** It adds `requests.db_started_at`,
   `db_finished_at` and `db_error`. Older requests keep NULL and show no execution time.
   Restart both `queryhub` and `queryhub-web`: each process runs queries and writes the
@@ -57,6 +78,49 @@ frontend and the endpoints it calls are explicitly outside it.
   is off on every install, so a deploy never opens the door.
 
 ### Changed
+
+- **The operator can declare a Slack outage.** Write an end time in
+  `web_employment_outage_until`, for example `2026-12-23T20:00+03:00`. Until that time, a
+  web sign-in, a refresh and an RW/DDL submit pass when Slack cannot answer. The enabled
+  requester or admin row is then the whole check. An answer of "gone" still refuses. Each
+  submit that passes writes an `employment_outage_pass` audit row. The setting ends by
+  itself, and a time more than 72 hours ahead is not used. Before, a long outage signed
+  everybody out, and no web write passed.
+
+- **QueryHub continues when Slack is not reachable.** Each Slack call first asks if a
+  connection to Slack opens in 3 seconds. While the answer is no, the call is skipped at
+  once, and the answer is used for 30 seconds. A web submit, an approval in the web UI and
+  a result in the web UI no longer wait for Slack. Before, a host with no route to Slack
+  held one web submit for 4 to 14 minutes. The bot now starts without Slack and connects
+  when Slack answers. Before, the systemd watchdog killed it during the start, again and
+  again. Slack commands, Slack approvals and Slack messages still need Slack. A sign-in
+  still needs a Slack answer from the last `web_employment_grace_hours` hours.
+
+- **A grant on Grants changes on its own line.** Open a person or a team. The Level cell
+  is a menu. The Databases cell opens a database picker. The Ends cell opens the end
+  picks. A pick such as +30 days saves at once and counts from the current
+  end. A new level, "No end date" and giving an ended grant again ask first, in one line.
+  A box on each line picks it for a bulk change: extend all picked grants, or remove them,
+  after one question. A bulk change writes one grant at a time and stops at the first
+  refusal. Bulk extend skips a grant with no end date. "+ Add a connection" replaces
+  "Edit access". The person page shows the same table for their own grants. Some lines stay
+  read-only: a team line on a person, a synced team grant, and a team grant with more
+  than one level.
+  `GET /admin/grants` adds `mixedTier` and `syncedFrom` to each grant.
+
+  | Before | After |
+  |---|---|
+  | ![An open person on Grants with an Edit access button above the table.](docs/whatsnew/grants-inline-edit-before.png) | ![An open person on Grants: a level menu, picked lines and the end date picks under a line.](docs/whatsnew/grants-inline-edit-after.png) |
+
+- **The grants of one person on Grants are a standard table.** Open a person or a team to
+  see Server, Databases, Level, From and Ends, with a box that finds a server or a
+  database. Each column filters and sorts. The Ends filter offers Ended, Ends in 7 days,
+  Ends in 30 days, Later and No end date. The nearest end comes first, so ended grants
+  always show at the top. A live direct grant with an end has Extend on its line.
+
+  | Before | After |
+  |---|---|
+  | ![An open person on Grants: one line per grant, with no search and no sort.](docs/whatsnew/grants-person-table-before.png) | ![An open person on Grants: a table with a search box, column filters and the ended grant first.](docs/whatsnew/grants-person-table-after.png) |
 
 - **The typing list keeps its order and selects the best match.** The rows keep the
   order of the place you type in, and the typed text only filters them. The row that
@@ -729,6 +793,10 @@ frontend and the endpoints it calls are explicitly outside it.
   database on the server. This covers Slack, the web UI and MCP.
 
 ### Fixed
+
+- **QueryHub sends no Slack DM to a local account.** Slack has no such user, so each
+  admin notice wrote an error for each local admin. An admin who asks a requester with a
+  local account a question now reads that the requester has no Slack.
 
 - **A tab opened from History has the usual name, `DB_NAME (SERVER_NAME)`.** It took the
   first 24 characters of the SQL before, so a script that starts with a comment got a

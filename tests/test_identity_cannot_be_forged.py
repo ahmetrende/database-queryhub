@@ -280,6 +280,12 @@ def test_unrestricted_is_only_ever_set_from_is_super_admin():
     # flagged the correct execution-time call as if it were client input.
     ONLY_THE_CALL = re.compile(
         r"^\s*(?:admins\.)?is_super_admin\([^()]*(?:\([^()]*\))?[^()]*\)\s*$")
+    # The one other source: jr_dba.analyze gives a Jr DBA's work above RO the
+    # wide analysis, so that it can reach a super-admin (migration 240). It is
+    # one literal call in one file. The executor asks for a basis before it
+    # runs such a request. A second call there is an offender.
+    JR_CALL = "wide = query_safety.analyze(sql, engine=engine, unrestricted=True)"
+    jr_calls = 0
     offenders = []
     for path in SRC.rglob("*.py"):
         text = path.read_text()
@@ -296,6 +302,9 @@ def test_unrestricted_is_only_ever_set_from_is_super_admin():
                 continue
             rhs = _rhs_after(line, m.end())
             if re.fullmatch(r"\s*(False|unrestricted)\s*", rhs):
+                continue
+            if path.name == "jr_dba.py" and line.strip() == JR_CALL and not jr_calls:
+                jr_calls += 1
                 continue
             if not ONLY_THE_CALL.match(rhs):
                 offenders.append(f"{path.relative_to(SRC)}:{i}: {line.strip()}")

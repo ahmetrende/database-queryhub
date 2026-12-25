@@ -32,7 +32,7 @@ const QH_ADMIN_SECTIONS = ['inbox', 'kill', 'effective', 'grants', 'auto', 'scop
 // say where the request came from. The value is rendered as itself now; an
 // unstyled chip for an unfamiliar origin is the honest answer, and the base
 // `.qh-origin-chip` rule already covers it.
-const QH_ORIGIN_WHERE = { web: 'the web app', slack: 'Slack', idp: 'the IdP portal' };
+const QH_ORIGIN_WHERE = { web: 'the web app', slack: 'Slack', idp: 'the IdP portal', cli: 'the qh command' };
 function qhOriginKey(o) { return String(o || 'slack').toLowerCase(); }
 function qhOriginWhere(o) {
   const k = qhOriginKey(o);
@@ -518,7 +518,11 @@ function QhQueryDetail({ st, user, cur, items, onDecided }) {
   const stepWhy = aStep ? qhDdlTypeWhy(aStep.targets, aStep.typed) : null;
   const stepOne = !!(aStep && aStep.for === curId && !aStep.bundleId);
 
-  const act = (decision) => {
+  // The requester asks for a result without masking (a Jr DBA). Approve masks
+  // it. The second button is a separate decision of a super-admin.
+  const unmaskAsked = !!(cur && cur.unmaskAsked);
+  const canUnmask = unmaskAsked && qhAdminLevel(user) === 'super';
+  const act = (decision, unmasked) => {
     if (decision === 'approve' && killOn) return;
     // A schema change is never one click: the first Approve opens the step,
     // and the approve goes out only when every target is typed.
@@ -526,7 +530,7 @@ function QhQueryDetail({ st, user, cur, items, onDecided }) {
     if (decision === 'approve' && isSchema && !stepOk) return;
     if ((decision === 'reject' || decision === 'changes') && noteMode !== decision) { setAStep(null); setNoteMode(decision); return; }
     const sendNote = decision === 'approve' ? (stepOne ? aStep.note : '') : note;
-    st.decide(cur.id, decision, actor, String(sendNote || '').trim() || undefined);
+    st.decide(cur.id, decision, actor, String(sendNote || '').trim() || undefined, ...(unmasked ? [true] : []));
     setNote(''); setNoteMode(null); setAStep(null);
     onDecided && onDecided(cur.id);   // hide it now, not when the reload lands
   };
@@ -650,6 +654,12 @@ function QhQueryDetail({ st, user, cur, items, onDecided }) {
               </div>
             )}
 
+            {unmaskAsked && (
+              <div className="qh-adetail-pii qh-adetail-unmask" role="note">
+                <span><b>The requester asks for unmasked data.</b> The normal approve button masks it.{canUnmask ? '' : ' Only a super-admin can approve unmasked data.'}</span>
+              </div>
+            )}
+
             <div className="qh-adetail-sqlwrap">
               <div className="qh-adetail-sqllabel">SQL</div>
               <pre className="qh-adetail-sql"><code dangerouslySetInnerHTML={{ __html: qhHighlight(cur.sql) }} /></pre>
@@ -684,8 +694,13 @@ function QhQueryDetail({ st, user, cur, items, onDecided }) {
               <button className="qh-btn qh-btn-primary" disabled={killOn || (stepOne && !stepOk)}
                       title={killOn ? killSay : stepOne ? stepWhy : null} onClick={() => act('approve')}>
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
-                {stepOne ? 'Confirm schema change' : isSchema ? 'Approve schema change' : 'Approve and run'}
+                {stepOne ? 'Confirm schema change' : isSchema ? 'Approve schema change' : unmaskAsked ? 'Approve with masking' : 'Approve and run'}
               </button>
+              {canUnmask && (
+                <button className="qh-btn qh-btn-ghost qh-approve-unmasked" disabled={killOn || (isSchema && !stepOk)}
+                        title={killOn ? killSay : isSchema && !stepOk ? 'Open the schema change step first.' : 'The requester gets unmasked data.'}
+                        onClick={() => act('approve', true)}>Approve unmasked data</button>
+              )}
               <button className="qh-btn qh-btn-danger" disabled={noteMode === 'reject' && !noteChk.ok}
                       title={noteMode === 'reject' ? noteChk.why : null} onClick={() => act('reject')}>{noteMode === 'reject' ? 'Confirm deny' : 'Deny'}</button>
               <button className="qh-btn qh-btn-ghost" disabled={noteMode === 'changes' && !noteChk.ok}
@@ -835,7 +850,7 @@ function KillView({ st, user, canWrite }) {
   const by = k.by ? qhPersonName(k.by) : null;
   return (
     <div className="qh-apad">
-      <div className="qh-aview-head"><div><div className="qh-aview-title">Kill switch</div><div className="qh-aview-sub">Emergency stop for all query execution on every server. Same as <code>/sql kill</code> in Slack. A DBA or a super-admin can engage it.</div></div></div>
+      <div className="qh-aview-head"><div><div className="qh-aview-title">Kill switch</div><div className="qh-aview-sub">Pauses all queries on every server until someone resumes. Running reads stop. Running writes finish.</div></div></div>
       <div className={'qh-kill-banner ' + (k.enabled ? 'is-paused' : 'is-running')} role="status">
         <span className="qh-kill-banner-dot" aria-hidden="true" />
         <span className="qh-kill-banner-t">{k.enabled ? 'Queries are paused' : 'Queries are running'}</span>
@@ -849,7 +864,7 @@ function KillView({ st, user, canWrite }) {
           <div className="qh-kill-status">{k.enabled ? 'Execution PAUSED' : 'Execution normal'}</div>
           <div className="qh-kill-note">{k.enabled
             ? ('Paused' + (by ? ' by ' + by : '') + (k.at ? ' · ' + qhAgo(k.at) : '') + (k.message ? ' · “' + k.message + '”' : '') + '. QueryHub blocks new submissions. Running reads stop. Running writes and schema changes continue.')
-            : 'All targets accept queries. Approvals and runs continue as usual.'}</div>
+            : 'All targets accept queries. A pause stops new submissions and approvals. Deny and Request changes still work.'}</div>
           {!k.enabled && canWrite && <input className="qh-input qh-kill-msg" value={msg} onChange={(e) => setMsg(e.target.value)} placeholder="Optional reason for developers, for example an incident number" />}
           {said && <div className="qh-kill-said" role="status">{said}</div>}
         </div>
@@ -859,7 +874,7 @@ function KillView({ st, user, canWrite }) {
             </button>
           : <span className="qh-kill-ro">Only a DBA or a super-admin can {k.enabled ? 'release' : 'engage'} it</span>}
       </div>
-      <div className="qh-kill-hint">While engaged: developers see a banner and a disabled Submit, auto-approve is suspended, and scheduled runs hold. Engaging it cancels the running reads. Use it for incidents: a runaway query, a credential leak, a target under load. QueryHub audits every change.</div>
+      <div className="qh-kill-hint">While engaged: developers see a banner and a disabled Submit, auto-approve is suspended, and scheduled runs hold. Engaging it cancels the running reads. Use it for incidents: a runaway query, a credential leak, a target under load. <code>/sql kill</code> in Slack is the same switch. QueryHub audits every change.</div>
       <div className="qh-kill-hist-h">Past pauses</div>
       <KillHistory rows={hist} onRetry={loadHist} people={st.people} />
     </div>

@@ -53,6 +53,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import config as cfg
 from . import db
+from . import slack_client
 
 if TYPE_CHECKING:
     from slack_sdk.web import WebClient
@@ -509,8 +510,7 @@ def _session_main() -> int:
     configure(level=cfg.ENV.log_level)
     client: Any = None
     if cfg.ENV.slack_enabled:
-        from slack_sdk import WebClient
-        client = WebClient(token=cfg.ENV.slack_bot_token)
+        client = slack_client.make(token=cfg.ENV.slack_bot_token)
     db.init_pool()
     from . import executor, tab_session
 
@@ -576,8 +576,7 @@ def main() -> int:
     # None in the vanilla profile: the executor then sends no Slack message.
     client: Any = None
     if cfg.ENV.slack_enabled:
-        from slack_sdk import WebClient
-        client = WebClient(token=cfg.ENV.slack_bot_token)
+        client = slack_client.make(token=cfg.ENV.slack_bot_token)
     db.init_pool()
     try:
         from . import executor

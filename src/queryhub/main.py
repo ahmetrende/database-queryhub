@@ -6,12 +6,13 @@ import os
 import signal
 import sys
 import threading
+import time
 
 from slack_bolt import App
 from slack_bolt.adapter.socket_mode import SocketModeHandler
 
 from . import (auth_events, db, executor, health_server, lifecycle,
-               migration_state, targets, watchdog)
+               migration_state, slack_client, targets, watchdog)
 from .config import ENV
 from .slack_app import handlers, notifications
 
@@ -22,6 +23,32 @@ def _setup_logging() -> None:
     # logging_setup for why that is an env var and not a bot_config key.
     from .logging_setup import configure
     configure(level=ENV.log_level)
+
+
+SLACK_CONNECT_RETRY_SEC = 15.0
+
+
+def _connect(handler, app, first: bool) -> bool:
+    """Open the Socket Mode connection once. False when Slack did not answer:
+    the caller tries again later. The failure is logged in full only the
+    first time, so an outage does not fill the journal."""
+    log = logging.getLogger("queryhub")
+    try:
+        handler.connect()
+    except Exception as e:  # noqa: BLE001 -- any failure means "not connected yet"
+        if first:
+            log.warning("Slack connection failed (%s: %s). The bot runs "
+                        "without Slack and tries again every %.0f s.",
+                        type(e).__name__, e, SLACK_CONNECT_RETRY_SEC)
+        return False
+    log.info("⚡️ Bolt app is running!")
+    try:
+        notifications.dm_all_admins(
+            app.client, ":arrows_counterclockwise: *QueryHub bot* restarted "
+            "and is back online (Slack).")
+    except Exception:
+        log.exception("startup admin DM failed")
+    return True
 
 
 def main() -> int:
@@ -75,7 +102,28 @@ def main() -> int:
     # constructing the App. (The web app runs separately and keeps them.)
     for _oauth_var in ("SLACK_CLIENT_ID", "SLACK_CLIENT_SECRET"):
         os.environ.pop(_oauth_var, None)
-    app = App(token=ENV.slack_bot_token)
+    # Slack is not a dependency of the start (2026-12-23). `App(token=...)`
+    # calls auth.test before it returns. With no route to Slack that call
+    # waited longer than the systemd watchdog allows, and systemd killed the
+    # bot 18 times in a row. The client from `slack_client` fails fast while
+    # Slack is not reachable, and the token check runs here only when Slack
+    # answers. Without it the bot still starts: the scheduler, the
+    # auth-events thread and the executor run, and the Socket Mode connection
+    # opens when Slack is back (the loop at the end of this function).
+    app = App(client=slack_client.make(token=ENV.slack_bot_token),
+              token_verification_enabled=False)
+    if slack_client.reachable():
+        try:
+            app.client.auth_test()
+        except slack_client.SlackUnreachable:
+            pass
+        except Exception:
+            # A bad token is a configuration error: stop, as before.
+            log.exception("Slack refused the bot token (auth.test)")
+            raise
+    else:
+        log.warning("Slack is not reachable at the start. The bot starts "
+                    "without it and connects when Slack answers.")
     handlers.register(app)
 
     # Re-submit any request left 'approved' by a hard crash (the in-memory
@@ -169,17 +217,18 @@ def main() -> int:
     # the main thread free to wait on our own stop event. handler.start()
     # would instead block forever on Bolt's internal event, which close()
     # does not break — the root cause of the slow shutdown.
-    handler.connect()
-    log.info("⚡️ Bolt app is running!")
+    #
+    # The first connect is tried again every SLACK_CONNECT_RETRY_SEC until it
+    # works. A failed connect used to end the process, and systemd started
+    # it again in a loop. After the first connect the SDK reconnects itself.
+    connected = False
+    next_try = 0.0
     try:
-        notifications.dm_all_admins(
-            app.client, ":arrows_counterclockwise: *QueryHub bot* restarted "
-            "and is back online (Slack).")
-    except Exception:
-        log.exception("startup admin DM failed")
-    try:
-        while not stop.wait(timeout=1.0):
-            pass
+        while not stop.is_set():
+            if not connected and time.monotonic() >= next_try:
+                connected = _connect(handler, app, first=next_try == 0.0)
+                next_try = time.monotonic() + SLACK_CONNECT_RETRY_SEC
+            stop.wait(timeout=1.0)
     finally:
         scheduler_stop.set()
         # No "stopping" DM here — fanning out to every admin would add

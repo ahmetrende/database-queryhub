@@ -14,14 +14,18 @@ upstream_only = pytest.mark.skipif(
     not _PATH.exists(), reason="the exporter is upstream-only")
 
 
-def _overlay():
+def _exporter():
     spec = importlib.util.spec_from_file_location("_export_repo", _PATH)
     mod = importlib.util.module_from_spec(spec)
     try:
         spec.loader.exec_module(mod)
     except Exception:  # pragma: no cover - dependency missing in this env
         pytest.skip("the exporter needs its own imports")
-    return mod.whatsnew_overlay
+    return mod
+
+
+def _overlay():
+    return _exporter().whatsnew_overlay
 
 
 @upstream_only
@@ -38,6 +42,39 @@ def test_a_warm_copy_replaces_the_private_copy():
 
 @upstream_only
 def test_a_file_without_a_warm_copy_is_exported_as_it_is():
-    skip, dest = _overlay()(["docs/whatsnew/b-after.png", "README.md"])
+    skip, dest = _overlay()(["docs/whatsnew/README.md", "README.md"])
     assert skip == set()
     assert dest == {}
+
+
+@upstream_only
+def test_an_image_with_no_public_copy_is_named():
+    exp = _exporter()
+    files = [
+        "docs/whatsnew/a-after.png",
+        "docs/whatsnew/oss/a-after.png",
+        "docs/whatsnew/b-after.png",
+        "docs/whatsnew/c.GIF",
+        "docs/whatsnew/README.md",
+        "docs/OPERATIONS.md",
+    ]
+    assert exp.whatsnew_without_copy(files) == [
+        "docs/whatsnew/b-after.png", "docs/whatsnew/c.GIF"]
+
+
+@upstream_only
+def test_every_tracked_image_has_a_public_copy():
+    exp = _exporter()
+    assert exp.whatsnew_without_copy(exp.tracked_files()) == []
+
+
+@upstream_only
+def test_the_export_stops_before_it_touches_the_public_tree(tmp_path, monkeypatch, capsys):
+    exp = _exporter()
+    keep = tmp_path / "keep.txt"
+    keep.write_text("x")
+    monkeypatch.setattr(exp, "DST", tmp_path)
+    monkeypatch.setattr(exp, "tracked_files", lambda: ["docs/whatsnew/b-after.png"])
+    assert exp.main() == 1
+    assert keep.read_text() == "x"
+    assert "docs/whatsnew/b-after.png" in capsys.readouterr().err

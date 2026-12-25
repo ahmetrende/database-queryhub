@@ -475,6 +475,62 @@ the same rule as the gate.
 
 ---
 
+### 3.2 The Jr DBA level
+
+A Jr DBA is a permanent admin with a DDL ceiling and `role_assignment.level =
+'jr_dba'` (migration 240). `src/queryhub/jr_dba.py` holds the rules:
+
+- On a server with `target_servers.free_for_jr` nothing waits. This includes a
+  result without masking.
+- On every other server a read runs at once and is masked. A write waits for a
+  super-admin.
+- The executor checks again when the request starts. It needs the flag, a
+  super-admin approval, an open emergency session or an open power grant. The
+  approver must still be a super-admin. With none of these, the request fails.
+  A waiver never decides.
+- Only a super-admin approves for a Jr DBA. A Jr DBA approves only a masked read
+  of another person.
+- The level works on PostgreSQL. It gives nothing on a super-admin-only server.
+
+**A result without masking.** The Jr DBA asks for it in a session that the
+person opened: with SSO, with Slack, or with a password in the browser
+(`deps.own_session`). The panel and a `qh` session cannot ask. The request needs
+a written reason. A plain approve masks the result. "Approve unmasked data" is
+a separate decision (`unmasked: true` on the decision route). The rows open only
+in a session of the same kind. They never go to Slack.
+
+**A power grant.** A super-admin gives one account a grant with a reason and an
+end time of at most 90 days (`jr_power_grant`, migration 242). While the grant
+is open:
+
+- A production write, a schema change and a result without masking of that
+  account run with no approval. A masked read does not change.
+- Each such run writes a notice in the transaction that claims the request
+  (`run_started`), and one when it ends (`run_finished`). Every super-admin gets
+  them, and the channel in `emergency_notice_channel` gets them too.
+- The holder approves the writes and the schema changes of other people, as a
+  plain admin does. Only a super-admin approves for the holder.
+- The executor holds the grant row when it claims the request. A request of a
+  closed grant does not run.
+
+The grant gives nothing on the control plane and on a super-admin-only server.
+It does not cover a write from the MCP door. It does not change the roles and
+the settings that the person can reach: these stay closed. A close cancels the
+requests of the grant that wait to run.
+
+**Emergency mode.** `POST /api/emergency` opens one hour with a reason of at
+least 20 characters. It needs an SSO session and `emergency_mode_enabled`. It
+covers web requests on PostgreSQL that `emergency_scope.py` allows. The whole
+request waits when one statement is out of scope. It also waits when a statement
+stores a masked column under another name (`masked_copy.py`), because the copy
+would show the real values. One extension of one hour is
+possible. A super-admin closes any session. Each event writes an audit row and
+a Slack notice for every super-admin.
+
+**The `qh` command.** `cli/qh.py` signs in with a local account. The session has
+`client = 'cli'`, so its requests have the origin `cli`. An emergency session
+does not cover them.
+
 ## 4. Refresh = the re-verification checkpoint
 
 When the short access token expires, the client presents its refresh
@@ -490,6 +546,10 @@ POST /api/auth/refresh:
      active within `web_employment_grace_hours` (default 2); otherwise
      revoke, 401. (Local accounts have no external employment system; their
      liveness is the enabled requesters/admins row, re-checked next.)
+     During a Slack outage that the operator declared
+     (`web_employment_outage_until`), no answer passes until the end time.
+     The same holds for a sign-in and for an RW/DDL submit. A submit that
+     passes this way writes an `employment_outage_pass` audit row.
   3. Re-check the whitelist (enabled requester or admin) — access removed
      → revoke, 401.
   4. Mint a fresh short access token.

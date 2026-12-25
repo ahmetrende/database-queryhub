@@ -272,8 +272,8 @@ function useAdminState(pushToast, active, isAdminViewer) {
           : decision === 'reject' ? 'Denied the whole batch. Submitter notified in Slack.'
           : 'Change request for the whole batch sent to the submitter in Slack.'); })
       .catch(e => fail(e, 'Decision failed.'));
-  const decide = (id, decision, actor, note) => {
-    qhApi.adminDecision(id, { decision, note: note || null })
+  const decide = (id, decision, actor, note, unmasked) => {
+    qhApi.adminDecision(id, { decision, note: note || null, ...(unmasked ? { unmasked: true } : null) })
       .then(() => { loadQueue(); loadAudit();
         pushToast && pushToast(decision === 'approve' ? 'Approved — running now. Submitter notified in Slack.'
           : decision === 'reject' ? 'Denied. Submitter notified in Slack.'
@@ -552,8 +552,9 @@ function useAdminState(pushToast, active, isAdminViewer) {
   // rows on one connection at DIFFERENT tiers are refused, never merged:
   // merging took the higher tier for every database and WIDENED the lower
   // ones — the one direction an access screen must never be wrong in.
-  // `opts.untouched` = connections whose rows differ in tier by database: the
-  // editor shows them read-only, and they are neither written nor deleted here.
+  // `opts.untouched` = connections that are neither written nor deleted here:
+  // the ones whose rows differ in tier by database (the editor shows them
+  // read-only), and since 2026-12-22 the ones the admin did not change.
   const setSubjectGrants = (subjectType, subject, targets, opts) => {
     const untouched = new Set((opts && opts.untouched) || []);
     const tierOf = {};
@@ -575,13 +576,15 @@ function useAdminState(pushToast, active, isAdminViewer) {
     const desired = [...byConn.values()];
     const keep = new Set(desired.map(d => d.connectionId));
     const mine = grants.filter(g => g.subjectType === subjectType && g.subject === subject);
+    const gone = mine.filter(g => !keep.has(g.connectionId) && !untouched.has(g.connectionId));
     const jobs = desired.map(d => qhApi.adminAddGrant({ subjectType, subject, connectionId: d.connectionId, databases: d.databases.includes('*') ? null : d.databases, tier: d.tier, expiresAt: d.expiresAt || null }))
-      .concat(mine.filter(g => !keep.has(g.connectionId) && !untouched.has(g.connectionId)).map(g => qhApi.adminDelGrant(g.id)));
+      .concat(gone.map(g => qhApi.adminDelGrant(g.id)));
     Promise.allSettled(jobs).then(rs => {
       loadGrants(); loadAudit();
       const bad = rs.filter(x => x.status === 'rejected').length;
       pushToast && pushToast(bad ? ('Saved with ' + bad + ' error' + (bad === 1 ? '' : 's') + '.')
-        : (desired.length ? ('Access saved · ' + desired.length + ' connection' + (desired.length === 1 ? '' : 's') + '.') : 'All access removed.'));
+        : desired.length ? ('Access saved · ' + desired.length + ' connection' + (desired.length === 1 ? '' : 's') + '.')
+        : untouched.size ? 'Access removed.' : 'All access removed.');
     });
   };
   // Edit a single grant = upsert the new one, then drop the old row if the
@@ -598,11 +601,29 @@ function useAdminState(pushToast, active, isAdminViewer) {
   // Both RETURN their promise and toast only on success: the caller prints a
   // refusal beside the row. A 409 means the grant or the rule ended while the
   // page was open, so the list is read again and shows it as ended.
+  // `quiet` (2026-12-22): a bulk change on the Grants table writes one grant at
+  // a time and says the result once, so it asks for no toast per grant.
   const extendGrant = (id, b) => qhApi.adminExtendGrant(id, { expiresAt: b.expiresAt || null, reason: b.reason || null })
     .then(r => { loadGrants(); loadAudit();
-      pushToast && pushToast(b.expiresAt ? 'Grant end date changed. It now ends ' + qhFmt(b.expiresAt) + '.' : 'Grant end date removed. It stays until someone revokes it.');
+      if (!b.quiet) pushToast && pushToast(b.expiresAt ? 'Grant end date changed. It now ends ' + qhFmt(b.expiresAt) + '.' : 'Grant end date removed. It stays until someone revokes it.');
       return r; })
     .catch(e => { if (e && e.status === 409) loadGrants(); throw e; });
+  // Change one grant in place from the Grants table (2026-12-22): its level,
+  // its databases, or its end when it has ended. POST /admin/grants writes over
+  // the grant of the same subject on the same connection. A person's grant is
+  // one row. A team's grant rows are revoked and written again. `p` names only
+  // what changes. The rest comes from the grant as listed. RETURNS the promise
+  // and throws a refusal: the caller shows it beside the row.
+  const changeGrant = (g, p) => {
+    const dbs0 = p.databases !== undefined ? p.databases : g.databases;
+    const dbs = (dbs0 && dbs0.length && !dbs0.includes('*')) ? dbs0 : null;
+    return qhApi.adminAddGrant({ subjectType: g.subjectType, subject: g.subject, connectionId: g.connectionId, databases: dbs,
+      tier: p.tier || g.tier, expiresAt: p.expiresAt !== undefined ? p.expiresAt : (g.expiresAt || null) })
+      .then(r => { loadGrants(); loadAudit(); if (!p.quiet) pushToast && pushToast(p.say || 'Grant changed.'); return r; });
+  };
+  // Revoke and RETURN the promise, for the bulk Remove: it stops at the first
+  // refusal and names the grant. `revokeGrant` above toasts a refusal itself.
+  const removeGrant = (id) => qhApi.adminDelGrant(id).then(r => { loadGrants(); loadAudit(); return r; });
   const setAutoGrantEnabled = (id, enabled) => qhApi.adminSetAutoGrant(id, !!enabled)
     .then(r => { loadAuto(); loadAudit();
       if (!r || r.changed !== false) pushToast && pushToast(enabled ? 'Auto-approve rule resumed.' : 'Auto-approve rule paused. QueryHub kept the rule.');
@@ -740,7 +761,7 @@ function useAdminState(pushToast, active, isAdminViewer) {
     queue, manualRuns, grants, grantsState, autoGrants, autoMaxDays, autoRequests, scopes, roles, rolesState, rolesEnforced, maskExemptions, maskMeta, people, teams, endpointReqs, accessDefaultDays, feedback, audit, metrics, connections: primaries, connectionRows: connections, killSwitch, config, peopleSync, peopleSyncState, loadPeopleSync, pushToast,
     loadError, loading, reload: reloadAll,
     decide, decideBundle, batchApprove, approveBundle, toggleKill, killHistory,
-    addGrant, updateGrant, revokeGrant, setSubjectGrants, extendGrant, setAutoGrantEnabled,
+    addGrant, updateGrant, revokeGrant, setSubjectGrants, extendGrant, changeGrant, removeGrant, setAutoGrantEnabled,
     effectiveAccess, teamEffectiveAccess, copyAccess, resolvePerson, addPerson, setRowLimit, clearRowLimit,
     addAutoGrant, addAutoGrants, updateAutoGrant, revokeAutoGrant, decideAutoRequest, closeManualRun,
     reloadGrants: loadGrants,

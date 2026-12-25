@@ -29,7 +29,7 @@ if TYPE_CHECKING:  # only a type hint — no runtime dependency on slack_sdk
 
 from . import display_time
 from . import config as cfg
-from . import db
+from . import db, emergency_notices
 
 log = logging.getLogger(__name__)
 
@@ -799,6 +799,7 @@ def poll_loop(client: WebClient, stop: threading.Event) -> None:
     interval = 20
     while not stop.wait(timeout=interval):
         interval = _poll_seconds(interval)
+        emergency_notices.tick(client)
         try:
             if not is_enabled():
                 continue

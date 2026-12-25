@@ -500,7 +500,7 @@ def queue_item(row: dict, alias_of: "callable", tags_of=None,
     tid = row.get("target_server_id")
     alias = alias_of(tid) if tid else None
     query = row.get("query") or ""
-    tier = query_safety.required_mode(query).upper()
+    tier = request_tier(row)
     # The stored name is a SNAPSHOT of whatever the identity source held at
     # submit time, so for a third of the queue it is a `first.last` login. The
     # roster is kept fresh for everybody, so it answers first and the snapshot
@@ -547,6 +547,9 @@ def queue_item(row: dict, alias_of: "callable", tags_of=None,
         # The SQL came from the AI assistant of the editor. The approver sees
         # a mark. No rule reads it.
         "aiAssisted": bool(row.get("ai_assisted")),
+        # The requester asks for a result without masking (a Jr DBA). A plain
+        # approve masks it. A super-admin can approve it unmasked.
+        "unmaskAsked": bool(row.get("unmasked")),
         # The approver sees the schema that unqualified names resolve to.
         "defaultSchema": row.get("default_schema") or None,
         # What uses each object that a DROP or ALTER names, read at submit.
@@ -730,6 +733,8 @@ AUDIT_KIND = {
     # The count of a pause. Without this entry the keyword rule `cancel`
     # would draw it as a rejected request.
     "kill_switch_cancelled": "kill",
+    "emergency_opened": "scope", "emergency_extended": "scope",
+    "emergency_closed": "scope",
 }
 
 # Friendlier event labels for actions whose raw name reads poorly. Anything not
@@ -751,6 +756,9 @@ _EVENT_LABEL = {
     "auto_approve_disabled": "Auto-approve switched off",
     "auto_approve_enabled": "Auto-approve switched on",
     "fleet_skipped": "Not run: an earlier fleet item failed",
+    "emergency_opened": "Emergency session opened",
+    "emergency_extended": "Emergency session extended",
+    "emergency_closed": "Emergency session closed",
     "row_limit_override_set": "Row limit set",
     "row_limit_override_removed": "Row limit removed",
 }

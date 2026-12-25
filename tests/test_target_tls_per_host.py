@@ -225,6 +225,97 @@ def test_the_four_keys_are_seeded_so_the_screen_shows_them():
         assert key in config_admin._TYPES
 
 
+# --- require_auth: the login methods the client accepts ---------------------------
+
+
+def test_require_auth_is_sent_only_when_it_is_set(settings):
+    assert "require_auth" not in cfg.target_ssl_kwargs(AWS)
+    settings["target_require_auth"] = "scram-sha-256"
+    assert cfg.target_ssl_kwargs(AWS) == {"sslmode": "require",
+                                          "require_auth": "scram-sha-256"}
+    # No host: the fleet-wide mode, with the same login rule.
+    assert cfg.target_ssl_kwargs()["require_auth"] == "scram-sha-256"
+
+
+def test_require_auth_goes_with_every_tls_mode(settings):
+    settings.update(target_require_auth="!password,!md5",
+                    target_ssl_verify_hosts="*.rds.amazonaws.com",
+                    target_ssl_rootcert="/ca/bundle.pem")
+    assert cfg.target_ssl_kwargs(AWS) == {
+        "sslmode": "verify-full", "sslrootcert": "/ca/bundle.pem",
+        "require_auth": "!password,!md5"}
+    assert cfg.target_ssl_kwargs(OTHER) == {"sslmode": "require",
+                                            "require_auth": "!password,!md5"}
+
+
+def test_require_auth_is_stored_in_the_form_libpq_reads(settings):
+    """libpq refuses a space and an upper-case letter: measured on libpq 18."""
+    coerce = config_admin._coerce
+    assert coerce(" !Password , !MD5 ", "str", "", key="target_require_auth") == "!password,!md5"
+    assert coerce("", "str", "scram-sha-256", key="target_require_auth") == ""
+    settings["target_require_auth"] = " SCRAM-SHA-256 "
+    assert cfg.target_ssl_kwargs(AWS)["require_auth"] == "scram-sha-256"
+
+
+@pytest.mark.parametrize("value", [
+    "", "scram-sha-256", "scram-sha-256,md5", "!password", "!password,!md5",
+    "none", "gss,sspi"])
+def test_require_auth_values_that_libpq_reads(value):
+    assert cfg.require_auth_problem(value) is None
+
+
+@pytest.mark.parametrize("value, said", [
+    ("bogus", "does not know bogus"),
+    ("scram-sha-256,", "does not know (empty)"),
+    ("!", "does not know (empty)"),
+    ("md5,md5", "one time"),
+    ("!md5,!md5", "one time"),
+    ("password,!md5", "mixes the two"),
+])
+def test_require_auth_values_that_libpq_refuses(value, said):
+    """Each one ends every connection before the first packet, so the settings
+    screen refuses it."""
+    assert said in cfg.require_auth_problem(value)
+
+
+def test_require_auth_needs_a_library_that_knows_it(monkeypatch):
+    import psycopg
+    monkeypatch.setattr(psycopg.pq, "version", lambda: 150004)
+    assert "libpq 16 or later" in cfg.require_auth_problem("scram-sha-256")
+    assert cfg.require_auth_problem("") is None
+
+
+def test_a_bad_require_auth_is_refused_and_said():
+    class Cur:
+        def __init__(self):
+            self.writes = []
+
+        def execute(self, sql, params=None):
+            if sql.startswith("UPDATE"):
+                self.writes.append(params)
+
+        def fetchall(self):
+            return [{"key": "target_require_auth", "value": ""},
+                    {"key": "max_rows", "value": "1000"}]
+    bad = Cur()
+    with pytest.raises(ValueError, match="does not know scram"):
+        config_admin.apply_config({"target_require_auth": "scram"}, bad)
+    assert bad.writes == []
+    good = Cur()
+    applied = config_admin.apply_config({"target_require_auth": "SCRAM-SHA-256"}, good)
+    assert applied == [{"key": "target_require_auth", "from": "", "to": "scram-sha-256"}]
+
+
+def test_require_auth_is_seeded_so_the_screen_shows_it():
+    text = "".join(p.read_text(encoding="utf-8")
+                   for p in sorted((ROOT / "migrations").glob("*.sql")))
+    assert "('target_require_auth'," in text
+    assert config_admin._TYPES["target_require_auth"] == "str"
+    targets_group = next(keys for gid, _label, keys in config_admin._GROUPS
+                         if gid == "targets")
+    assert "target_require_auth" in targets_group
+
+
 # --- the startup line --------------------------------------------------------------
 
 

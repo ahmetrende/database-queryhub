@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 
 from .. import display_time
-from .. import targets
+from .. import local_users, targets
 
 log = logging.getLogger(__name__)
 
@@ -584,7 +584,7 @@ def dm_admins(client, new_row: dict, target, admins_told: list[dict],
     )
     overrides = notifications.display_overrides()
     first_ts: str | None = None
-    for adm in admins_told:
+    for adm in local_users.with_slack(admins_told):
         admin_id = adm["slack_user_id"]
         try:
             opened = client.conversations_open(users=admin_id)

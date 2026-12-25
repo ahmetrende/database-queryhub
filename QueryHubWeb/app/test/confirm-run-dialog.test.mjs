@@ -73,7 +73,7 @@ test('Escape cancels', opts, () => {
 test('a scheduled run says so on the button and in the lead sentence', opts, () => {
   const ui = mount({ scheduled: true });
   assert.equal(ui.doc.querySelector('.qh-conf-go').textContent, 'Schedule it');
-  assert.match(ui.doc.querySelector('.qh-modal-sub').textContent, /QueryHub did not set the schedule/);
+  assert.match(ui.doc.querySelector('.qh-modal-sub').textContent, /The schedule is not set/);
 });
 
 test('the app hands the dialog the statement and the connection', () => {

@@ -109,7 +109,7 @@ function HomeScreen({ user, loading, openTabs, slackEnabled, onFocusTab, onNewQu
           <QHMark size={44} variant="green" radius={0.3} />
           <div className="qh-home-hero-text">
             <h1 className="qh-home-title">Welcome back, {first}</h1>
-            <p className="qh-home-sub">Pick up where you left off, or start something new. {slackEnabled ? 'Approvals still run in Slack.' : 'Approvals run in the admin panel.'}</p>
+            <p className="qh-home-sub">Pick up where you left off, or start a new query.{slackEnabled ? '' : ' Approvals run in the admin panel.'}</p>
           </div>
           <div className="qh-home-actions">
             <button className="qh-btn qh-btn-primary qh-btn-lg" onClick={onNewQuery}>{QH_HOME_ICN.plus}New query</button>
@@ -138,7 +138,7 @@ function HomeScreen({ user, loading, openTabs, slackEnabled, onFocusTab, onNewQu
 
           <HomeCard title="Saved sessions" count={wait(sessions) ? null : sessions.length}
             action={<button className="qh-home-link" onClick={onSaveSession} disabled={!nonEmpty.length}>Save current {QH_HOME_ICN.arrow}</button>}>
-            {wait(sessions) ? <HomePlaceholder /> : sessions.length === 0 ? <HomeEmpty text="No saved sessions. Save your open tabs as one named workspace to restore later — here or on another device." /> : (
+            {wait(sessions) ? <HomePlaceholder /> : sessions.length === 0 ? <HomeEmpty text="No saved sessions yet. Save workspace keeps your open tabs together." /> : (
               <div className="qh-home-list">
                 {sessions.map(s => (
                   <div key={s.id} className="qh-home-row is-linky" onClick={() => onRestoreSession(s)} title="Open all tabs from this workspace"
@@ -154,7 +154,7 @@ function HomeScreen({ user, loading, openTabs, slackEnabled, onFocusTab, onNewQu
           </HomeCard>
 
           <HomeCard title="Recent history" count={wait(history) ? null : history.length}>
-            {wait(history) ? <HomePlaceholder /> : history.length === 0 ? <HomeEmpty text="Your recent queries show here." /> : (
+            {wait(history) ? <HomePlaceholder /> : history.length === 0 ? <HomeEmpty text="No queries yet. Your queries show here." /> : (
               <div className="qh-home-list">
                 {history.map(h => (
                   <button key={h.id} className="qh-home-row is-hist" onClick={() => onLoadHistory(h)}>
@@ -168,7 +168,7 @@ function HomeScreen({ user, loading, openTabs, slackEnabled, onFocusTab, onNewQu
           </HomeCard>
 
           <HomeCard title="Saved queries" count={wait(saved) ? null : saved.length}>
-            {wait(saved) ? <HomePlaceholder /> : saved.length === 0 ? <HomeEmpty text="Save queries from a tab's right-click menu to build a personal library." /> : (
+            {wait(saved) ? <HomePlaceholder /> : saved.length === 0 ? <HomeEmpty text="No saved queries yet. Click Save on a query to keep it here." /> : (
               <div className="qh-home-list">
                 {saved.map(s => (
                   <div key={s.id} className="qh-home-row is-linky" onClick={() => onLoadSaved(s)} title="Open in a new tab"

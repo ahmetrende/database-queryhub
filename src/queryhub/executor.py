@@ -38,7 +38,7 @@ if TYPE_CHECKING:  # only a type hint — no runtime dependency on slack_sdk
     from slack_sdk.web import WebClient
 
 from . import display_time
-from . import access, admins, audit, auto_approve, cancellation, cell_format, core_submit, db, engines, errors, origins, owner_roles, pg_types, pii, pii_lineage, profile_sync, query_safety, query_secrets, ratings, replicas, requesters, row_limits, schema_catalog, sql_audit_comment, stmt_guard, tab_session, targets, teams
+from . import access, admins, audit, auto_approve, cancellation, cell_format, core_submit, db, emergency, engines, errors, jr_dba, local_users, origins, owner_roles, pg_types, pii, pii_lineage, profile_sync, query_safety, query_secrets, ratings, replicas, requesters, row_limits, schema_catalog, sql_audit_comment, stmt_guard, tab_session, targets, teams
 from . import config as cfg
 from .slack_app import notifications
 
@@ -240,6 +240,51 @@ def _tab_session_for(request: dict, target, unrestricted: bool,
         if reason is not None:
             return None, None, reason
     return key, role, None
+
+
+_TIERS = {"ro": 0, "rw": 1, "ddl": 2}
+
+_JR_NO_BASIS = (
+    "Not run: nothing allows this request now. The server is not free for a Jr "
+    "DBA, no emergency session and no power grant is open, and no super-admin "
+    "approved the request. Submit it again. A super-admin then approves it.")
+
+
+def _jr_refusal(request: dict, target, mode: str, facts: dict,
+                standing: jr_dba.Standing) -> str | None:
+    """Why a request of a Jr DBA does not run, or None when it may.
+
+    Above RO there is no fallback to the run of a plain admin: with no basis
+    the request does not run. A read needs no basis, because it is masked and
+    its session is read-only."""
+    if jr_dba.touches_login(request["query"], jr_dba.login_names(target.id)):
+        return jr_dba.LOGIN_MESSAGE
+    stored = facts.get("required_tier") or "ro"
+    if _TIERS[mode] > _TIERS[stored]:
+        return (f"Not run: this request needs {mode.upper()}, and it was stored "
+                f"as {stored.upper()}. Submit it again.")
+    if mode != "ro" and standing.basis is None:
+        return _JR_NO_BASIS
+    return None
+
+
+def _jr_role_for(standing: jr_dba.Standing, target_id: int, mode: str) -> str | None:
+    """`_super_role_for` for a request of a Jr DBA: the DDL tier only, and only
+    on a standing that elevates."""
+    if mode != "ddl" or not standing.elevate:
+        return None
+    row = db.fetch_one(
+        "SELECT super_ddl_role FROM target_servers WHERE id = %s", (target_id,))
+    return (row or {}).get("super_ddl_role") or None
+
+
+def _jr_unmask_details(standing: jr_dba.Standing, facts: dict) -> dict:
+    if standing.basis == "test":
+        return {"reason": "a Jr DBA got unmasked data on a free server"}
+    if standing.basis == "power":
+        return {"reason": "a Jr DBA got unmasked data on a power grant"}
+    return {"reason": "a super-admin approved unmasked data for this run",
+            "approved_by": facts.get("unmask_approved_by")}
 
 
 def _team_role_for(principal_id: str, target_id: int) -> str | None:
@@ -904,6 +949,10 @@ def _deliver_result_to_requester(request: dict) -> bool:
     unaffected by this gate."""
     if not cfg.ENV.slack_enabled:
         return False  # vanilla profile: results are read in the web UI
+    if request.get("_web_only"):
+        return False  # an unmasked result of a Jr DBA: the web page only
+    if local_users.is_local_identity(request.get("requester_slack_id") or ""):
+        return False  # a local account has no Slack DM
     if not origins.is_slack(request.get("origin")):
         # Any non-Slack surface reads its result there, unless the requester
         # chose Slack for this request or the global default is on.
@@ -1065,9 +1114,17 @@ def _run(request: dict, client: WebClient) -> None:
         #     they already answered for it. The submit-time question would have
         #     meant nothing.
         unrestricted = admins.is_super_admin(request["requester_slack_id"])
-        report = query_safety.analyze(
-            request["query"], engine=target.engine, unrestricted=unrestricted,
-            session=bool(request.get("session_key")))
+        # A Jr DBA is not `unrestricted`. The level has its own analysis, and
+        # `jr_dba.at_run` below says what the request may do (jr_dba.py).
+        jr = not unrestricted and jr_dba.is_jr(request["requester_slack_id"])
+        jr_wide = False
+        if jr:
+            report, jr_wide = jr_dba.analyze(
+                request["query"], engine=target.engine, free=jr_dba.is_free(target))
+        else:
+            report = query_safety.analyze(
+                request["query"], engine=target.engine, unrestricted=unrestricted,
+                session=bool(request.get("session_key")))
         if report.blocked:
             _fail(client, request, " ".join(report.blockers))
             return
@@ -1083,7 +1140,6 @@ def _run(request: dict, client: WebClient) -> None:
         # approval. Resolve the requester's CURRENT tier for this database and
         # fail closed if it no longer covers the query. Admins / bypass keep
         # their ddl-everywhere standing, matching submit-time authorization.
-        _AUTH_RANK = {"ro": 0, "rw": 1, "ddl": 2}
         requester = request["requester_slack_id"]
         # Offboarding must actually stop work. Disabling the `requesters` row is
         # the documented leaver step, but it only gated /sql ENTRY: a request
@@ -1109,11 +1165,36 @@ def _run(request: dict, client: WebClient) -> None:
             return
         current_mode = teams.effective_mode_for_database(
             requester, target.id, request["database_name"])
-        if current_mode is None or _AUTH_RANK[mode] > _AUTH_RANK[current_mode]:
+        if current_mode is None or _TIERS[mode] > _TIERS[current_mode]:
             _fail(
                 client, request,
                 "Not run: your access to this database changed after approval. "
                 "If you still need this query, submit it again.")
+            return
+
+        # Why a request of a Jr DBA may run, asked now. The row says only
+        # `approved`, and a wait list, a schedule or a restart can start it
+        # long after the flag, the approver or the emergency is gone.
+        standing = jr_dba.NONE
+        emergency_id: int | None = None
+        jr_power = False
+        if jr:
+            facts = jr_dba.run_facts(request_id)
+            standing = jr_dba.at_run(facts, target)
+            refusal = _jr_refusal(request, target, mode, facts, standing)
+            if refusal is not None:
+                _fail(client, request, refusal)
+                return
+            if standing.basis == "emergency":
+                emergency_id = facts["emergency_id"]
+            # A masked read runs for every Jr DBA, so the grant adds nothing
+            # to it: no hold and no notice.
+            jr_power = standing.basis == "power" and (
+                mode != "ro" or standing.unmask)
+        elif not unrestricted and (request.get("jr_basis")
+                                   or request.get("emergency_id")):
+            # Approved on a level that the person does not hold any more.
+            _fail(client, request, _JR_NO_BASIS)
             return
 
         # Masking: the request row records what was ASKED for; whether it is
@@ -1125,13 +1206,19 @@ def _run(request: dict, client: WebClient) -> None:
         # submission cannot come back half masked, and so the audit row is written
         # once. Written BEFORE the query runs: "everything is logged" has to
         # include the case where the run then fails.
-        unmask = bool(request.get("unmasked")) and admins.is_super_admin(requester)
+        #
+        # For a Jr DBA the answer is `standing.unmask`: a free server, or a
+        # super-admin who chose "approve unmasked". A plain approval masks.
+        unmask = (standing.unmask if jr else
+                  bool(request.get("unmasked")) and admins.is_super_admin(requester))
+        request["_web_only"] = bool(unmask and jr)
         if unmask:
             audit.log(request["id"], requester, request.get("requester_name"),
                       "result_unmasked",
                       {"target": target.alias, "database": request["database_name"],
                        "tier": mode,
-                       "reason": "super-admin ran this with masking turned off"})
+                       **(_jr_unmask_details(standing, facts) if jr else
+                          {"reason": "a super-admin got unmasked data"})})
 
         # Where it runs, the same way: `requests.run_on` is INTENT. A
         # super-admin may send one request to the primary or to one named
@@ -1239,7 +1326,10 @@ def _run(request: dict, client: WebClient) -> None:
         # else entirely. For a path whose entire justification is that the
         # powerful thing is the LOGGED thing, the one fact worth logging was
         # the one missing.
+        jr_role = _jr_role_for(standing, target.id, mode)
+        request["_jr_elevated"] = bool(jr_role)
         super_role = (session_role if session_key is not None
+                      else jr_role if jr
                       else _super_role_for(request["requester_slack_id"],
                                            target.id, mode))
         assume_role = (super_role
@@ -1249,6 +1339,13 @@ def _run(request: dict, client: WebClient) -> None:
         # rejected, superseded, or already claimed. Abort silently: whoever
         # owns the new state owns the user-facing message.
         with db.transaction() as cur:
+            # In the transaction of the claim, so a session cannot close
+            # between the check and the run.
+            if emergency_id is not None and emergency.hold(
+                    cur, emergency_id, requester) is None:
+                raise emergency.Over
+            if jr_power and jr_dba.hold_power(cur, requester) is None:
+                raise jr_dba.PowerOver
             cur.execute(
                 "UPDATE requests SET status = 'executing', executed_at = NOW(), "
                 " executed_tier = %s, executed_target_id = %s "
@@ -1280,13 +1377,32 @@ def _run(request: dict, client: WebClient) -> None:
                           # statement. Absent when nothing was assumed.
                           **({"assumed_role": assume_role,
                               "elevated": session_key is not None or bool(
+                                  jr_role if jr else
                                   _super_role_for(request["requester_slack_id"],
                                                   target.id, mode))}
                              if assume_role else {}),
+                          # Why a request of a Jr DBA ran.
+                          **({"jr_basis": standing.basis} if standing.basis else {}),
+                          **({"emergency_id": emergency_id}
+                             if emergency_id is not None else {}),
                           # The run used the session of its editor tab: the
                           # DDL login and the super role, for any tier.
                           **({"tab_session": True}
                              if session_key is not None else {})})
+            if emergency_id is not None or jr_power:
+                # No notice, no run: both are in this transaction. The sender
+                # reads the SQL from the request row, where it is masked.
+                emergency.note(cur, "run_started", requester,
+                               session_id=emergency_id, request_id=request_id,
+                               payload={"target": target.alias, "tier": mode,
+                                        "database": request["database_name"],
+                                        "statements": sum(
+                                            1 for s in report.statements
+                                            if s.kind != "set"),
+                                        **({"basis": "power", "unmasked": unmask,
+                                            "why": (request.get("justification")
+                                                    or "")[:500]}
+                                           if jr_power else {})})
             # A super-admin's choice of where it runs, in the same transaction
             # as the claim: written only when the choice was honoured, and
             # before the query runs, so a run that then fails is still on the
@@ -1372,7 +1488,7 @@ def _run(request: dict, client: WebClient) -> None:
 
         # Autocommit, a transaction, a super-admin's autocommit script, or
         # manual DBA execution: see _txn_mode.
-        txn_mode = _txn_mode(main_stmts, prelude_stmts, unrestricted,
+        txn_mode = _txn_mode(main_stmts, prelude_stmts, unrestricted or jr_wide,
                              wrapped=bool(report.txn_wrapper),
                              segmented=bool(report.txn_segments))
         autocommit = txn_mode in ("autocommit", "script", "segments")
@@ -1667,6 +1783,12 @@ def _run(request: dict, client: WebClient) -> None:
                     f"`SET statement_timeout = '30min';` before the statement.")
         _fail(client, request, msg)
         return
+
+    except emergency.Over:
+        _fail(client, request, emergency.ENDED)
+
+    except jr_dba.PowerOver:
+        _fail(client, request, jr_dba.POWER_ENDED)
 
     except psycopg.errors.InsufficientPrivilege as e:
         _db_clock_error(request_id, e)
@@ -3960,11 +4082,11 @@ def _ddl_privilege_reason(error: Exception, request: dict,
     One case gets a clear next step. An elevated run entered the super role,
     and then a `SET ROLE <owner>` in the script failed: the super role has no
     grant on that owner. The scrubbed error hides the role name, so the text
-    names it here. Only a super-admin runs elevated, so the name goes to
-    nobody who could not read it from the catalog."""
+    names it here. Only a super-admin and a Jr DBA run elevated, so the name
+    goes to nobody who could not read it from the catalog."""
     said = errors.scrub(error, query=request.get("query"))
-    if not assume_role or not _super_role_for(
-            request["requester_slack_id"], request["target_server_id"], "ddl"):
+    if not assume_role or not (request.get("_jr_elevated") or _super_role_for(
+            request["requester_slack_id"], request["target_server_id"], "ddl")):
         return said
     role = owner_roles.set_role_denied(str(error))
     if not role:

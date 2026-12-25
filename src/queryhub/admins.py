@@ -353,16 +353,39 @@ def flagged_target_needs_super_admin(principal_id: str, request: dict) -> bool:
     return not is_super_admin(principal_id)
 
 
+def jr_dba_refuses(principal_id: str, request: dict) -> bool:
+    """The two approval rules of the Jr DBA level (jr_dba.py).
+
+    - Only a super-admin approves for a Jr DBA. This holds for every tier and
+      for every kind of approval that asks `can_approve`: a query, a batch, a
+      CSV import, a window and the service door. A Jr DBA with two accounts
+      cannot approve one with the other.
+    - A Jr DBA approves only a masked read of another person. With an open
+      power grant (migration 242) a Jr DBA approves a write and a schema
+      change too, as a plain admin does.
+    """
+    from . import jr_dba  # lazy to avoid cycle
+    if (jr_dba.is_jr(request.get("requester_slack_id"))
+            and not is_super_admin(principal_id)):
+        return True
+    if not jr_dba.is_jr(principal_id):
+        return False
+    if request.get("unmasked"):
+        return True
+    return request_tier(request) != "ro" and jr_dba.power(principal_id) is None
+
+
 def can_approve(admin_slack_id: str, request: dict) -> bool:
     """True iff the admin has at least one candidate row (permanent or
     temp) that admits this request. Out-of-scope candidates don't
     veto — only the absence of any in-scope candidate does.
 
-    Three exceptions come first, in both models: nobody approves their own
+    Four exceptions come first, in both models: nobody approves their own
     write from the MCP door (`own_mcp_write`), only a super-admin approves
-    their own write from any other door (`own_write_needs_another`), and only
-    a super-admin approves on a super-admin-only target
-    (`flagged_target_needs_super_admin`)."""
+    their own write from any other door (`own_write_needs_another`), only a
+    super-admin approves on a super-admin-only target
+    (`flagged_target_needs_super_admin`), and the Jr DBA rules
+    (`jr_dba_refuses`)."""
     if not request:
         return False
     if own_mcp_write(admin_slack_id, request):
@@ -370,6 +393,8 @@ def can_approve(admin_slack_id: str, request: dict) -> bool:
     if own_write_needs_another(admin_slack_id, request):
         return False
     if flagged_target_needs_super_admin(admin_slack_id, request):
+        return False
+    if jr_dba_refuses(admin_slack_id, request):
         return False
     if _v2():
         return access.can_approve(admin_slack_id, request)

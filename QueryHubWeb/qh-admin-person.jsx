@@ -245,7 +245,6 @@ function RowLimitBlock({ st, person, eff, canWrite, onSaved }) {
 function PersonPage({ st, actor, person, onBack, canWrite }) {
   const [eff, setEff] = usePer(null);
   const [failed, setFailed] = usePer(false);
-  const [editing, setEditing] = usePer(false);
   const [src, setSrc] = usePer('');
   const [withTeams, setWithTeams] = usePer(false);
   const [withAuto, setWithAuto] = usePer(false);
@@ -374,30 +373,14 @@ function PersonPage({ st, actor, person, onBack, canWrite }) {
           <div className="qh-aview-title">Their own grants</div>
           <div className="qh-aview-sub">Only the rows written against this person. Anything reached through a team is changed on the team, not here.</div>
         </div>
-        {editing
-          ? <div className="qh-subjcard is-editing">
-              <SubjectAccessEditor st={st} actor={actor} subjectType0="user" subject0={person.handle} name0={person.name} lockSubject
-                onDone={() => { setEditing(false); load(); }} />
-            </div>
-          : (() => {
-            const own = (st.grants || []).filter(g => g.subjectType === 'user' && g.subject === person.handle);
-            return (
-              <div className="qh-perown">
-                <div className="qh-perlist">
-                  {own.map(g => (
-                    <div key={g.id} className="qh-perrow">
-                      <span className="qh-perrow-t">{g.connectionId}</span>
-                      <span className="qh-perrow-dbs">{qhGrantDbNames(g) || 'all databases'}</span>
-                      <TierBadge tier={g.tier} sm />
-                      {g.expiresAt && <span className="qh-expiry">ends {String(g.expiresAt).slice(0, 10)}</span>}
-                    </div>
-                  ))}
-                  {own.length === 0 && <div className="qh-conn-empty">No grants written directly against this person.</div>}
-                </div>
-                <button className="qh-btn qh-btn-primary qh-btn-sm" onClick={() => setEditing(true)}><PerIcon.edit />{own.length ? 'Edit their grants' : 'Grant access'}</button>
-              </div>
-            );
-          })()}
+        {/* The same table as a person's row on the Grants screen (2026-12-22),
+            with their direct lines only: change a line in place, pick lines
+            for a bulk change, add a connection. */}
+        {(() => {
+          const subj = { kind: 'user', id: person.handle, name: person.name, handle: person.handle, enabled: person.enabled, person, teams: [] };
+          return <GraDetail st={st} actor={actor} s={subj} sum={graSummary(st, [], subj, Date.now())} canWrite={!!canWrite}
+            emptySay="No grants written directly against this person." onChanged={load} />;
+        })()}
       </div>
 
       {/* ---- 3. Copy from someone ---- */}

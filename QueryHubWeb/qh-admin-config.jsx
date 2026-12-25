@@ -99,7 +99,7 @@ function SystemConfigView({ st }) {
       <div className="qh-aview-head">
         <div>
           <div className="qh-aview-title">System configuration</div>
-          <div className="qh-aview-sub">Every fleet-wide setting from <span className="qh-mono">bot_config</span> — bot and web. Changes are audited and take effect at runtime (log level needs a restart). Super-admin only.</div>
+          <div className="qh-aview-sub">Settings for the whole fleet. A change applies at once and goes to the audit log. Only the log level needs a restart.</div>
         </div>
         <span className="qh-cfg-scope"><CfgLock />Super-admin</span>
       </div>

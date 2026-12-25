@@ -50,6 +50,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import sqlparse
+from sqlparse import lexer as _sqlparse_lexer
 from sqlparse.exceptions import SQLParseError
 from sqlparse.sql import Statement
 
@@ -101,11 +102,18 @@ _ALTER_DROPS_RE = re.compile(r"\bDROP\s+(COLUMN|CONSTRAINT)\b", re.IGNORECASE)
 # PARAMETER name in an ALTER SYSTEM / ALTER DATABASE / ALTER ROLE ... SET|RESET.
 # `log_` covers log_statement, log_min_duration_statement, log_destination and
 # the rest; pgaudit is the audit extension's own namespace.
+#
+# PostgreSQL takes the name in quotes too, and each part of a two-part name on
+# its own: `"log_statement"`, `"pgaudit.log"`, `"pgaudit"."log"`,
+# `pgaudit . log`. Measured on PostgreSQL 17: `ALTER ROLE x SET "log_statement"
+# = 'none'` changed the setting. A name written as `U&"..."` is refused in
+# analyze() before this is a question.
 _LOG_PARAM_RE = re.compile(
     r"""\bALTER\s+(?:SYSTEM|DATABASE|ROLE|USER)\b   # who is being reconfigured
         .*?                                         # object name, IN DATABASE…
         \b(?:SET|RESET)\s+
-        (?P<param>log_[a-z_]*|logging_collector|pgaudit\.[a-z_]*)""",
+        (?P<param>"?(?:log_[a-z_]*|logging_collector)"?
+                 |"?pgaudit"?\s*\.\s*"?[a-z_]*"?)""",
     re.IGNORECASE | re.VERBOSE | re.DOTALL)
 
 # `ALTER SYSTEM RESET ALL` / `ALTER DATABASE x RESET ALL` reach the same place
@@ -113,6 +121,76 @@ _LOG_PARAM_RE = re.compile(
 _RESET_ALL_RE = re.compile(
     r"\bALTER\s+(?:SYSTEM|DATABASE|ROLE|USER)\b.*?\bRESET\s+ALL\b",
     re.IGNORECASE | re.DOTALL)
+
+
+#: The refusal for `has_unicode_escape_identifier`.
+_UNICODE_NAME_REFUSAL = (
+    'A `U&"..."` name is blocked. PostgreSQL decodes the escapes in it, and '
+    "QueryHub's parser does not. The two would read different names. Write "
+    "the name directly.")
+
+_NAME_CHAR = re.compile(r"[A-Za-z0-9_$\u0080-\uffff]")
+
+
+def has_unicode_escape_identifier(sql: str | None) -> bool:
+    """True when `sql` holds a PostgreSQL `U&"..."` name.
+
+    PostgreSQL decodes the escapes: `U&"\\0071uery_to_xml"` is the name
+    `query_to_xml`. sqlglot keeps the text as written, so each check that
+    reads a name read another name. Measured on PostgreSQL 17: that call
+    passed the function blocklist and returned a masked column as XML. The
+    same form reaches a blocked schema and a logging parameter.
+
+    PostgreSQL reads the form only when `u`, `&` and the quote touch and the
+    `u` starts a word. `xu&"y"` and `u & "y"` are a bit-wise AND. The text is
+    read with the sqlparse lexer: in a literal, a dollar-quoted body or a
+    comment the same characters are text.
+    """
+    if not sql or '&"' not in sql:
+        return False
+    pos = 0
+    for ttype, value in _sqlparse_lexer.tokenize(sql):
+        if (ttype in sqlparse.tokens.String.Symbol and value.startswith('"')
+                and sql[max(pos - 2, 0):pos].lower() == "u&"
+                and not (pos >= 3 and _NAME_CHAR.match(sql[pos - 3]))):
+            return True
+        pos += len(value)
+    return False
+
+#: The refusal for `has_nested_block_comment`.
+_NESTED_COMMENT_REFUSAL = (
+    "`/*` inside a block comment is blocked. PostgreSQL and SQL Server count "
+    "nested comments, and QueryHub's parser does not. The server could run "
+    "text that the review read as a comment. Remove the inner `/*`.")
+
+
+def has_nested_block_comment(sql: str | None) -> bool:
+    """True when a block comment in `sql` holds another `/*`.
+
+    PostgreSQL and SQL Server count nested block comments: `/* a /* b */ c */`
+    is one comment. sqlparse and the strippers in this module end a comment at
+    the first `*/`. With a second `/*` inside, the two readers disagree about
+    which text is a comment. Measured on PostgreSQL 17:
+
+        /* /* */ SELECT 1 -- /* */ */ DELETE FROM t
+
+    This module read `SELECT 1` and a line comment. The server read one
+    comment and `DELETE FROM t`, and deleted the rows. The statement count is
+    one for both readers, so the count gate in analyze() cannot see it.
+
+    The text is read as sqlparse reads it, because sqlparse is the reader that
+    the checks trust. A `/*` in a literal, a quoted name, a dollar-quoted body
+    or a line comment is not a comment token and opens nothing. A comment with
+    no inner `/*` ends at the same place for both readers.
+
+    An engine that does not nest comments is refused too. A text that needs
+    the inner `/*` has no use, and one rule for each engine is one rule that
+    cannot go wrong.
+    """
+    if not sql or "/*" not in sql:
+        return False
+    return any(ttype in sqlparse.tokens.Comment.Multiline and "/*" in value[2:]
+               for ttype, value in _sqlparse_lexer.tokenize(sql))
 
 
 def _silences_audit(sql: str) -> str | None:
@@ -126,7 +204,9 @@ def _silences_audit(sql: str) -> str | None:
     """
     m = _LOG_PARAM_RE.search(sql)
     if m:
-        return m.group("param").lower()
+        # The name without its quotes and spaces: `"pgaudit" . "log"` is
+        # `pgaudit.log`.
+        return re.sub(r'["\s]', "", m.group("param")).lower()
     return "ALL" if _RESET_ALL_RE.search(sql) else None
 
 
@@ -1045,6 +1125,11 @@ def _load_set_allowed() -> set[str]:
     return {p.strip().lower() for p in v.split(",") if p.strip()}
 
 
+def set_allowed() -> set[str]:
+    """The parameters that everybody may SET, in lower case."""
+    return _load_set_allowed()
+
+
 def _explain_analyze_allowed() -> bool:
     """bot_config.allow_explain_analyze gate (default off). Fail-closed on
     any error so a DB blip never opens the EXPLAIN ANALYZE path."""
@@ -1292,7 +1377,18 @@ def analyze(sql: str, engine: str = "postgres",
             f"that trail optional. If you intend this change, make it outside "
             f"QueryHub.")
         return report
+    # Also before any parsing, and for everyone. Each check below reads the
+    # text as sqlparse does. With a nested block comment the server reads
+    # other text, so no verdict from here on would be about the SQL that runs.
+    if has_nested_block_comment(sql):
+        report.blockers.append(_NESTED_COMMENT_REFUSAL)
+        return report
     spec = engines.spec(engine)
+    # Before any parsing, and for everyone: no check below reads the name
+    # that PostgreSQL reads.
+    if spec.name == "postgres" and has_unicode_escape_identifier(sql):
+        report.blockers.append(_UNICODE_NAME_REFUSAL)
+        return report
     mssql_wrapper = ""
     if unrestricted and spec.name == "mssql":
         sql, mssql_wrapper, wrap_err = _mssql_unwrap_txn_text(sql)
@@ -1375,6 +1471,18 @@ def analyze(sql: str, engine: str = "postgres",
             "quote after the backslash closes the string. The text after that "
             "quote can become a comment, including a WHERE clause. "
             + escape_hint)
+        return report
+
+    bad_name = _backslash_before_quote_in_name(sql)
+    if bad_name is not None:
+        report.blockers.append(
+            "Statement structure is ambiguous: QueryHub's parser and this "
+            "engine would read this SQL differently. The cause is a backslash "
+            f"before a quote inside the quoted name {bad_name[:40]!r}. On this "
+            "server, a backslash in a name is an ordinary character. So the "
+            "quote after the backslash ends the name. The text after that "
+            "quote can become a comment, including a WHERE clause. Use a name "
+            "with no backslash before its closing quote.")
         return report
 
     if _statement_count_disagrees(sql, spec):
@@ -1632,7 +1740,8 @@ def analyze(sql: str, engine: str = "postgres",
                 # once casts / IN-lists lose their operands.
                 from . import ast_safety as _ast
                 _inner = _explain_inner(_raw_body(stmt))
-                _inner_blockers = _ast.check(_inner, engine=engine) if _inner else [
+                _inner_blockers = _ast.check(
+                    _inner, engine=engine, sql_text=unrestricted) if _inner else [
                     "QueryHub could not parse the statement inside EXPLAIN "
                     "ANALYZE."]
                 if _inner_blockers:
@@ -1658,7 +1767,7 @@ def analyze(sql: str, engine: str = "postgres",
                 from . import ast_safety as _ast
                 _inner = _explain_inner(_raw_body(stmt))
                 if _inner:
-                    _inner_blockers = _ast.check(_inner, engine=engine)
+                    _inner_blockers = _ast.check(_inner, engine=engine, sql_text=unrestricted)
                     if _inner_blockers:
                         report.blockers.extend(_inner_blockers)
                         return report
@@ -2524,6 +2633,43 @@ def _backslash_escape_in_literal(sql: str) -> str | None:
             i = j + 1
             continue
         i += 1
+    return None
+
+
+def _backslash_before_quote_in_name(sql: str) -> str | None:
+    """The quoted name that sqlparse and the engine end at different places,
+    or None.
+
+    The string-literal case of `_backslash_escape_in_literal`, for a name.
+    sqlparse reads `\\"` inside a quoted name as an escaped quote and keeps
+    the name open. PostgreSQL and SQL Server end the name at that quote. Measured
+    on PostgreSQL 17:
+
+        submitted : UPDATE t AS "x\\" SET v = 0 --" SET v = 0 WHERE id = 1
+        analyze() : blocked=False, tier=rw, one statement, WHERE id = 1 SEEN
+        engine    : updated 5 of 5 rows
+
+    To the engine the alias is `x\\`, and `--` opens a comment that holds
+    the second SET and the WHERE. Both parsers count one statement, so the
+    count gate cannot fire.
+
+    The text is read with the sqlparse lexer, because the differential exists
+    only where sqlparse saw a name. A quoted-name token that holds a backslash
+    before a quote, and goes on after that quote, is refused. The same
+    characters in a literal, a dollar-quoted body or a comment are text.
+
+    A name that ends with a backslash stays allowed when no later quote
+    follows it: `SELECT "odd\\" AS c FROM t`. sqlparse then finds no other
+    place to end the name and ends it where the engine does.
+    """
+    if not sql or '\\"' not in sql:
+        return None
+    for ttype, value in _sqlparse_lexer.tokenize(sql):
+        # value[:-1]: the last quote of the token ends the name for both
+        # readers. Only a backslash-quote before it was read as an escape.
+        if (ttype in sqlparse.tokens.String.Symbol and value.startswith('"')
+                and '\\"' in value[:-1]):
+            return value[:value.index('\\"') + 2]
     return None
 
 

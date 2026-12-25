@@ -148,7 +148,7 @@ test('Shift+F8 before the first statement runs nothing', dom, () => {
 });
 
 test('the shortcut list names Shift+F8', () => {
-  assert.match(web('qh-editor.jsx'), /\['⇧ \+ F8', 'Run from the top to the current statement'\]/);
+  assert.match(web('qh-editor.jsx'), /\['⇧ \+ F8', 'Run from the top to the statement at the caret'\]/);
 });
 
 // ---------- E3: the options ----------

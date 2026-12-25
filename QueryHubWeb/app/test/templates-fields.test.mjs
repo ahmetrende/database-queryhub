@@ -393,8 +393,8 @@ test('a quote typed over a field replaces it, it does not wrap it', dom, async (
 
 test('shortcut rows, styles and the editor context', () => {
   const src = web('qh-editor.jsx');
-  assert.match(src, /\['Tab after INSERT INTO t, UPDATE t, EXEC p, CALL p', 'Statement template'\]/);
-  assert.match(src, /\['Tab \/ ⇧ \+ Tab in a template or snippet', 'Next \/ previous field'\]/);
+  assert.match(src, /\['Tab after INSERT INTO t, UPDATE t, EXEC p, CALL p', 'Write the statement template'\]/);
+  assert.match(src, /\['Tab \/ ⇧ \+ Tab in a template or snippet', 'Go to the next or previous field'\]/);
   const html = web('QueryHub.html');
   assert.match(html, /\.qh-stop \{ color: transparent; background: transparent;/, 'a mark is yellow by default');
   assert.match(html, /\.qh-stop\.is-cur \{/);

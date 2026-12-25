@@ -417,7 +417,7 @@ test('CTE columns in the real editor', dom, () => {
 
 test('the shortcut row and the styles exist', () => {
   const src = web('qh-editor.jsx');
-  assert.match(src, /\['Ctrl \+ Space in the column list', 'Check a column; Enter inserts the checked ones'\]/);
+  assert.match(src, /\['Ctrl \+ Space in the column list', 'Check a column\. Enter writes the checked columns'\]/);
   const html = web('QueryHub.html');
   assert.match(html, /\.qh-ac-ed\.is-cols \.qh-ac-ed-opt \{ display: grid; grid-template-columns: 16px /);
   assert.match(html, /\.qh-ac-ed-chk\.is-on \{/);

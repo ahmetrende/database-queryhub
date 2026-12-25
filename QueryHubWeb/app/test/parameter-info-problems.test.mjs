@@ -250,7 +250,7 @@ test('the catalog signature on SQL Server EXEC, and no box for an unknown functi
 });
 
 test('the shortcut row and the CSS of the box', () => {
-  assert.ok(web('qh-editor.jsx').includes("['Ctrl + ⇧ + Space', 'Parameter info of the function at the caret']"));
+  assert.ok(web('qh-editor.jsx').includes("['Ctrl + ⇧ + Space', 'Show the parameters of the function at the caret']"));
   const html = web('QueryHub.html');
   assert.match(html, /\.qh-sig \{ position: fixed; z-index: 97;/);
   assert.match(html, /\.qh-sig-cur \{ color: var\(--fg-primary\); font-weight: 700;/);

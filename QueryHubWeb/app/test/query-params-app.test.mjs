@@ -47,7 +47,7 @@ test('a run on several databases refuses a tab with parameters', () => {
 
 test('the live verdict reads the preview text', () => {
   assert.match(APP, /qhParamPreviewText\(judged\.text, paramVals\.current\[activeId\] \|\| \{\}, paramEngine\)/);
-  assert.match(APP, /useServerClassify\(verdictText, tab\.conn, tab\.db\)/);
+  assert.match(APP, /useServerClassify\(verdictText, tab\.conn, tab\.db, verdictAgain\)/);
   assert.match(APP, /qhClassify\(verdictText\)/);
 });
 

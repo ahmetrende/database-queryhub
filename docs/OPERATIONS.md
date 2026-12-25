@@ -1916,6 +1916,11 @@ QueryHub still refuses these for a super-admin too: logging-setting changes,
 file reads, `dblink`, `pg_reload_conf`, and replication-slot changes. A
 dropped slot breaks the CDC streams that migrations run on.
 
+Functions that run a text as SQL are for a super-admin only, on PostgreSQL:
+`query_to_xml` and its family, `ts_stat`, `ts_rewrite`, `crosstab`, `connectby`
+and `xpath_table` (`SQL_TEXT_FUNCS` in `ast_safety.py`). QueryHub cannot check
+the text. For everybody else, use one SELECT for each table with UNION ALL.
+
 ### SQL Server: EXECUTE AS LOGIN in place of SET ROLE
 
 SQL Server has no SET ROLE. On a SQL Server target, `super_ddl_role` names a
@@ -2311,8 +2316,29 @@ logs one line at startup with the number of enabled targets still unverified.
 **5. A server that cannot verify** belongs on `target_ssl_verify_exempt_hosts`,
 with the reason in its connection notes.
 
-**Undo:** clear `target_ssl_verify_hosts`. The change applies to the next
-connection, with no restart.
+**6. Refuse a clear-text password, before or without verification.**
+`require` does not check who answered. A false server on the address of a
+target can ask for the password in clear text, and libpq sends it.
+`target_require_auth` names the login methods that QueryHub accepts:
+
+- `scram-sha-256`: use it when every PostgreSQL target has
+  `password_encryption = scram-sha-256` and every bot role has a SCRAM
+  password. A false server gets nothing that it can use.
+- `!password,!md5`: use it when a target logs in with another method, for
+  example a pooler. A clear-text and an MD5 request both end the connection.
+
+Check first. A managed service does not show `pg_authid`, so test one login
+of a bot role from the QueryHub host, for each target:
+
+```bash
+psql "host=<host> dbname=<db> user=<bot role> sslmode=require require_auth=scram-sha-256" -c "SELECT 1"
+```
+
+A target that asks for another method stops connecting, and the error names
+`require_auth`. The setting covers PostgreSQL targets only.
+
+**Undo:** clear `target_ssl_verify_hosts` or `target_require_auth`. The change
+applies to the next connection, with no restart.
 
 SQL Server reads the same two lists (`TrustServerCertificate=no` for a listed
 host). `mssql_trust_server_cert` covers the hosts that neither list names. A
@@ -3079,3 +3105,59 @@ changes a team with access on every connection. It never removes a team lead
 or adds a `local:` account. These calls get 403 `needs_human` or 400. A
 person does them in the QueryHub UI. A membership of the People or IdP sync
 gets 409 `managed_by_sync`: change it at the source.
+
+## 38. Jr DBA level and emergency mode
+
+The rules are in [AUTH.md section 3.2](AUTH.md#32-the-jr-dba-level).
+Each command below is a dry run. Add `--apply` to do it.
+
+1. Mark a test server as free:
+   `python3 scripts/jr_dba_admin.py free on <alias> --actor <your id>`.
+   The script asks the server first and refuses a dangerous one. On a free
+   server the Jr DBA can read every value.
+2. Give the level: `python3 scripts/jr_dba_admin.py level set <account> [<account>] --actor <your id>`.
+   Name every account of the person in one run. The person must be an admin. The
+   script ends every open session of the person. `level clear` ends the admin role
+   too. `--keep-admin` keeps it.
+3. When `web_own_ui_super_admin_only` is on, add the person to
+   `web_own_ui_allowed_users`. Without this the person cannot sign in.
+4. Turn on emergency mode: set `emergency_mode_enabled` to `on`.
+5. Run `python3 scripts/jr_dba_admin.py check-logins` every day. It reports each
+   new login role on a free server. It also takes the flag off a server that is
+   dangerous now.
+6. Give a power grant to a Jr DBA who works with no approver:
+   `python3 scripts/jr_dba_admin.py power give <account> [<account>] --days 90 --reason "<why>" --actor <your id>`.
+   The grant is for one account, so name each account of the person. Until the
+   end time, the production writes, the schema changes and the results without
+   masking of that account run with no approval. Each run sends a notice to
+   every super-admin. `power list` shows the open grants. `power close <account>`
+   ends a grant now and cancels its requests that wait to run.
+
+Do not change `admins.max_tier` of a Jr DBA by hand. A trigger copies the row to
+`role_assignment`, and a CHECK refuses the level on another tier. Use
+`level clear` first.
+
+To stop everything at once, set `emergency_mode_enabled` to `off`. An open
+session gives no power from that moment.
+
+Install the command: copy `cli/qh.py` to a folder on the PATH as `qh`, with mode
+755. Copy `cli/skill/` to `~/.claude/skills/qh/` of each person who uses Claude.
+Each person signs in with their own local account: `qh login`.
+
+Read the runs of one account on a power grant:
+
+```sql
+SELECT r.id, r.created_at, r.required_tier, r.unmasked, r.status, r.query
+  FROM requests r
+ WHERE r.requester_slack_id = '<account>' AND r.jr_basis = 'power'
+ ORDER BY r.id;
+```
+
+Read the trail of one emergency session:
+
+```sql
+SELECT a.created_at, a.action, a.request_id, r.query, r.status, a.details
+  FROM audit_log a LEFT JOIN requests r ON r.id = a.request_id
+ WHERE r.emergency_id = <id> OR (a.details->>'emergency_id')::bigint = <id>
+ ORDER BY a.id;
+```

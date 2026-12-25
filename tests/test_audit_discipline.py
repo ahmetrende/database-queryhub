@@ -67,6 +67,10 @@ INFORMATIONAL = frozenset({
     # changes, and the refusal must be recorded although its transaction
     # rolled back.
     "service_write_refused",
+    # A write passed the employment gate with no Slack answer, while the
+    # operator had declared a Slack outage (deps.outage_pass_for_write). The
+    # row comes before the submit and changes nothing. No row means no pass.
+    "employment_outage_pass",
 })
 
 UNREADABLE = "<not a string literal>"

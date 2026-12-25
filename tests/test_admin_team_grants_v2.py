@@ -123,6 +123,43 @@ def test_the_legacy_branch_is_kept_for_the_old_model(env):
     assert not any("FROM access_grant" in s for s in env["sql"])
 
 
+def test_a_grant_says_if_it_can_be_edited_in_place(env):
+    """The editor needs two facts: more than one tier, and a mirrored row."""
+    [g] = [g for g in ra.admin_grants(claims=CLAIMS)["grants"]
+           if g["subjectType"] == "team"]
+    assert g["mixedTier"] is False
+    assert g["syncedFrom"] is None
+    [sql] = [s for s in env["sql"] if "FROM access_grant" in s]
+    assert "count(DISTINCT g.tier) > 1 AS mixed_tier" in sql
+    assert "FILTER (WHERE g.mirrored_from IS NOT NULL))[1] AS synced_from" in sql
+
+
+def test_a_mixed_or_mirrored_team_grant_is_flagged(env, monkeypatch):
+    row = {"team_id": 7, "subject_name": "Team Alpha", "target_server_id": 53,
+           "allowed_databases": ["a", "b"], "mode": "rw", "granted_at": None,
+           "expires_at": None, "mixed_tier": True,
+           "synced_from": "team_target_grants"}
+    monkeypatch.setattr(ra.db, "fetch_all",
+                        lambda sql, params=None: [dict(row)]
+                        if "FROM access_grant" in sql else [])
+    [g] = ra.team_grant_entries()
+    assert g["mixedTier"] is True
+    assert g["syncedFrom"] == "team_target_grants"
+
+
+def test_a_person_grant_is_never_mixed_or_mirrored(env, monkeypatch):
+    row = {"subject": "U0EXAMPLE002", "subject_name": "Example User",
+           "target_server_id": 53, "allowed_databases": None, "mode": "ro",
+           "granted_by": None, "granted_at": None, "expires_at": None,
+           "granted_by_name": None}
+    monkeypatch.setattr(ra.db, "fetch_all",
+                        lambda sql, params=None: [dict(row)]
+                        if "FROM user_target_grants" in sql else [])
+    [g] = ra.user_grant_entries()
+    assert g["mixedTier"] is False
+    assert g["syncedFrom"] is None
+
+
 # --- the revoke --------------------------------------------------------------
 
 def test_revoking_a_team_grant_revokes_the_live_rows(env):

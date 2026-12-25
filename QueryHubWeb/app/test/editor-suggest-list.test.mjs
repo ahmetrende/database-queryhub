@@ -225,7 +225,7 @@ test('the grip CSS and the shortcut rows', () => {
   const html = web('QueryHub.html');
   assert.match(html, /\.qh-ac-grip \{ position: sticky; bottom: 0;/);
   const src = web('qh-editor.jsx');
-  for (const k of ['Expand every * of the text or selection', 'The non-aggregated SELECT columns', 'Move 8 rows; drag the corner to resize']) {
+  for (const k of ['Expand every * of the text or the selection', 'Write the SELECT columns that are not aggregated', 'Resize the list']) {
     assert.ok(src.includes(k), k);
   }
 });

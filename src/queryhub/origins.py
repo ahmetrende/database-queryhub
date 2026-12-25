@@ -25,13 +25,16 @@ IDP = "idp"
 # and the surfaces that show an admin which door was used learn it in one
 # place instead of four.
 MCP = "mcp"
+# The `qh` command (cli/qh.py). A person signs in and a program can write the
+# SQL. The command shows the plan first and sends a write only with a code.
+CLI = "cli"
 
 # Display names, for the surfaces that show a human which door was used.
-_LABELS = {SLACK: "Slack", WEB: "Web", IDP: "IdP", MCP: "MCP"}
+_LABELS = {SLACK: "Slack", WEB: "Web", IDP: "IdP", MCP: "MCP", CLI: "qh"}
 
 #: The doors this module knows, in the order a list of channels shows them.
 #: A value that is not here comes after these, by name.
-ORDER = (SLACK, WEB, IDP, MCP)
+ORDER = (SLACK, WEB, IDP, MCP, CLI)
 
 
 def normalize(origin: str | None) -> str:

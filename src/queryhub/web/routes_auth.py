@@ -166,13 +166,16 @@ async def auth_local_login(request: Request):
                     ident.principal_id)
         raise deps._error(403, "ui_super_admin_only", deps.PORTAL_ONLY_MESSAGE)
 
+    # The qh command says so itself. The mark only takes away: a request with it
+    # has the origin `cli`, and no emergency session covers that.
+    client = "cli" if body.get("client") == "cli" else None
     sid, refresh = sessions.create_session(
         ident.principal_id, provider=ident.provider,
-        user_agent=request.headers.get("user-agent"), avatar_url=None)
+        user_agent=request.headers.get("user-agent"), avatar_url=None, client=client)
     access = sessions.mint_access(
         {"slack_user_id": ident.principal_id, "name": ident.name,
          "email": ident.email, "provider": ident.provider,
-         "avatar": None}, sid)
+         "avatar": None, "client": client}, sid)
     try:
         local_users.touch_login(username)
     except Exception:
@@ -180,7 +183,8 @@ async def auth_local_login(request: Request):
     _ip = deps.client_ip(request)
     audit.log(None, ident.principal_id, ident.name, "web_login",
               {"provider": ident.provider, "session_id": sid, "ip": _ip,
-               "user_agent": request.headers.get("user-agent")})
+               "user_agent": request.headers.get("user-agent"),
+               **({"client": client} if client else {})})
     resp = JSONResponse({"ok": True})
     _set_session_cookies(resp, access, refresh)
     return resp
@@ -428,7 +432,7 @@ def auth_refresh(request: Request):
         {"slack_user_id": uid, "name": prof.get("name"),
          "email": prof.get("email"), "provider": rotated["auth_provider"],
          # Avatar rides the stable session row, so it survives rotation.
-         "avatar": rotated.get("avatar_url")},
+         "avatar": rotated.get("avatar_url"), "client": rotated.get("client")},
         rotated["id"])
     resp = JSONResponse({"ok": True})
     _set_session_cookies(resp, access, rotated["refresh_token"])

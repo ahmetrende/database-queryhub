@@ -253,7 +253,7 @@ test('the app, both editors and the shortcut list are wired', () => {
   assert.equal(ed.match(/const execToScriptNow = \(\) => \{/g).length, 2, 'both editor copies');
   assert.equal(ed.match(/e\.code === 'KeyX'\) \{\n\s+e\.preventDefault\(\); setAc\(null\);\n\s+execToScriptNow\(\);/g).length, 2);
   assert.equal(ed.match(/if \(engineId !== 'mssql'\) \{ say\('Convert EXEC to script works on SQL Server only\.'\); return; \}/g).length, 2);
-  assert.ok(ed.includes("['⇧ + ⌥ / Alt + X', 'Convert EXEC to script (SQL Server)']"));
+  assert.ok(ed.includes("['⇧ + ⌥ / Alt + X', 'Turn EXEC into an inline script (SQL Server)']"));
   const app = web('qh-app.jsx');
   assert.match(app, /onScriptCreate=\{scriptCreateHere\}[^\n]*onFetchDdl=\{fetchDdlHere\}/);
   assert.match(app, /const fetchDdlHere = \(name\) => \{[\s\S]{0,300}return qhApi\.objectDdl\(c\.id, db\.id, name\);/);

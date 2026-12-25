@@ -303,6 +303,14 @@ test('a super-admin is offered no end date and sends null', opts, () => {
   assert.equal(ui.rec.scopes[0].expiresAt, null);
 });
 
+test('a temporary admin grant has no Edit and no Remove', opts, () => {
+  // An edit would write a permanent admin row with no end date, and the server refuses the removal.
+  const ui = mount('ScopesView', { scopes: SCOPES.map(s => (s.admin === 'Casey Lin' ? { ...s, source: 'temp' } : s)) });
+  const row = ui.rowOf('Casey Lin');
+  assert.equal(row.querySelectorAll('button').length, 0);
+  assert.match(row.textContent, /Temporary\. It ends by itself\./);
+});
+
 test('editing a scope that ends keeps its end unless the admin picks another', opts, () => {
   const ui = mount('ScopesView', { scopes: SCOPES });
   ui.click(ui.button('Edit', ui.rowOf('Casey Lin')));

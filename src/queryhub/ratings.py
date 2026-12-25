@@ -16,7 +16,7 @@ import logging
 import threading
 
 from . import config as cfg
-from . import db
+from . import db, local_users
 
 # Delay before posting the rating prompt so the result message (CSV
 # upload, completion DM) lands first in the user's DM thread. Slack's
@@ -222,7 +222,7 @@ def maybe_prompt(client, request: dict) -> None:
         if not cfg.ENV.slack_enabled or not is_enabled():
             return
         user_id = request.get("requester_slack_id")
-        if not user_id:
+        if not user_id or not local_users.has_slack(user_id):
             return
         request_id = request["id"]
         if has_rating(request_id):

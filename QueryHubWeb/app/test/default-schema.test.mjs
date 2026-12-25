@@ -90,7 +90,7 @@ function mountBar(extra) {
   w.useRef = ui.React.useRef; w.useState = ui.React.useState; w.useEffect = ui.React.useEffect;
   sliceFunction('qh-app.jsx', 'qhActionBarOverflows', w); sliceFunction('qh-app.jsx', 'qhFitActionBar', w);
   sliceFunction('qh-app.jsx', 'RunOnOpt', w); sliceFunction('qh-app.jsx', 'QhSchemaPick', w);
-  w.QH_DSCHEMA_TITLE = 'Unqualified names resolve to this schema first. The approver sees it.';
+  w.QH_DSCHEMA_TITLE = 'Names without a schema resolve to this schema first.';
   w.QH_KBD = { run: 'Ctrl Enter', newq: '', wrap: '', stmt: '' };
   w.MaskToggle = w.MaskToggle || (() => null);
   const Bar = sliceFunction('qh-app.jsx', 'ActionBar', w);

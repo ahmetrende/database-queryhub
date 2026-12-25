@@ -433,8 +433,8 @@ test('the layer CSS and the shortcut list', () => {
   assert.match(html, /\.qh-occ \{ background: var\(--bg-strong\)/, 'a grey fill, not the faint brand tint');
   assert.match(html, /\.qh-pair \{ background: var\(--bg-medium\)/);
   const src = web('qh-editor.jsx');
-  for (const k of ['Previous / next statement', 'Move line up / down', 'Add missing semicolons', 'Wrap the selection',
-                   'The closing mark goes in too. Backspace removes an empty pair',
+  for (const k of ['Go to the previous or next statement', 'Move the line up or down', 'Add the missing semicolons', 'Wrap the selection',
+                   'Add the closing mark too. Backspace removes an empty pair',
                    'Go to the matching bracket, CASE/END or BEGIN/END']) {
     assert.ok(src.includes(k), k);
   }

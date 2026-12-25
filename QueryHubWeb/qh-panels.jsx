@@ -1779,7 +1779,7 @@ function Sidebar({ onImportData, onOpenRoles, revealTable, onScriptCreate, onOpe
           <div className="qh-side-empty">
             <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 17.3l-6.2 3.3 1.2-6.9L2 8.9l7-1L12 1.5l3 6.4 7 1-5 4.8 1.2 6.9z"/></svg>
             <div className="qh-side-empty-title">No saved queries yet</div>
-            <div className="qh-side-empty-sub">Save one from a tab's right-click menu, or when closing a tab with unsaved edits.</div>
+            <div className="qh-side-empty-sub">Click Save on a query to keep it here.</div>
           </div>
         )}
         {mode === 'saved' && saved.map(s => {
@@ -1814,7 +1814,7 @@ function Sidebar({ onImportData, onOpenRoles, revealTable, onScriptCreate, onOpe
           <div className="qh-side-top">
             <button className="qh-newq-btn" onClick={onSaveSession}>
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M19 21H5a2 2 0 01-2-2V5a2 2 0 012-2h11l5 5v11a2 2 0 01-2 2z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>
-              Save current workspace
+              Save workspace
             </button>
           </div>
         )}
@@ -1822,7 +1822,7 @@ function Sidebar({ onImportData, onOpenRoles, revealTable, onScriptCreate, onOpe
           <div className="qh-side-empty">
             <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2 2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>
             <div className="qh-side-empty-title">No saved sessions</div>
-            <div className="qh-side-empty-sub">Save all open tabs as one named workspace, then restore it anytime — here or on another device.</div>
+            <div className="qh-side-empty-sub">Save all open tabs as one named workspace. Restore it at any time, here or on another device.</div>
           </div>
         )}
         {mode === 'sessions' && sessions.map(s => (
@@ -1893,6 +1893,12 @@ function Sidebar({ onImportData, onOpenRoles, revealTable, onScriptCreate, onOpe
             {QH_HIST_FILTERS.map(([key, label]) => (
               <button key={key} className={'qh-hfilter' + (hfilter === key ? ' is-on' : '')} aria-pressed={hfilter === key} onClick={() => setHfilter(key)}>{label}</button>
             ))}
+          </div>
+        )}
+        {mode === 'history' && !hsActive && history.length === 0 && !(pending && pending.length) && (
+          <div className="qh-side-empty">
+            <div className="qh-side-empty-title">No queries yet</div>
+            <div className="qh-side-empty-sub">Your queries show here.</div>
           </div>
         )}
         {mode === 'history' && !hsActive && history.length > 0 && hvisible.length === 0 && (
@@ -2096,7 +2102,7 @@ function RequestAccessModal({ onClose, onSubmit, load }) {
             ? <div className="qh-req-warn" role="alert">{done.warn}</div>
             : <div className="qh-req-ok" role="status">
                 {done.id ? <>You sent request <span className="qh-req-id">{done.id}</span>. </> : 'You sent the request. '}
-                You get a DM when a DBA decides.
+                You get a message when a DBA decides.
               </div>}
         </div>
         <div className="qh-modal-foot">
@@ -2112,10 +2118,10 @@ function RequestAccessModal({ onClose, onSubmit, load }) {
         <div>
           <div className="qh-modal-title">{free && !hidden ? 'Ask for a new endpoint' : 'Request access to a database'}</div>
           <div className="qh-modal-sub">{hidden
-            ? 'Type the server and the database. The DBA team matches the name to a connection. You get a DM when a DBA decides.'
+            ? 'Type the server and the database. The DBA team matches the name to a connection. You get a message when a DBA decides.'
             : free
               ? 'For a server QueryHub does not have yet. This one arrives as free text and an admin resolves it by hand, so name it exactly.'
-              : 'Goes to the DBA team in Slack for review. You get a DM when a DBA grants it.'}</div>
+              : 'A DBA decides on this request. You get a message with the answer.'}</div>
         </div>
         <button className="qh-icon-btn" onClick={onClose} aria-label="Close">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -2126,7 +2132,7 @@ function RequestAccessModal({ onClose, onSubmit, load }) {
 
         {!free && !pick && (
           <div className="qh-field">
-            <span className="qh-field-lbl">Which database?</span>
+            <span className="qh-field-lbl">Server</span>
             {rows === null
               ? <div className="qh-req-load"><span className="qh-spin" />Working out what you are missing…</div>
               : (
@@ -2151,7 +2157,7 @@ function RequestAccessModal({ onClose, onSubmit, load }) {
                     ))}
                     {!matches.length && <div className="qh-reqlist-none">{rows.length
                       ? 'No target matches “' + q.trim() + '”.'
-                      : 'Nothing left to request — you already reach every database QueryHub has.'}</div>}
+                      : 'Nothing left to request. You already reach every database in QueryHub.'}</div>}
                   </div>
                   {/* The escape hatch belongs where the search failed rather
                       than in the footer: under the list is where someone is
@@ -2325,7 +2331,7 @@ function RequestAutoApproveModal({ conns, onClose, onSubmit, load }) {
       <div className="qh-modal-head">
         <div>
           <div className="qh-modal-title">Request auto-approve</div>
-          <div className="qh-modal-sub">For a set time, your matching queries run without a DBA review. A DBA decides on this request. You get a DM with the answer.</div>
+          <div className="qh-modal-sub">For a set time, your matching queries run without a DBA review. A DBA decides on this request. You get a message with the answer.</div>
         </div>
         <button className="qh-icon-btn" onClick={onClose} aria-label="Close">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -2353,8 +2359,8 @@ function RequestAutoApproveModal({ conns, onClose, onSubmit, load }) {
         <div className="qh-field">
           <span className="qh-field-lbl">Queries to auto-approve</span>
           <div className="qh-seg">
-            <button className={'qh-seg-opt' + (eff === 'RO' ? ' is-active' : '')} onClick={() => setTier('RO')}><TierBadge tier="RO" sm />Reads only</button>
-            <button className={'qh-seg-opt' + (eff === 'RW' ? ' is-active' : '')} disabled={!rwOk} title={rwOk ? undefined : rwReason} onClick={() => setTier('RW')}><TierBadge tier="RW" sm />Reads and writes</button>
+            <button className={'qh-seg-opt' + (eff === 'RO' ? ' is-active' : '')} onClick={() => setTier('RO')}><TierBadge tier="RO" sm />{qhTierProse('RO')}</button>
+            <button className={'qh-seg-opt' + (eff === 'RW' ? ' is-active' : '')} disabled={!rwOk} title={rwOk ? undefined : rwReason} onClick={() => setTier('RW')}><TierBadge tier="RW" sm />{qhTierProse('RW')}</button>
           </div>
           <span className="qh-req-note">Schema changes (DDL) are always reviewed and cannot be asked for.</span>
         </div>
@@ -2590,7 +2596,7 @@ function ResultsPanel({ tab, setTab, result: liveResult, messages, audit, status
               the switch that produced it: the grid is what someone reads, quotes
               and screenshots, and it must never look like a masked one. */}
           {result && unmasked && (
-            <span className="qh-res-unmasked" title="This result came back unmasked — PII columns hold real values.">
+            <span className="qh-res-unmasked" title="This result has unmasked data in its PII columns.">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 017.5-1.8"/></svg>
               Unmasked
             </span>
@@ -3601,7 +3607,7 @@ function ResultsView({ result: baseResult, status, onToast, colMeta, unmasked, e
                       gridContextMenu(null, ci, e);
                     }}
                     title={colTitle(c)}>
-                    <span className="qh-th-name">{c}{pii && <span className={'qh-pii-dot' + (unmasked ? ' is-open' : '')} title={unmasked ? 'PII — returned unmasked (real values)' : 'Masked (PII)'} />}</span>
+                    <span className="qh-th-name">{c}{pii && <span className={'qh-pii-dot' + (unmasked ? ' is-open' : '')} title={unmasked ? 'PII, unmasked' : 'Masked (PII)'} />}</span>
                     {tools.enabled && (() => {
                       const dir = tools.sort && tools.sort.col === c ? tools.sort.dir : null;
                       const d = dir === 'asc' ? 'M12 19V5M5 12l7-7 7 7' : dir === 'desc' ? 'M12 5v14M5 12l7 7 7-7' : 'M8 9l4-4 4 4M8 15l4 4 4-4';

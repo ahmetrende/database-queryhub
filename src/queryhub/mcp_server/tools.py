@@ -623,7 +623,7 @@ def fetch_result(request_id: int, offset: int = 0, limit: int = 50) -> dict:
     if _ran_unmasked(row["id"]):
         raise ToolError(
             "unmasked_result",
-            f"Request {row['id']} ran without masking. QueryHub does not send "
+            f"Request {row['id']} has unmasked data. QueryHub does not send "
             f"its rows through MCP. Open the result in the web UI.")
     p = Path(row["csv_file_path"])
     if not p.is_file():

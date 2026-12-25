@@ -19,7 +19,7 @@ def route(monkeypatch):
     state = {"row": {}, "page": 3, "path": None}
     monkeypatch.setattr(routes_queries.deps, "require_whitelisted", lambda c: None)
     monkeypatch.setattr(routes_queries, "_own_request", lambda rid, uid: state["row"])
-    monkeypatch.setattr(routes_queries, "_result_file", lambda row: state["path"])
+    monkeypatch.setattr(routes_queries, "_result_file", lambda row, claims: state["path"])
     monkeypatch.setattr(routes_queries, "_masked_pii_cols", lambda *a, **k: [])
     monkeypatch.setattr(routes_queries, "_ran_unmasked", lambda rid: False)
     monkeypatch.setattr(routes_queries.mapping, "run_ms", lambda row: 1)

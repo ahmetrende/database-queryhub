@@ -127,6 +127,7 @@ const MOCK_USERS = {
   'dana.kaur':  { slackId: 'U04AB12CD', name: 'Dana Kaur', initials: 'DK', role: 'super' },
   'ben.donnelly': { slackId: 'U07BD', name: 'Ben Donnelly', initials: 'BD', role: 'developer' },
   'amara.osei': { slackId: 'U07AZ', name: 'Amara Osei', initials: 'AO', role: 'dba' },
+  'selin.arda': { slackId: 'U09SA', name: 'Selin Arda', initials: 'SA', role: 'dba', level: 'jr_dba' },
 };
 function mockSession() {
   try { const s = JSON.parse(localStorage.getItem(MOCK_SESSION_KEY) || 'null'); if (s && s.handle) return s; } catch (e) {}
@@ -144,7 +145,7 @@ function mockUser() {
   const brand = window.qhBrand ? window.qhBrand() : { org: 'Example' };
   return {
     id: base.slackId, slackId: base.slackId, handle: s.handle, name: base.name,
-    initials: base.initials, role: s.role || base.role, team: brand.org,
+    initials: base.initials, role: s.role || base.role, ...(base.level ? { level: base.level } : null), team: brand.org,
     avatar: window.qhMockAvatar ? window.qhMockAvatar(base.initials) : null,
     mustChangePassword: false,
     // Data import (2026-12-10). The server sends true only when import is on,
@@ -303,6 +304,11 @@ const MOCK_CHANGELOG = [
 
 // ---------- Admin-side mock state (seeds moved here from the old mock hook) ----------
 const MOCK_QUEUE = [
+  // A Jr DBA asks for a result without masking (migration 240).
+  { id: 'q_9a10', submitter: { name: 'Selin Arda', initials: 'SA', slackId: 'U09SA' },
+    connectionId: 'prod-main', databaseId: 'payments', env: 'production', tier: 'RO', unmaskAsked: true,
+    sql: 'SELECT id, email\nFROM customers\nWHERE id = 4711;', statements: 1, piiCols: ['email'], estRows: 1, estTables: ['customers'],
+    reason: 'Compare the stored address with the one in the ticket.', submittedAt: isoAgo(1000 * 60 * 2) },
   { id: 'q_8f21', submitter: { name: 'Elena Silva', initials: 'ES', slackId: 'U07EF', trust: 92 },
     connectionId: 'prod-main', databaseId: 'payments', env: 'production', tier: 'RW',
     sql: "UPDATE payouts\nSET status = 'retry'\nWHERE status = 'failed'\n  AND created_at::date = current_date;",
@@ -476,7 +482,7 @@ const MOCK_SCOPES = [
   // `dba.*` stay admin-only principals (no requesters row) — g_8 depends on it.
   { id: 's_3', admin: 'clara.alvarez', role: 'dba', canApprove: ['RO', 'RW'], connections: ['prod-main', 'prod-replica'], teams: ['payments'], expiresAt: null },
   // An end date (migration 147, 2026-10-23): this cover ends within the week.
-  { id: 's_4', admin: 'oncall.eli', role: 'dba', canApprove: ['RO'], connections: ['prod-replica'], expiresAt: isoIn(1000 * 60 * 60 * 52) },
+  { id: 's_4', admin: 'oncall.eli', role: 'dba', canApprove: ['RO'], connections: ['prod-replica'], source: 'temp', expiresAt: isoIn(1000 * 60 * 60 * 52) },
 ];
 
 // `enabled` is the server's field (CODE brief 2026-09-01 §4) — a disabled person
@@ -719,18 +725,18 @@ const MOCK_CONFIG = {
       { key: 'approval_timeout_min', label: 'Approval timeout (min)', type: 'int', description: 'Pending queries auto-expire this long after submission with no decision.' },
       { key: 'auto_approve_max_rows', label: 'Auto-approve row ceiling', type: 'int', description: 'Hard cap on rows any auto-approve grant may return, regardless of the grant.' },
     ] },
-    { id: 'execution', title: 'Execution limits', items: [
+    { id: 'execution', title: 'Query execution', items: [
       { key: 'statement_timeout_sec', label: 'Statement timeout (sec)', type: 'int', description: 'Cancel any statement still running after this long.' },
       { key: 'max_rows_returned', label: 'Max rows returned', type: 'int', description: 'Upper bound on a result set before the grid truncates it.' },
       { key: 'default_page_size', label: 'Default page size', type: 'int', description: 'Rows fetched per page in the results grid.' },
       { key: 'export_row_cap', label: 'Export & copy cap', type: 'int', description: 'Ceiling on CSV / XLSX export and clipboard copy.' },
     ] },
-    { id: 'pii', title: 'Data protection & PII', items: [
+    { id: 'pii', title: 'Data protection (PII)', items: [
       { key: 'pii_mask_on_return', label: 'Mask PII on return', type: 'bool', description: 'Detected PII columns are masked in results and exports.' },
       { key: 'pii_strip_from_export', label: 'Strip PII from exports', type: 'bool', description: 'Remove PII columns entirely from CSV / XLSX rather than masking them.' },
       { key: 'pii_detection', label: 'Detection sensitivity', type: 'str', description: 'How aggressively the classifier flags columns as PII: strict | balanced | relaxed.' },
     ] },
-    { id: 'slack', title: 'Slack integration', items: [
+    { id: 'slack', title: 'Slack & notifications', items: [
       { key: 'slack_workspace', label: 'Workspace', type: 'str', description: 'Connected Slack workspace. Blank disables Slack entirely (web-only approvals).' },
       { key: 'slack_approval_channel', label: 'Approval channel', type: 'str', description: 'Channel where new requests are posted for DBA review.' },
       { key: 'slack_slash_command', label: 'Slash command', type: 'str', description: 'Command developers type to submit a query from Slack.' },
@@ -743,10 +749,10 @@ const MOCK_CONFIG = {
     { id: 'retention', title: 'Retention', items: [
       { key: 'audit_retention_days', label: 'Audit log retention (days)', type: 'int', description: 'Admin audit trail is kept at least this long (immutable).' },
       { key: 'history_retention_days', label: 'Query history retention (days)', type: 'int', description: 'Per-developer run history older than this is purged.' },
-      { key: 'results_ttl_hours', label: 'Result cache TTL (hours)', type: 'int', description: 'How long a delivered result is kept before purge.' },
+      { key: 'results_ttl_hours', label: 'Result retention (hours)', type: 'int', description: 'How long a delivered result is kept before purge.' },
     ] },
-    { id: 'web', title: 'Web UI', items: [
-      { key: 'web_auth_slack_enabled', label: 'Slack sign-in enabled', type: 'bool', description: 'Allow signing in to the web via Slack OIDC.' },
+    { id: 'web', title: 'Web app', items: [
+      { key: 'web_auth_slack_enabled', label: 'Sign in with Slack', type: 'bool', description: 'Allow signing in to the web via Slack OIDC.' },
       { key: 'web_auth_local_enabled', label: 'Local accounts enabled', type: 'bool', description: 'Allow built-in username / password accounts (vanilla profile).' },
       { key: 'web_base_url', label: 'Web base URL', type: 'str', description: 'Public base URL of the web app.' },
       { key: 'web_cookie_secure', label: 'Secure cookies', type: 'bool', description: 'Set the Secure flag on session cookies.' },
@@ -933,10 +939,13 @@ function mockFleet() {
   const D = (n) => new Date(Date.now() + n * 86400000).toISOString();
   const p = ADMIN.people[1] || ADMIN.people[0] || { handle: 'amara.osei', name: 'Amara Osei' };
   const t = ADMIN.teams[0] || { name: 'data-eng' };
-  // One mirrored row (no Remove) and one with reads auto-approved and an end date.
+  // One mirrored row (no Remove), and one grant with its auto-approve. The
+  // server keeps those as two rows: the grant and the waiver.
+  const oncall = { subjectType: 'team', subject: t.name, subjectName: t.name, tier: 'RO',
+    reason: 'Fleet-wide read access for on-call analysis.', expiresAt: D(45), createdAt: D(-20), syncedFrom: null, enabled: true };
   ADMIN.fleet = [
-    { id: 'fg_1', subjectType: 'team', subject: t.name, subjectName: t.name, tier: 'RO', autoApprove: true,
-      reason: 'Fleet-wide read access for on-call analysis.', expiresAt: D(45), createdAt: D(-20), syncedFrom: null, enabled: true },
+    { id: 'fg_1', ...oncall, autoApprove: false },
+    { id: 'fw_1', ...oncall, autoApprove: true },
     { id: 'fg_2', subjectType: 'user', subject: p.handle, subjectName: p.name, tier: 'RO', autoApprove: false,
       reason: 'Migrated from the old fleet-reader list.', expiresAt: null, createdAt: D(-90), syncedFrom: 'fleet_readers', enabled: true },
   ];
@@ -2613,6 +2622,7 @@ const qhApi = {
       // `isDba` (PR 260): true for a super-admin and for a DBA. A session saved
       // with `isDba: false` stands for a scoped or temporary admin.
       admin: { canApprove: u.role !== 'developer', role: u.role, connections: ['*'],
+        ...(u.level ? { level: u.level } : null),
         isDba: u.role === 'super' || (u.role === 'dba' && (mockSession() || {}).isDba !== false) } };
   }),
   providers: () => mockDelay({
@@ -3247,6 +3257,27 @@ const qhApi = {
   // While the kill switch is on, an approve is refused (409 kill_switch_on), as
   // POST /admin/queue/{id}/decision and /queue/batch-approve do. Deny and
   // Request changes stay open.
+  // Emergency mode. The Jr DBA is the mock identity with `level: 'jr_dba'`.
+  emergency: () => mockDelay(() => {
+    const me = mockUser() || {};
+    return me.level === 'jr_dba' ? { available: true, canOpen: true, session: ADMIN.emergency || null }
+      : { available: false, canOpen: false, session: null };
+  }, 120),
+  emergencyOpen: (reason) => mockDelay(() => {
+    if (String(reason || '').trim().length < 20) return mockFail('Write a reason of at least 20 characters.', 400, 'reason_too_short');
+    const me = mockUser() || {};
+    ADMIN.emergency = { id: '1', person: { slackId: me.slackId, name: me.name }, reason, openedAt: isoIn(0), endsAt: isoIn(1000 * 60 * 60), extendedAt: null };
+    return { session: ADMIN.emergency };
+  }, 200),
+  emergencyExtend: (reason) => mockDelay(() => {
+    if (String(reason || '').trim().length < 20) return mockFail('Write a reason of at least 20 characters.', 400, 'reason_too_short');
+    ADMIN.emergency = { ...ADMIN.emergency, extendedAt: isoIn(0), endsAt: isoIn(1000 * 60 * 120) };
+    return { session: ADMIN.emergency };
+  }, 200),
+  emergencyClose: () => mockDelay(() => { ADMIN.emergency = null; return { session: null }; }, 160),
+  adminEmergency: () => mockDelay(() => ({ enabled: true,
+    sessions: ADMIN.emergency ? [{ ...ADMIN.emergency, open: true, requests: 2 }] : [] }), 120),
+  adminEmergencyClose: () => mockDelay(() => { ADMIN.emergency = null; return { closed: true }; }, 160),
   adminDecision: (id, b) => mockDelay(() => {
     if (b.decision === 'approve' && ADMIN.kill.enabled) return mockFail(MOCK_KILL_APPROVE_SAY, 409, 'kill_switch_on');
     const it = ADMIN.queue.find(x => x.id === id);
@@ -3762,7 +3793,7 @@ const qhApi = {
   // MOCK: a team's first member stands in for its lead, because the mock teams
   // carry no lead. The ceiling is RO, as on the live fleet.
   // ---- admin: grants on every server (CODE 2026-10-06 (c)) ----
-  // RO only. A row with `autoApprove` also holds a fleet waiver. A mirrored row
+  // RO only. A row with `autoApprove` is a waiver: it gives no access. A mirrored row
   // (`syncedFrom`) cannot be revoked here. Writes are super-admin only.
   adminFleetGrants: () => mockDelay(() => ({ grants: mockFleet().slice() }), 200),
   adminAddFleetGrant: (b) => mockDelay(() => {
@@ -3777,23 +3808,28 @@ const qhApi = {
     const team = p.subjectType === 'team' ? ADMIN.teams.find(t => t.name === subject || t.id === subject) : null;
     if (!person && !team) return mockFail('Unknown ' + (p.subjectType === 'team' ? 'team' : 'person') + ': ' + subject + '.', 404, 'not_found');
     const key = person ? person.handle : team.name;
-    if (mockFleet().some(g => g.subjectType === p.subjectType && g.subject === key))
+    const has = (auto) => mockFleet().some(g => g.subjectType === p.subjectType && g.subject === key && !!g.autoApprove === auto);
+    const kinds = [false, true].filter(auto => (!auto || p.autoApprove) && !has(auto));
+    if (!kinds.length)
       return mockFail(key + ' already has read-only access to every server.', 409, 'conflict');
     if (!String(p.reason || '').trim()) return mockFail('Write a reason.', 400, 'reason_required');
-    const row = { id: mockId('fg'), subjectType: p.subjectType, subject: key, subjectName: person ? person.name : team.name, tier: 'RO',
-      autoApprove: !!p.autoApprove, reason: String(p.reason).trim(), expiresAt: p.expiresAt || null, createdAt: isoNow(), syncedFrom: null };
-    ADMIN.fleet = [row, ...ADMIN.fleet];
-    mockAudit('Granted RO on every server', row.subjectName + (row.autoApprove ? ' · reads auto-approved' : ''), 'grant');
-    return { id: row.id, waiverId: row.autoApprove ? mockId('fw') : null, subjectName: row.subjectName, tier: 'RO', autoApprove: row.autoApprove };
+    const made = kinds.map(auto => ({ id: mockId(auto ? 'fw' : 'fg'), subjectType: p.subjectType, subject: key, subjectName: person ? person.name : team.name, tier: 'RO',
+      autoApprove: auto, reason: String(p.reason).trim(), expiresAt: p.expiresAt || null, createdAt: isoNow(), syncedFrom: null }));
+    ADMIN.fleet = [...made, ...ADMIN.fleet];
+    const grant = made.find(r => !r.autoApprove), waiver = made.find(r => r.autoApprove);
+    mockAudit('Granted RO on every server', made[0].subjectName + (waiver ? ' · reads auto-approved' : ''), 'grant');
+    return { id: grant ? grant.id : null, waiverId: waiver ? waiver.id : null, subjectName: made[0].subjectName, tier: 'RO', autoApprove: !!waiver };
   }, 260),
   adminRevokeFleetGrant: (id, o) => mockDelay(() => {
     if (!mockUser() || mockUser().role !== 'super') return mockFail('Super-admin access required.', 403, 'forbidden');
     const r = mockFleet().find(g => g.id === id);
     if (!r) return mockFail('No such grant.', 404, 'not_found');
     if (r.syncedFrom) return mockFail('This grant comes from ' + r.syncedFrom + '. Change it there.', 409, 'mirrored');
-    ADMIN.fleet = ADMIN.fleet.filter(g => g.id !== id);
+    // The waiver of the same subject goes with its grant, as on the server.
+    const waiverToo = !r.autoApprove && ADMIN.fleet.some(g => g.autoApprove && !g.syncedFrom && g.subjectType === r.subjectType && g.subject === r.subject);
+    ADMIN.fleet = ADMIN.fleet.filter(g => g.id !== id && !(waiverToo && g.autoApprove && !g.syncedFrom && g.subjectType === r.subjectType && g.subject === r.subject));
     const why = o && typeof o.reason === 'string' ? o.reason.trim() : '';
-    mockAudit('Revoked RO on every server', r.subjectName + (r.autoApprove ? ' · and its waiver' : '') + (why ? ' · reason: ' + why : ''), 'reject');
+    mockAudit('Revoked RO on every server', r.subjectName + (waiverToo ? ' · and its waiver' : '') + (why ? ' · reason: ' + why : ''), 'reject');
     return null;
   }, 220),
   adminSetSuperAdminOnly: (conn, on) => mockDelay(() => {
