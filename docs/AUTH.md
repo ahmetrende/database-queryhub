@@ -789,7 +789,7 @@ A service key on an `/api` route of a person gets 401. There,
 
 | Route | Answer | Audit |
 |---|---|---|
-| `GET /connections` | Each connection that is not deleted: alias, engine, `env`, `superAdminOnly`, `replicaOf`, `grantable`, databases. No host, port or user name. | No |
+| `GET /connections` | Each connection that is not deleted: alias, engine, `env`, `superAdminOnly`, `replicaOf`, `grantable`, databases. Also `limits`. No host, port or user name. | No |
 | `GET /people/{principal}/effective-access` | The body of `GET /api/admin/people/{id}/effective-access`. | `effective_access_viewed` |
 | `GET /people/{principal}/grants` | The person's own grants, with `ended`. `databases: null` means every database. | No |
 | `GET /people/{principal}/auto-approve` | The person's own auto-approve rules. | No |
@@ -798,6 +798,9 @@ A service key on an `/api` route of a person gets 401. There,
 - `{principal}` is a Slack id or `local:<username>`. Another value gets 400.
 - `grantable` is false for the control-plane target, a super-admin-only target
   and a read replica. A true value does not promise a write.
+- `limits` has two numbers of days, counted from now. `grantMaxDays` is
+  `access_grant_default_days`, and `autoApproveMaxDays` is
+  `auto_approve_max_days`. A write with a later end gets 400 (§10.5).
 - `effective-access` takes an optional `onBehalfOf` (a principal id). It goes in
   the audit row.
 

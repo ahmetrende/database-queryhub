@@ -254,6 +254,38 @@ def test_the_connection_list_hides_what_the_door_never_writes(world, monkeypatch
     assert world["last_used_writes"] == 1
 
 
+@pytest.mark.parametrize("grant_days, rule_days", [(90, 90), (30, 14)])
+def test_connections_names_the_limits_that_a_write_enforces(
+        world, monkeypatch, grant_days, rule_days):
+    """The two numbers follow the settings, and the write routes refuse an end
+    one day after them. A fixed number in the answer fails the second case."""
+    from queryhub import config as cfg
+    from queryhub import db_scope, grants, targets
+    from queryhub.web import routes_service
+    settings = {"access_grant_default_days": grant_days,
+                "auto_approve_max_days": rule_days}
+    real = cfg.get_int
+    monkeypatch.setattr(cfg, "get_int",
+                        lambda key, *a, **k: settings.get(key) or real(key, *a, **k))
+    monkeypatch.setattr(targets, "list_admin_rows", list)
+    monkeypatch.setattr(grants, "control_plane_target_ids", frozenset)
+    monkeypatch.setattr(db_scope, "catalog_databases_map", lambda ids: {})
+    r = world["client"].get("/api/service/v1/connections",
+                            headers={"Authorization": f"Bearer {KEY}"})
+    assert r.status_code == 200, r.text
+    assert r.json()["limits"] == {"grantMaxDays": grant_days,
+                                  "autoApproveMaxDays": rule_days}
+
+    def end(days):
+        return (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
+    routes_service._grant_end({"expiresAt": end(grant_days - 1)})
+    routes_service._rule_end(end(rule_days - 1))
+    with pytest.raises(routes_service.Refused):
+        routes_service._grant_end({"expiresAt": end(grant_days + 1)})
+    with pytest.raises(routes_service.Refused):
+        routes_service._rule_end(end(rule_days + 1))
+
+
 @pytest.fixture
 def audit_sink(monkeypatch):
     rows = []
