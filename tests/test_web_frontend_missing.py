@@ -24,7 +24,7 @@ def client_without_build(monkeypatch):
     from queryhub import db
     from queryhub.slack_app import notifications
     monkeypatch.setattr(db, "init_pool", lambda: None)
-    monkeypatch.setattr(notifications, "dm_all_admins", lambda *a, **k: None)
+    monkeypatch.setattr(notifications, "announce_restart", lambda *a, **k: None)
     with TestClient(app.create_app()) as c:
         yield c
 

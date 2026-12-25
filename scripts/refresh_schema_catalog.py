@@ -20,7 +20,8 @@ screen saying it is old, so a target can sit stale for days -- an expired
 credential, a host that moved, a path that closed -- and the first symptom is
 somebody asking why a table they just created is missing. After
 `schema_refresh_alert_after` consecutive failures (default 3, i.e. ~3 hours)
-the admins get one DM, and one more when it recovers.
+the target goes into the daily summary DM to the admins
+(schema_refresh_digest.py): one line for each cause, at most one DM a day.
 
 The same run reads each Athena archive's freshness marker
 (`engine_config.freshness_marker`), enabled or not, and stores the verdict in
@@ -359,47 +360,55 @@ def main() -> int:
             log.exception("refresh health bookkeeping failed for %s", target.alias)
             continue
         if verdict["alert"]:
-            stale = verdict["stale_hours"]
-            since = (f"{stale:.0f}h" if stale is not None else "ever")
-            notices.append((target.alias,
-                            f":warning: Schema catalog for `{target.alias}` has "
-                            f"not refreshed in {since} "
-                            f"({verdict['failures']} runs in a row). Browse, "
-                            f"search and `/sql` autocomplete are serving an old "
-                            f"snapshot for it.\nLast error: {error}"))
+            log.warning("%s: the catalog stopped (%s runs in a row): %s",
+                        target.alias, verdict.get("failures"), error)
+            notices.append((target.alias, "stopped"))
         elif verdict["recovered"]:
-            notices.append((target.alias,
-                            f":white_check_mark: Schema catalog for "
-                            f"`{target.alias}` refreshed again."))
+            log.info("%s: the catalog refreshed again", target.alias)
+            notices.append((target.alias, "recovered"))
 
-    _announce(notices)
+    # The summary goes from the hourly run of the whole fleet only. The
+    # every-minute ClickHouse mode writes the health rows, and the next hourly
+    # run puts them in the summary.
+    if not (args.target or args.database or args.clickhouse_when_fresh):
+        _announce(notices)
     log.info("done: %d targets, %d skipped/failed entries, %d notice(s)",
              len(fleet), failures, len(notices))
     return 0
 
 
 def _announce(notices: list[tuple[str, str]]) -> None:
-    """DM the admins, once per notice. Best-effort: a Slack outage must not
-    cost the refresh — the health row is already written either way, so the
-    alert simply goes out on the next run."""
-    if not notices:
-        return
+    """Send the daily summary of the catalog problems when it is due.
+
+    `notices` holds what changed in this run, for the log only. The summary
+    reads the health rows, so it also shows what earlier runs wrote.
+    Best-effort: a Slack problem must not fail the refresh. The rows stay
+    unmarked, and the next hourly run sends the summary.
+    """
     try:
-        from slack_sdk.web import WebClient
+        from queryhub import schema_refresh_digest
         from queryhub.db import ENV
         from queryhub.slack_app import notifications
-        client = WebClient(token=ENV.slack_bot_token)
+        from queryhub import slack_client
+        client = slack_client.make(ENV.slack_bot_token)
         recipients = sorted({a["slack_user_id"] for a in admins.list_active()
                              if (a.get("slack_user_id") or "").startswith("U")})
+
+        def send(text: str) -> int:
+            sent = 0
+            for uid in recipients:
+                try:
+                    notifications.dm_requester(client, uid, text)
+                    sent += 1
+                except Exception:  # noqa: BLE001
+                    log.exception("catalog summary to %s failed", uid)
+            return sent
+
+        if schema_refresh_digest.send_if_due(send):
+            log.info("catalog summary sent to %d admin(s); %d change(s) in this run",
+                     len(recipients), len(notices))
     except Exception:  # noqa: BLE001
-        log.exception("could not build the notifier; notices not sent")
-        return
-    for alias, text in notices:
-        for uid in recipients:
-            try:
-                notifications.dm_requester(client, uid, text)
-            except Exception:  # noqa: BLE001
-                log.exception("catalog notice for %s to %s failed", alias, uid)
+        log.exception("the catalog summary failed; it goes with the next run")
 
 
 if __name__ == "__main__":

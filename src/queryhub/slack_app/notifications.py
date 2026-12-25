@@ -1961,20 +1961,25 @@ def update_user_scheduled_dm(
         )
 
 
-def dm_all_admins(client: WebClient, text: str) -> None:
-    """Best-effort service/ops notice DM'd to every active admin — used for
-    the restart 'back online' notification. Gated by bot_config
-    `service_restart_dm` (default OFF, so it stays quiet during development /
-    frequent deploys; set it 'on' to enable). Never raises: a failed DM must
-    not hold up startup."""
+def announce_restart(client: WebClient, service: str) -> None:
+    """Tell the admins that `service` ("bot" or "web") started again.
+
+    The bot and the web app of one deploy share one DM (service_restart.py).
+    bot_config `service_restart_dm` enables the DM. The default is off, so a
+    development host stays quiet. Never raises, and does not block the start
+    of the process."""
     try:
         from .. import config as cfg
         if (cfg.get_setting("service_restart_dm", "off") or "").strip().lower()\
                 not in {"on", "true", "yes", "1"}:
             return
+        from .. import service_restart
+        from ..web import build_info
+        build = (build_info.build() or {}).get("version") or None
+        service_restart.announce(
+            service, build, lambda text: dm_admins_now(client, text))
     except Exception:
-        return
-    dm_admins_now(client, text)
+        log.exception("restart notice for %s failed", service)
 
 
 def dm_admins_now(client: WebClient, text: str) -> None:

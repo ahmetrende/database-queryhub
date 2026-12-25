@@ -18,6 +18,9 @@ frontend and the endpoints it calls are explicitly outside it.
   The container image gets the versions from `docker/requirements.lock`.
 - **`query_to_xml` and similar functions are refused on PostgreSQL**, except for a
   super-admin. They run a text as SQL, and QueryHub cannot check that text.
+- **Apply migrations 246 and 247 before you restart.** They add the table
+  `service_restart_notice`, two columns to `schema_refresh_health` and the key
+  `schema_catalog_digest_hour`. Restart both `queryhub` and `queryhub-web`.
 - **Apply migration 245 before you restart.** It adds the table `admin_change_request`.
   Restart both `queryhub` and `queryhub-web`.
 - **Apply migration 243 before you restart.** It adds the setting
@@ -80,6 +83,21 @@ frontend and the endpoints it calls are explicitly outside it.
   is off on every install, so a deploy never opens the door.
 
 ### Changed
+
+- **The notice of a run with no approval says "executed".** The finished message reads
+  `Request 9 executed with no approval`. Before, it said `ran with no approval`. The request
+  card already says `executed`.
+- **One daily summary of the schema catalog problems.** The hourly catalog job sent one
+  DM for each connection whose catalog stopped, with the raw driver error, and one more
+  when it recovered. It now sends at most one DM a day, from the hour in
+  `schema_catalog_digest_hour` (default 9, display timezone). The DM has one line for
+  each cause and splits New, Continuing and Fixed. A day with nothing new and nothing
+  fixed sends none. The raw error stays in `schema_refresh_health.last_error` and in
+  the log of the job.
+- **One DM for one restart.** With `service_restart_dm` on, a deploy sent two DMs, one
+  from the bot and one from the web app. Each process now writes its start to
+  `service_restart_notice` and waits 45 seconds. One DM then names both and the build:
+  `QueryHub restarted: the bot and the web app are online. Build r1200.`
 
 - **The Slack request card is shorter.** Line 1 shows the tier, the request and the
   requester. Line 2 shows the connection, the database, the door and the row estimate,

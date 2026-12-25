@@ -1021,10 +1021,16 @@ def record_refresh(target_id: int, ok: bool, error: str | None,
         alert, recovered = refresh_verdict(
             ok, failures, outstanding, alert_after)
         if alert:
-            cur.execute("UPDATE schema_refresh_health SET alerted_at = NOW() "
+            cur.execute("UPDATE schema_refresh_health SET alerted_at = NOW(), "
+                        "       recovered_at = NULL "
                         " WHERE target_server_id = %s", (target_id,))
         elif recovered:
-            cur.execute("UPDATE schema_refresh_health SET alerted_at = NULL "
+            # recovered_at puts the connection under "Fixed" in the daily
+            # summary. It stays NULL when no summary showed the problem: the
+            # admins do not read that a problem ended which nobody told them of.
+            cur.execute("UPDATE schema_refresh_health SET alerted_at = NULL, "
+                        "       recovered_at = CASE WHEN reported_at >= alerted_at "
+                        "                           THEN NOW() END "
                         " WHERE target_server_id = %s", (target_id,))
 
     stale_hours = None

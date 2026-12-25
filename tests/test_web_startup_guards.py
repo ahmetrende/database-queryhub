@@ -24,7 +24,7 @@ def boot(monkeypatch):
     """Start the web app with no database and no Slack."""
     monkeypatch.setattr(db, "init_pool", lambda: None)
     from queryhub.slack_app import notifications
-    monkeypatch.setattr(notifications, "dm_all_admins", lambda *a, **k: None)
+    monkeypatch.setattr(notifications, "announce_restart", lambda *a, **k: None)
     return lambda: TestClient(web_app.create_app())
 
 

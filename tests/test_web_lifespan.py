@@ -29,7 +29,7 @@ from queryhub.web import app as web_app
 def _quiet(monkeypatch):
     logging.disable(logging.CRITICAL)
     from queryhub.slack_app import notifications
-    monkeypatch.setattr(notifications, "dm_all_admins", lambda *a, **k: None)
+    monkeypatch.setattr(notifications, "announce_restart", lambda *a, **k: None)
     yield
     logging.disable(logging.NOTSET)
 

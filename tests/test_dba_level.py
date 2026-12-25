@@ -428,7 +428,7 @@ def client(world, monkeypatch):
     logging.disable(logging.CRITICAL)
     monkeypatch.setattr(db, "init_pool", lambda: None)
     from queryhub.slack_app import notifications
-    monkeypatch.setattr(notifications, "dm_all_admins", lambda *a, **k: None)
+    monkeypatch.setattr(notifications, "announce_restart", lambda *a, **k: None)
     monkeypatch.setattr(sessions, "verify_access",
                         lambda t: {"sub": t, "sid": "sid-" + t, "provider": "slack"}
                         if t in PERSONAS else None)

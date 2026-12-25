@@ -193,8 +193,8 @@ def test_a_failed_connect_does_not_end_the_bot(caplog):
 def test_a_connect_that_works_says_so_and_tells_the_admins(monkeypatch, caplog):
     from queryhub import main
     told = []
-    monkeypatch.setattr(main.notifications, "dm_all_admins",
-                        lambda client, text: told.append(text))
+    monkeypatch.setattr(main.notifications, "announce_restart",
+                        lambda client, service: told.append(service))
 
     class Handler:
         def connect(self):

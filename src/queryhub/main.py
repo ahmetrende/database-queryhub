@@ -43,9 +43,7 @@ def _connect(handler, app, first: bool) -> bool:
         return False
     log.info("⚡️ Bolt app is running!")
     try:
-        notifications.dm_all_admins(
-            app.client, ":arrows_counterclockwise: *QueryHub bot* restarted "
-            "and is back online (Slack).")
+        notifications.announce_restart(app.client, "bot")
     except Exception:
         log.exception("startup admin DM failed")
     return True

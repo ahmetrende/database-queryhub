@@ -21,7 +21,7 @@ def refresh(monkeypatch):
     logging.disable(logging.CRITICAL)
     monkeypatch.setattr(db, "init_pool", lambda: None)
     from queryhub.slack_app import notifications
-    monkeypatch.setattr(notifications, "dm_all_admins", lambda *a, **k: None)
+    monkeypatch.setattr(notifications, "announce_restart", lambda *a, **k: None)
     monkeypatch.setattr(sessions, "rotate_refresh", lambda tok: {
         "id": 7, "slack_user_id": "U0EXAMPLE001", "auth_provider": "slack",
         "avatar_url": None, "refresh_token": "next"})

@@ -156,7 +156,7 @@ def test_the_web_app_becomes_ready_without_a_restart(pool, monkeypatch):
     /readyz again. It used to answer 503 until the process restarted."""
     monkeypatch.setattr(migration_state, "pending", lambda shipped: [])
     from queryhub.slack_app import notifications
-    monkeypatch.setattr(notifications, "dm_all_admins", lambda *a, **k: None)
+    monkeypatch.setattr(notifications, "announce_restart", lambda *a, **k: None)
     with TestClient(web_app.create_app()) as c:
         assert c.get("/readyz").status_code == 503
         assert c.get("/healthz").status_code == 200
