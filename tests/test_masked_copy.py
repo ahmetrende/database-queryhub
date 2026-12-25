@@ -95,8 +95,15 @@ def test_a_copy_out_of_a_view_counts():
     assert _copies("UPDATE t SET a = 1 WHERE id = 2", views) is False
 
 
+def test_the_table_form_of_a_copy_never_hides_a_name():
+    """`AS TABLE users` is `AS SELECT * FROM users`: each name stays, so the mask
+    stays. A newer sqlglot reads it so, and an older one does not read it and
+    counts it. A view can hide a name, so both count it there."""
+    assert _copies("CREATE TABLE b AS TABLE v", frozenset({"v"})) is True
+    assert _copies("CREATE TABLE b (n) AS TABLE users") is True
+
+
 def test_what_cannot_be_read_counts():
-    assert _copies("CREATE TABLE b AS TABLE users") is True
     assert _copies("UPDATE t SET (((") is True
 
 
