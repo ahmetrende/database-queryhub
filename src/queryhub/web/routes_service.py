@@ -107,6 +107,10 @@ def service_connections(svc: ServicePrincipal = Depends(require_service(READ))):
     control-plane target, a super-admin-only target and a read replica. A
     true value does not promise a write: the tier and environment rules still
     apply. No host, port or user name is in the answer. No audit row.
+
+    `limits` has the most days that a grant and an auto-approve rule can last.
+    The write routes check an end against the same two functions, so a service
+    can name the limit before a person asks for a longer end.
     """
     rows = _connection_rows()
     control = grants.control_plane_target_ids()
@@ -126,7 +130,13 @@ def service_connections(svc: ServicePrincipal = Depends(require_service(READ))):
                               or replica),
             "databases": catalog.get(r["id"], []),
         })
-    return {"connections": out}
+    return {
+        "connections": out,
+        "limits": {
+            "grantMaxDays": access_grant_default.default_days(),
+            "autoApproveMaxDays": auto_approve_limits.max_days(),
+        },
+    }
 
 
 @router.get("/people/{principal}/effective-access")

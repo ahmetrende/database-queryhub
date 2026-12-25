@@ -421,6 +421,9 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Added
 
+- **A service can read the longest end that it can ask for.** `GET /api/service/v1/connections`
+  also returns `limits`: `grantMaxDays` and `autoApproveMaxDays`. The numbers come from
+  `access_grant_default_days` and `auto_approve_max_days`. The other fields do not change.
 - **A Jr DBA asks for admin changes, and a super-admin approves them.** The Grants,
   Auto-approve, Admin scopes, Teams, Roles and System configuration pages open for a Jr DBA.
   Save asks for a reason and changes nothing. The super-admin sees each line of the change on
