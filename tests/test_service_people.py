@@ -630,9 +630,6 @@ def test_check_domain(monkeypatch, domain, email, ok):
 
 def _fake_slack(monkeypatch, answer):
     """users.info answers `answer`: a dict for the user, or an exception."""
-    import slack_sdk.errors
-    import slack_sdk.web
-
     class Client:
         def __init__(self, **kw):
             pass
@@ -642,7 +639,7 @@ def _fake_slack(monkeypatch, answer):
                 raise answer
             return {"user": answer}
 
-    monkeypatch.setattr(slack_sdk.web, "WebClient", Client)
+    monkeypatch.setattr("queryhub.slack_client.make", Client)
     monkeypatch.setattr(cfg, "ENV", SimpleNamespace(slack_enabled=True,
                                                     slack_bot_token="xoxb-test"))
 

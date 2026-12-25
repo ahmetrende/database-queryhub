@@ -188,7 +188,7 @@ def test_notifications_never_raise(fn, args, monkeypatch):
         def __init__(self, *a, **k):
             raise RuntimeError("slack is unreachable")
 
-    monkeypatch.setattr("slack_sdk.web.WebClient", Boom)
+    monkeypatch.setattr("queryhub.slack_client.make", Boom)
     fn(*args)   # must return normally
 
 
@@ -208,7 +208,7 @@ def test_notification_reaches_the_grantee_with_the_tier_and_scope(monkeypatch):
         def chat_postMessage(self, channel, text):
             posted["channel"], posted["text"] = channel, text
 
-    monkeypatch.setattr("slack_sdk.web.WebClient", FakeClient)
+    monkeypatch.setattr("queryhub.slack_client.make", FakeClient)
     grants.notify_grantee("U0DEV", "U0DBA", ["demo-primary", "demo-replica"],
                           "rw", ["appdb"], whitelisted=True)
 
@@ -237,7 +237,7 @@ def test_notification_says_all_databases_when_unscoped(monkeypatch):
         def chat_postMessage(self, channel, text):
             posted["text"] = text
 
-    monkeypatch.setattr("slack_sdk.web.WebClient", FakeClient)
+    monkeypatch.setattr("queryhub.slack_client.make", FakeClient)
     grants.notify_grantee("U0DEV", None, ["demo-primary"], "ro", None)
     assert "all databases" in posted["text"]
     assert "by <@" not in posted["text"], "no granter -> no 'by' clause"

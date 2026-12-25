@@ -74,6 +74,19 @@ test('the app boots on the mock', opts, async () => {
   assert.equal(ui.doc.querySelector('.qh-crash'), null, 'no crash screen');
 });
 
+test('the top bar and Welcome do not say that approvals run in Slack', opts, async () => {
+  const ui = await boot('developer');
+  const sub = await until(ui, () => ui.doc.querySelector('.qh-home-sub'));
+  assert.equal(sub.textContent, 'Pick up where you left off, or start a new query.');
+  assert.equal(ui.doc.querySelector('.qh-slack-note'), null, 'no note beside the role badge');
+  assert.ok(ui.doc.querySelector('.qh-role-badge'), 'the role badge stays');
+});
+
+test('a super admin still reads that no approval is needed', opts, async () => {
+  const ui = await boot('super');
+  assert.equal(ui.doc.querySelector('.qh-slack-note').textContent, 'Full access · no approval');
+});
+
 test('History: the Waiting group lists the requests that wait, longest wait first', opts, async () => {
   const ui = await boot('developer');
   await openHistory(ui);

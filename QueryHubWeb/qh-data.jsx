@@ -921,12 +921,12 @@ function qhRiskHints(sql, cl) {
   const t = qhStripComments(sql || '').toLowerCase();
   const hints = [];
   if (!t.trim()) return hints;
-  if (cl && cl.multi) hints.push({ level: 'high', text: cl.statements.length + ' statements in one request — split them' });
-  if (qhWriteWithoutWhere(sql)) hints.push({ level: 'high', text: 'UPDATE/DELETE without WHERE — affects every row' });
-  if (/where\s+1\s*=\s*1|\bor\s+1\s*=\s*1|\bor\s+true\b/.test(t)) hints.push({ level: 'high', text: 'Always-true WHERE (1=1 / OR TRUE)' });
-  if (/\b(drop|truncate)\b/.test(t)) hints.push({ level: 'high', text: 'Destructive DDL (DROP / TRUNCATE)' });
-  if (/select\s+\*/.test(t)) hints.push({ level: 'med', text: 'SELECT * returns all columns — may include PII' });
-  if (/\bselect\b/.test(t) && !/\blimit\b/.test(t) && (!cl || cl.tier === 'RO')) hints.push({ level: 'med', text: 'No LIMIT — result set may be large' });
+  if (cl && cl.multi) hints.push({ level: 'high', text: cl.statements.length + ' statements in one request. Split them.' });
+  if (qhWriteWithoutWhere(sql)) hints.push({ level: 'high', text: 'UPDATE or DELETE without WHERE changes every row.' });
+  if (/where\s+1\s*=\s*1|\bor\s+1\s*=\s*1|\bor\s+true\b/.test(t)) hints.push({ level: 'high', text: 'The WHERE is always true (1=1 or OR TRUE).' });
+  if (/\b(drop|truncate)\b/.test(t)) hints.push({ level: 'high', text: 'Destructive statement (DROP or TRUNCATE).' });
+  if (/select\s+\*/.test(t)) hints.push({ level: 'med', text: 'SELECT * returns every column. It can include PII.' });
+  if (/\bselect\b/.test(t) && !/\blimit\b/.test(t) && (!cl || cl.tier === 'RO')) hints.push({ level: 'med', text: 'No LIMIT. The result can be large.' });
   if (/\blike\s+'%/.test(t)) hints.push({ level: 'low', text: 'Leading-wildcard LIKE — cannot use an index' });
   if (!hints.length) hints.push({ level: 'low', text: 'No obvious risks detected' });
   return hints;

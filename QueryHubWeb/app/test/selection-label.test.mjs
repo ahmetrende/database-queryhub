@@ -156,7 +156,7 @@ test('the app judges the selection: classify, blockers, PII, risks and Explain',
   // (qhParamPreviewText, 2026-11-20), so `:id` does not read as a syntax error.
   assert.match(app, /const verdictText = paramFound\.length/);
   assert.match(app, /const localClassify = qhClassify\(verdictText\);/);
-  assert.match(app, /useServerClassify\(verdictText, tab\.conn, tab\.db\)/);
+  assert.match(app, /useServerClassify\(verdictText, tab\.conn, tab\.db, verdictAgain\)/);
   assert.match(app, /qhShiftRanges\(qhBlockerRanges\(judged\.text, server\.blockers \|\| \[\]\), judged\.offset\)/);
   assert.match(app, /const pii = qhDetectPII\(judged\.text\);/);
   assert.match(app, /const riskHints = qhRiskHints\(judged\.text, classify\);/);

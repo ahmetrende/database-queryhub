@@ -22,10 +22,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Literal
 
 from . import display_time
 from . import config as cfg
 from . import db, engines
+
+if TYPE_CHECKING:
+    from . import jr_dba
 
 # Tier ordering — ddl is the most permissive.
 _TIER_RANK = {"ro": 0, "rw": 1, "ddl": 2}
@@ -300,6 +304,7 @@ def decision(
     at_time: datetime | None = None,
     rows: list[dict] | None = None,
     refused: list[dict] | None = None,
+    jr: jr_dba.View | None | Literal["ask"] = "ask",
 ) -> dict | None:
     """May this request skip review, and on what basis? None means a human
     approves it.
@@ -326,10 +331,23 @@ def decision(
     waivers for a caller asking about many scopes (`active_grants`), and
     `refused` collects the covering waivers that may not decide here, so their
     holder can be told why the request waits.
+
+    No waiver decides for a Jr DBA (jr_dba.py): the level has its own rule.
+    `jr` is `jr_dba.view(principal_id)`, for a caller that asks about many
+    targets. Left out, this function reads the level itself.
     """
     if target is None:
         return None
     archive = engines.archive_rule_applies(target)
+    if jr is not None:
+        from . import jr_dba            # lazy to avoid cycle
+        if jr != "ask" or jr_dba.is_jr(principal_id):
+            if archive:                 # a read by an admin, as before
+                return _archive_role_basis(target, principal_id, required_mode,
+                                           database_name)
+            return jr_dba.decision(required_mode, target,
+                                   None if jr == "ask" else jr,
+                                   principal_id=principal_id, at_time=at_time)
     if archive and required_mode != "ro":
         return None
 

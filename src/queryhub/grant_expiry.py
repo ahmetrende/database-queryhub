@@ -22,7 +22,7 @@ from slack_sdk import WebClient
 
 from . import display_time
 from . import config as cfg
-from . import db
+from . import db, local_users
 
 log = logging.getLogger(__name__)
 
@@ -216,9 +216,9 @@ def sweep(client: WebClient) -> int:
     floor = 0
     for h in thresholds():
         for g in due(h, floor):
-            people = recipients_for(g)
+            people = [p for p in recipients_for(g) if local_users.has_slack(p)]
             if not people:
-                # Nobody to tell (an empty team). Record it so the sweep does
+                # Nobody to tell (an empty team, or local accounts only). Record it so the sweep does
                 # not re-query this grant every minute until it expires.
                 _record(g, h, 0)
                 continue

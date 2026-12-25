@@ -68,6 +68,7 @@ An auto-approve rule made in the app is RO or RW, never DDL. This has no setting
 | `web_access_token_minutes` | `20` | Lifetime of the short access JWT. |
 | `web_refresh_token_hours` | `12` | Lifetime of the refresh token (the session's outer bound). |
 | `web_employment_grace_hours` | `2` | When Slack cannot answer users.info, a sign-in or refresh still passes if Slack called the person active within this many hours. An RW/DDL submit always needs a live answer. `0` = no grace. |
+| `web_employment_outage_until` | empty | The end of a Slack outage that the operator declares. Write ISO 8601 with an offset, for example `2026-12-23T20:00+03:00`. Until that time, a sign-in, a refresh and an RW/DDL submit pass when Slack cannot answer. The enabled requester or admin row is then the whole check. An answer of "gone" still refuses. Each write that passes leaves an `employment_outage_pass` audit row. Empty = off. A time more than 72 hours ahead is not used. |
 | `web_display_timezone` | `UTC` | Zone the UI formats every timestamp in (the DB always stores UTC). |
 | `awssm_cache_ttl_seconds` | `60` | How long the app holds a secret fetched from AWS Secrets Manager in memory. Longer means fewer API calls. Shorter reacts faster to a rotation. The app uses it only when a target's secrets provider is `awssm`. |
 | `web_metrics_enabled` | `off` | Serve `GET /metrics` in Prometheus text format: queue depth and age, request totals, approval/execution time, fleet and grant counts, kill switch, auth-event outbox backlog. While it is `off`, the route answers **404**, not 403. A 403 tells a caller that the endpoint exists. |
@@ -276,6 +277,10 @@ restart.
 | `service_restart_dm` | `off` | DM admins "back online" after a service restart. |
 | `auth_event_dm_enabled` | `on` | DM users on any grant/revoke change that affects them. |
 | `auth_event_poll_seconds` | `20` | Poll cadence for the auth-event outbox (read when the poller thread starts). |
+| `emergency_mode_enabled` | `off` | `on`: a Jr DBA can open an emergency session and run production RW and DDL for one hour with no approval. `off`: nobody can open one, and an open session gives no power. |
+| `emergency_notice_channel` | `""` | Slack channel id that gets each emergency notice, next to the DM to every super-admin. Empty = DMs only. |
+| `emergency_max_requests` | `100` | Most RW and DDL requests in one emergency session. |
+| `emergency_max_per_day` | `2` | Most emergency sessions one person can open in 24 hours. |
 | `grant_expiry_warn_enabled` | `on` | Warn a grant holder before a time-bounded grant lapses. Off leaves expiry silent, which is how it behaved before migration 098. |
 | `grant_expiry_warn_hours` | `24,4` | Comma-separated hours before expiry to warn at. Widest first wins, so a grant created with three hours left receives one message, not two. Each warning fires once per grant per deadline. An extension of a grant re-arms them, because the recorded deadline stops matching. Empty means no warnings, while the feature itself stays enabled. |
 
@@ -339,11 +344,14 @@ there. A rollout recipe is in [OPERATIONS.md §27](OPERATIONS.md#27-verifying-ta
 | `target_ssl_verify_hosts` | `""` | Hosts whose connections verify the certificate: `verify-full` for PostgreSQL, `TrustServerCertificate=no` for SQL Server. Example: `*.rds.amazonaws.com`. |
 | `target_ssl_verify_exempt_hosts` | `""` | Hosts whose connections never verify it, for a server whose certificate cannot be verified. It beats the verify list and a verifying `target_ssl_mode`. |
 
+| `target_require_auth` | `""` | libpq `require_auth` for every PostgreSQL target: the login methods that QueryHub accepts from the server. `scram-sha-256` accepts SCRAM only. `!password,!md5` accepts all but a clear-text or MD5 password. Empty accepts every method. It needs libpq 16 or later. |
+
 ClickHouse targets always verify, against the public CA bundle, host name
-included. The settings screen refuses two things:
+included. The settings screen refuses three things:
 
 - a verifying setting whose CA file is not readable on the host
 - a `target_ssl_mode` that libpq does not know
+- a `target_require_auth` that libpq does not know
 
 At startup, each process logs one line that counts the enabled targets that
 encrypt but do not verify the certificate.

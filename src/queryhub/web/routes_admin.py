@@ -42,7 +42,9 @@ from .. import (
     errors,
     grants,
     idp_sync_guard,
+    jr_dba,
     kill_switch,
+    local_users,
     manual_runs,
     origins,
     owner_approvers,
@@ -63,6 +65,7 @@ from .. import (
 from .. import config as cfg
 from .. import teams as teams_mod
 from . import admin, config_admin, deps, mapping, metrics
+from .. import slack_client
 
 _SLACK_ID_RE = re.compile(r"^[UW][A-Z0-9]{8,}$")
 # Local accounts are first-class principals: migration 075 widened the identity
@@ -90,6 +93,7 @@ _QUEUE_COLS = (
     "id, requester_slack_id, requester_name, target_server_id, database_name, "
     "query, justification, status, scheduled_for, bundle_id, position, "
     "risk_summary, origin, created_at, engine, required_tier, ai_assisted, "
+    "unmasked, "
     "default_schema, "
     # What uses each object that a DDL request drops or alters, read at
     # submit (migration 218). NULL means not checked.
@@ -110,7 +114,7 @@ _QUEUE_COLS = (
 # submit instead of re-deriving it (SEC-ENG). `database_name` because an
 # approver row can cover one database, or leave some out (migration 229).
 _SCOPE_COLS = ("id, query, target_server_id, database_name, requester_slack_id, "
-               "status, engine, required_tier")
+               "status, engine, required_tier, unmasked")
 
 
 def _alias_of(target_id) -> str | None:
@@ -141,8 +145,7 @@ def _slack_client():
     side effect, so a web approval works with no Slack SDK installed."""
     if not cfg.ENV.slack_enabled:
         return None
-    from slack_sdk import WebClient
-    return WebClient(token=cfg.ENV.slack_bot_token)
+    return slack_client.make(token=cfg.ENV.slack_bot_token)
 
 
 def _kill_switch_refusal(e: "core_decide.KillSwitchOn"):
@@ -257,6 +260,9 @@ def _attach_elevation(pairs: list) -> None:
 class DecisionIn(BaseModel):
     decision: str
     note: str | None = None
+    # Approve the result without masking. Read by the decision on one request
+    # only: a batch or a bundle approve always masks.
+    unmasked: bool = False
 
 
 @router.post("/queue/{request_id}/decision")
@@ -287,12 +293,14 @@ def admin_decision(request_id: int, body: DecisionIn,
     try:
         outcome = core_decide.decide(
             request_id, decision, by_id=uid, by_name=claims.get("name"),
-            reason=reason or None)
+            reason=reason or None, unmask=body.unmasked)
     except core_decide.KillSwitchOn as e:
         raise _kill_switch_refusal(e)
     except core_decide.FleetItemRefused as e:
         # One decision for the whole fleet run: no single-item decision.
         raise deps._error(409, e.code, e.message)
+    except core_decide.UnmaskRefused as e:
+        raise deps._error(403, e.code, e.message)
     if outcome is None:
         raise deps._error(409, "conflict",
                           "This request already has a decision.")
@@ -501,6 +509,8 @@ def set_kill(body: KillIn, claims: dict = Depends(deps.current_user)):
     unscoped admin, or a super-admin): this stops the whole fleet. Writes
     bot_config (runtime-effective) + an audit row."""
     uid = admin.require_admin(claims, "dba")   # PLA-1592 U4a: a DBA or a super-admin
+    if not body.enabled and jr_dba.is_jr(uid):
+        raise deps._error(403, "forbidden", jr_dba.KILL_OFF_MESSAGE)
     val = "on" if body.enabled else "off"
     with db.transaction() as cur:
         cur.execute(
@@ -619,7 +629,11 @@ def user_grant_entries(subject: str | None = None) -> list[dict]:
             "ORDER BY g.granted_at DESC", (subject, subject)):
         row["_subject_type"] = "user"
         row["_gid"] = f"u:{row['subject']}:{row['target_server_id']}"
-        out.append(mapping.grant_entry(row, _alias_of))
+        entry = mapping.grant_entry(row, _alias_of)
+        # A person's grant is one row with one tier, written only here.
+        entry["mixedTier"] = False
+        entry["syncedFrom"] = None
+        out.append(entry)
     return out
 
 
@@ -666,7 +680,14 @@ def team_grant_entries() -> list[dict]:
             "       min(g.valid_from) AS granted_at, "
             # The EARLIEST end, so a grant that stops on one database first is
             # not shown as lasting as long as its longest row.
-            "       min(g.valid_until) AS expires_at "
+            "       min(g.valid_until) AS expires_at, "
+            # Two flags for the editor. A team grant with more than one tier
+            # cannot be shown as one Level, so an edit in place would flatten
+            # it. A mirrored row is written again by the mirror, so an edit
+            # there does not last (the PATCH answers 409).
+            "       count(DISTINCT g.tier) > 1 AS mixed_tier, "
+            "       (array_agg(g.mirrored_from) "
+            "          FILTER (WHERE g.mirrored_from IS NOT NULL))[1] AS synced_from "
             "  FROM access_grant g "
             "  JOIN team t ON t.id = g.team_id AND NOT t.is_deleted "
             "  JOIN tier tr ON tr.name = g.tier "
@@ -689,7 +710,10 @@ def team_grant_entries() -> list[dict]:
         row["_subject_type"] = "team"
         row["_gid"] = f"t:{row['team_id']}:{row['target_server_id']}"
         row["granted_by"] = None
-        out.append(mapping.grant_entry(row, _alias_of))
+        entry = mapping.grant_entry(row, _alias_of)
+        entry["mixedTier"] = bool(row.get("mixed_tier"))
+        entry["syncedFrom"] = row.get("synced_from")
+        out.append(entry)
     return out
 
 
@@ -2213,8 +2237,7 @@ def _slack_profile(uid: str) -> dict:
     if not cfg.ENV.slack_enabled:
         return {}  # vanilla profile: no Slack to look a profile up in
     try:
-        from slack_sdk import WebClient
-        u = WebClient(token=cfg.ENV.slack_bot_token).users_info(user=uid)["user"]
+        u = slack_client.make(token=cfg.ENV.slack_bot_token).users_info(user=uid)["user"]
         prof = u.get("profile", {}) or {}
         return {"name": u.get("real_name") or prof.get("display_name"),
                 "email": prof.get("email"), "tz": u.get("tz"),
@@ -3960,9 +3983,8 @@ def _name_matches(query: str, name: str | None, email: str | None) -> bool:
 
 
 def _directory_client():
-    from slack_sdk import WebClient
     from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
-    client = WebClient(token=cfg.ENV.slack_bot_token, timeout=10)
+    client = slack_client.make(token=cfg.ENV.slack_bot_token, timeout=10)
     client.retry_handlers.append(RateLimitErrorRetryHandler(max_retry_count=2))
     return client
 
@@ -6418,6 +6440,10 @@ def admin_ask_endpoint(req_id: int, body: EndpointAskIn,
         raise deps._error(503, "server_error",
                           "QueryHub cannot send a Slack DM. Contact the requester "
                           "yourself.")
+    if not local_users.has_slack(req["requester_slack_id"]):
+        raise deps._error(409, "conflict",
+                          "The requester has a local account and no Slack. Contact "
+                          "the requester yourself.")
     message = (body.message or "").strip() or None
     typed = endpoint_match.requested_server(req)
     from ..slack_app import notifications
@@ -6625,7 +6651,7 @@ def admin_delete_scope(admin_id: str, claims: dict = Depends(deps.current_user))
         if cur.fetchone() is None:
             raise deps._error(404, "not_found",
                               "No active permanent admin to remove. "
-                              "Manage temporary admin grants in Slack.")
+                              "A temporary admin grant ends on its own date.")
         audit.log_in(cur, None, uid, claims.get("name"), "admin_scope_removed",
                      {"admin": admin_id})
 

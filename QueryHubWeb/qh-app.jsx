@@ -213,7 +213,7 @@ function qhSaveReason(list, text) {
   return next;
 }
 
-function useServerClassify(sql, connId, dbId) {
+function useServerClassify(sql, connId, dbId, again) {
   const [verdict, setVerdict] = React.useState(null);
   const keyRef = React.useRef('');
   const key = connId + '|' + dbId + '|' + sql;
@@ -238,7 +238,9 @@ function useServerClassify(sql, connId, dbId) {
         .catch(() => { if (keyRef.current === key) setVerdict(null); });
     }, QH_CLASSIFY_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [key]);
+    // `again` asks once more for the same text: an emergency session opened or
+    // closed, and the answer to "does it wait?" is another one.
+  }, [key, again]);
 
   // The verdict can be for an older text until the new answer lands. The tier
   // chip may show it meanwhile. `forKey` says which text it judged, so the
@@ -1027,7 +1029,7 @@ function App() {
     qhApi.me()
       // `isDba` sits in the `admin` block of /me, not in `user` (PR 260). It is
       // false when the field is absent, so an older server never widens the nav.
-      .then(m => { if (alive) { window.QH_TZ = (m && m.displayTz) || 'Europe/Istanbul'; setSlackEnabled(!m || m.slackEnabled !== false); wsClaim(m && m.user); setUser(m.user ? { ...m.user, isDba: !!(m.admin && m.admin.isDba === true) } : null); } })
+      .then(m => { if (alive) { window.QH_TZ = (m && m.displayTz) || 'Europe/Istanbul'; setSlackEnabled(!m || m.slackEnabled !== false); wsClaim(m && m.user); setUser(m.user ? { ...m.user, isDba: !!(m.admin && m.admin.isDba === true), level: (m.admin && m.admin.level) || null } : null); } })
       .catch(() => { if (alive) setUser(null); })
       .finally(() => { if (alive) setAuthChecked(true); });
     const onSignedOut = () => setUser(null);
@@ -1229,7 +1231,9 @@ function App() {
       + '. Run asks for their values.'
     : null;
   const localClassify = qhClassify(verdictText);
-  const server = useServerClassify(verdictText, tab.conn, tab.db);
+  const [verdictAgain, setVerdictAgain] = React.useState(0);
+  const refreshVerdict = React.useCallback(() => setVerdictAgain(n => n + 1), []);
+  const server = useServerClassify(verdictText, tab.conn, tab.db, verdictAgain);
   const classify = React.useMemo(() => {
     if (!server) return localClassify;
     return {
@@ -1418,7 +1422,7 @@ function App() {
   // client used to own this rule and had it wrong in two directions at once
   // (it thought DDL-only, and it ignored auto-approval).
   const why = tab.justification || '';
-  const needWhy = !!(server && server.requiresJustification);
+  const needWhy = qhNeedsWhy(server, user, tab);
   const needWhySched = qhNeedsWhyWhenReviewed(server);
   // Appearing is driven by a settled verdict (classify is debounced), so the
   // field cannot flicker mid-word. Disappearing is not: once shown it stays
@@ -2858,6 +2862,10 @@ function App() {
         </div>
       )}
 
+      <EmergencyBar user={user} isSuper={isSuper} onToast={pushToast} onChange={refreshVerdict}
+        waits={view === 'dev' && !!(server && !server.blocked && server.tier !== 'RO' && !server.willAutoApprove)}
+        note={view === 'dev' && server ? server.note : null} />
+
       {view === 'dev' && (
       <div className={'qh-main side-' + t.sidebarSide}>
         {t.sidebarSide === 'left' && sideEl}
@@ -2920,7 +2928,7 @@ function App() {
                 isAdminUser={isAdminUser} onOpenFleet={() => setFleetOpen(qhFleetTabKey(tab))}
                 schedOpen={schedOpen} setSchedOpen={setSchedOpen} onSchedule={schedule}
                 why={why} onWhy={setWhy} whyNeedSched={needWhySched} whyErr={whyErr}
-                isSuper={isSuper} unmasked={!!tab.unmasked} onUnmask={(v) => patch(activeId, { unmasked: v })}
+                isSuper={isSuper} isJr={!!(user && user.level === 'jr_dba')} unmasked={!!tab.unmasked} onUnmask={(v) => patch(activeId, { unmasked: v })}
                 runOnConn={isSuper && conn && (conn.replicas || []).length ? conn : null} runOn={effRunOn(tab)}
                 onRunOn={(v) => patch(activeId, { runOn: v })}
                 schemas={qhIsPostgresConn(conn) ? qhSchemaChoices(editorSchema.schemas) : null}
@@ -2928,7 +2936,7 @@ function App() {
                 slackResult={!!(user && user.slackResultAvailable)} toSlack={toSlack} onToSlack={setToSlack}
               />
 
-              <WhyBar show={showWhy} need={needWhy} value={why} onChange={setWhy} err={whyErr && needWhy}
+              <WhyBar show={showWhy} need={needWhy} unmask={qhJrAsksReal(server, user, tab)} value={why} onChange={setWhy} err={whyErr && needWhy}
                 inputRef={whyRef} recent={reasons} autoApprove={autoApprove} tier={classify.tier} isSuper={isSuper}
                 onEnter={primary} onEscape={() => setEdFocus(n => n + 1)}
                 onOpen={() => {
@@ -3232,6 +3240,12 @@ function ModeEntry({ where, setView, pendingCount }) {
 function TopChrome({ resolvedDark, theme, setTheme, user, onSignOut, onForgetWorkspace, onChangePassword, view, onGoHome, role, lastSync, onFeedback, onWhatsNew, unseenNews, onDismissNews, slackEnabled, onOpenSubject, isAdminUser }) {
   const toggle = () => setTheme(resolvedDark ? 'light' : 'dark');
   const [menu, setMenu] = useState(false);
+  // No note for "approvals run in Slack": the web has its own approval queue. A Slack-less install still says where
+  // approvals happen.
+  const note = view === 'admin'
+    ? (slackEnabled ? 'Actions mirror to Slack' : 'Actions are audited')
+    : role === 'super' ? 'Full access · no approval'
+      : slackEnabled ? null : 'Approvals run in the admin panel';
   return (
     <header className="qh-top">
       <button className="qh-brand" onClick={onGoHome} title="Go to QueryHub home">
@@ -3240,16 +3254,7 @@ function TopChrome({ resolvedDark, theme, setTheme, user, onSignOut, onForgetWor
         <span className="qh-brand-tag">web</span>
       </button>
       <div className="qh-top-right">
-        <span className="qh-slack-note">
-          <span className="qh-slack-dot" />
-          {/* The claim follows the deployment: a Slack-less install told the
-              audience least able to check that approvals run in Slack. Same
-              policy either way — only the surface it happens on differs. */}
-          {view === 'admin'
-            ? (slackEnabled ? 'Actions mirror to Slack' : 'Actions are audited')
-            : role === 'super' ? 'Full access · no approval'
-              : (slackEnabled ? 'Approvals run in Slack' : 'Approvals run in the admin panel')}
-        </span>
+        {note && <span className="qh-slack-note"><span className="qh-slack-dot" />{note}</span>}
         <span className={'qh-role-badge role-' + (role || 'developer')} title="Change under Tweaks → Access"><span className="qh-role-emoji">{role === 'super' ? '⭐' : role === 'dba' ? '🔑' : '💻'}</span>{role === 'super' ? 'Super admin' : role === 'dba' ? 'DBA' : 'Developer'}</span>
         <button className="qh-icon-btn" onClick={onFeedback} title="Send feedback or report a bug" aria-label="Send feedback">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 11l18-5v12L3 14z"/><path d="M11.6 16.8a3 3 0 11-5.8-1.6"/></svg>
@@ -3331,6 +3336,19 @@ const ICN_WHY_OK = <svg width="14" height="14" viewBox="0 0 24 24" fill="none" s
 // requiresJustificationWhenScheduled is the old name for the same question and is
 // read for one release, so a server that has not shipped the rename still works.
 // Drop the fallback when it goes.
+// Whether Run needs a reason now. The server's verdict decides, with one
+// addition: a Jr DBA who asks for unmasked data must say why, also on a read
+// that needs no approval. The verdict does not know the mask choice of the
+// tab, so that part is decided here. The server refuses the request anyway.
+function qhNeedsWhy(server, user, tab) {
+  if (server && server.requiresJustification) return true;
+  return qhJrAsksReal(server, user, tab);
+}
+// A Jr DBA asks for unmasked data in this tab, and the server is not a free
+// server. The reason field then says what the reason is for.
+function qhJrAsksReal(server, user, tab) {
+  return !!(user && user.level === 'jr_dba' && tab && tab.unmasked && !(server && server.freeServer));
+}
 const qhNeedsWhyWhenReviewed = (v) => !!(v && (v.requiresJustificationWhenReviewed !== undefined
   ? v.requiresJustificationWhenReviewed : v.requiresJustificationWhenScheduled));
 // A target you cannot run against, said once, in the place you would press Run.
@@ -3368,7 +3386,7 @@ function AccessNotice({ state, expired, alias, onRequest, onDismiss }) {
   );
 }
 
-function WhyBar({ show, need, value, onChange, err, inputRef, recent, autoApprove, tier, isSuper, onEnter, onEscape, onOpen }) {
+function WhyBar({ show, need, value, onChange, err, inputRef, recent, autoApprove, tier, isSuper, onEnter, onEscape, onOpen, unmask }) {
   if (!show) {
     // A reason is optional when nothing asks for one. Sometimes the record
     // still needs one, so "Add a reason" opens the field. The audit log keeps
@@ -3396,17 +3414,18 @@ function WhyBar({ show, need, value, onChange, err, inputRef, recent, autoApprov
   }
   const chips = (recent || []).filter(r => r !== value).slice(0, 2);
   return (
-    <div className={'qh-why' + (err ? ' is-err' : '')}>
-      <span className="qh-why-ic">{ICN_WHY}</span>
-      <label className="qh-why-lab" htmlFor="qh-why-in">Reason{need ? '' : ' (optional)'}</label>
+    <div className={'qh-why' + (unmask ? ' is-unmask' : '') + (err ? ' is-err' : '')}>
+      <span className="qh-why-ic">{unmask ? ICN_UNMASK : ICN_WHY}</span>
+      <label className="qh-why-lab" htmlFor="qh-why-in">{unmask ? 'Reason for unmasked data' : 'Reason' + (need ? '' : ' (optional)')}</label>
       <input id="qh-why-in" ref={inputRef} className="qh-why-in" value={value} onChange={(e) => onChange(e.target.value)}
-        placeholder={need ? 'Why this needs to run — the DBA reads this line before approving' : 'Optional context for the audit log'}
+        placeholder={unmask ? 'Write why you need it. Super-admins read this.'
+          : need ? 'Why this needs to run — the DBA reads this line before approving' : 'Optional context for the audit log'}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && value.trim()) { e.preventDefault(); onEnter && onEnter(); }
           else if (e.key === 'Escape') { e.preventDefault(); onEscape && onEscape(); }
         }} />
       {err
-        ? <span className="qh-why-msg">Required — this goes to a person, not a policy.</span>
+        ? <span className="qh-why-msg">{unmask ? 'Write a reason first.' : 'Required — this goes to a person, not a policy.'}</span>
         : (!value && chips.length > 0 && (
           <span className="qh-why-chips">
             {chips.map(r => (
@@ -3420,6 +3439,99 @@ function WhyBar({ show, need, value, onChange, err, inputRef, recent, autoApprov
 
 // ---------- PII masking switch (super-admin only) ----------
 const ICN_MASK = <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg>;
+// Emergency mode of a Jr DBA (migration 240). The bar shows an open session: to
+// the person with its end and its buttons, and to every super-admin with a
+// Close button. With no session it shows only to a Jr DBA whose statement
+// waits for approval, because that is when the person can need it.
+const QH_EMERGENCY_MIN = 20;
+const QH_EMERGENCY_POLL_MS = 30 * 1000;
+function qhEmergencyLeft(endsAt, now) {
+  const m = Math.ceil((new Date(endsAt).getTime() - now) / 60000);
+  return m <= 0 ? 'ends now' : m === 1 ? '1 minute left' : m + ' minutes left';
+}
+function EmergencyBar({ user, isSuper, waits, note, onToast, onChange }) {
+  const isJr = !!(user && user.level === 'jr_dba');
+  const [mine, setMine] = React.useState(null);      // GET /emergency
+  const [all, setAll] = React.useState([]);          // open sessions, for a super-admin
+  const [ask, setAsk] = React.useState(null);        // null | 'open' | 'extend'
+  const [reason, setReason] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState(null);
+  const [now, setNow] = React.useState(() => Date.now());
+  const load = React.useCallback(() => {
+    setNow(Date.now());
+    if (isJr) qhApi.emergency().then(setMine).catch(() => {});
+    if (isSuper) qhApi.adminEmergency().then(r => setAll((r.sessions || []).filter(s => s.open))).catch(() => {});
+  }, [isJr, isSuper]);
+  React.useEffect(() => {
+    if (!isJr && !isSuper) return undefined;
+    load();
+    const iv = setInterval(load, QH_EMERGENCY_POLL_MS);
+    return () => clearInterval(iv);
+  }, [load, isJr, isSuper]);
+  const go = (call, said) => {
+    if (busy) return;
+    setBusy(true); setErr(null);
+    call.then(() => { setAsk(null); setReason(''); onToast && onToast(said); load(); onChange && onChange(); })
+      .catch(e => { if (ask) setErr((e && e.message) || 'That did not work.'); else onToast && onToast((e && e.message) || 'That did not work.'); })
+      .finally(() => setBusy(false));
+  };
+  const session = mine && mine.available ? mine.session : null;
+  const short = reason.trim().length < QH_EMERGENCY_MIN;
+  const close = () => { if (!busy) { setAsk(null); setErr(null); } };
+  return (
+    <>
+      {isSuper && all.map(s => (
+        <div key={s.id} className="qh-killbanner qh-emergency" role="status">
+          <span><b>Emergency session of {qhPersonName(s.person.name || s.person.slackId)}</b> · {qhEmergencyLeft(s.endsAt, now)} · {qhCount(s.requests, 'request')} · Reason: {s.reason}</span>
+          <span className="qh-flex1" />
+          <button className="qh-btn qh-btn-sm" disabled={busy} onClick={() => go(qhApi.adminEmergencyClose(s.id), 'Emergency session closed.')}>Close the session</button>
+        </div>
+      ))}
+      {isJr && session && (
+        <div className="qh-killbanner qh-emergency" role="status">
+          <span><b>Emergency session is open</b> · {qhEmergencyLeft(session.endsAt, now)}. Production writes run with no approval.{note ? ' ' + note : ''}</span>
+          <span className="qh-flex1" />
+          {!session.extendedAt && mine.canOpen && <button className="qh-btn qh-btn-sm" disabled={busy} onClick={() => setAsk('extend')}>Add one hour</button>}
+          <button className="qh-btn qh-btn-sm" disabled={busy} onClick={() => go(qhApi.emergencyClose(), 'Emergency session closed.')}>Close it</button>
+        </div>
+      )}
+      {isJr && mine && mine.available && !session && waits && (
+        <div className="qh-emergency-line">
+          <span>This statement waits for a super-admin.</span>
+          {mine.canOpen
+            ? <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => setAsk('open')}>Nobody answers? Open an emergency session</button>
+            : <span>To open an emergency session, sign in with the company SSO.</span>}
+        </div>
+      )}
+      {ask && (
+        <QhModal onClose={close}>
+          <div className="qh-modal-head"><div>
+            <div className="qh-modal-title">{ask === 'open' ? 'Open an emergency session' : 'Add one hour'}</div>
+            <div className="qh-modal-sub">{ask === 'open'
+              ? 'For one hour, your production writes and schema changes run with no approval. Every super-admin gets a message now and for each run. Users, passwords, extensions and new functions still wait.'
+              : 'You can do this once. Every super-admin gets a message.'}</div>
+          </div></div>
+          <div className="qh-modal-body">
+            <label className="qh-field">
+              <span className="qh-field-lbl">{ask === 'open' ? 'What happened, and why can it not wait?' : 'Why do you need more time?'}</span>
+              <textarea className="qh-input" rows={3} value={reason} disabled={busy} onChange={(e) => setReason(e.target.value)} />
+            </label>
+            {short && <div className="qh-kill-qsticky">Write at least {QH_EMERGENCY_MIN} characters.</div>}
+            {err && <div className="qh-field-err" role="alert">{err}</div>}
+          </div>
+          <div className="qh-modal-foot">
+            <button className="qh-btn qh-btn-ghost" onClick={close} disabled={busy}>Cancel</button>
+            <button className="qh-btn qh-btn-danger" disabled={busy || short}
+              onClick={() => (ask === 'open' ? go(qhApi.emergencyOpen(reason.trim()), 'Emergency session opened for one hour.')
+                : go(qhApi.emergencyExtend(reason.trim()), 'One hour added.'))}>{busy ? <span className="qh-spin" /> : ask === 'open' ? 'Open for one hour' : 'Add one hour'}</button>
+          </div>
+        </QhModal>
+      )}
+    </>
+  );
+}
+
 const ICN_UNMASK = <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 017.5-1.8"/></svg>;
 // Results come back PII-masked for everyone, the DBA included. That is right
 // almost always and useless in the one case this exists for: debugging real rows.
@@ -3432,13 +3544,14 @@ const ICN_UNMASK = <svg width="13" height="13" viewBox="0 0 24 24" fill="none" s
 // switch it back, never remembered). Off is also loud — ringed, tinted, open
 // padlock, the word itself — because the state has to be legible at a glance for
 // as long as real values are on screen.
-function MaskToggle({ unmasked, pii, onUnmask }) {
+function MaskToggle({ unmasked, pii, onUnmask, asks }) {
   const [ask, setAsk] = React.useState(false);
   const close = React.useCallback(() => setAsk(false), []);
   const wrapRef = qhUseDismiss(ask, close);
   const n = (pii && pii.columns.length) || 0;
   const cols = n ? pii.columns.map(c => c.label).join(', ') : '';
-  const label = unmasked ? 'Unmasked · real values'
+  // A Jr DBA (`asks`) sends an ask. A super-admin decides, except on a free server.
+  const label = unmasked ? (asks ? 'Requests unmasked data' : 'Unmasked data')
     : n ? n + ' PII column' + (n > 1 ? 's' : '') + ' masked'
     : (pii && pii.star) ? 'PII masked' : 'Masked';
   // What a narrow action bar shows instead (fit step 2). The title keeps the rest.
@@ -3448,18 +3561,18 @@ function MaskToggle({ unmasked, pii, onUnmask }) {
       <button className={'qh-mask-toggle' + (unmasked ? ' is-off' : '')} aria-pressed={!unmasked}
         onClick={() => { if (unmasked) onUnmask(false); else setAsk(a => !a); }}
         title={unmasked
-          ? 'This tab returns real values for PII' + (cols ? ' (' + cols + ')' : '') + '. Click to mask again.'
-          : 'PII is masked in results' + (cols ? ' (' + cols + ')' : '') + '. Super-admins can return real values for this tab.'}>
+          ? 'This tab returns unmasked data' + (cols ? ' (' + cols + ')' : '') + '. Click to mask again.'
+          : 'PII is masked in results' + (cols ? ' (' + cols + ')' : '') + '. Click to get unmasked data.'}>
         {unmasked ? ICN_UNMASK : ICN_MASK}
         <span className="qh-ab-long">{label}</span><span className="qh-ab-short">{short}</span>
       </button>
       {ask && (
         <div className="qh-mask-pop">
-          <div className="qh-mask-pop-t">Return real values?</div>
-          <div className="qh-mask-pop-b">This tab returns unmasked results{cols ? ' — ' + cols : ''} until you enable masking again. QueryHub does not remember this. Every other tab, and this tab after a reload, starts masked.</div>
+          <div className="qh-mask-pop-t">Get unmasked data?</div>
+          <div className="qh-mask-pop-b">This tab returns unmasked data{cols ? ' (' + cols + ')' : ''} until you mask it again. A reload masks it.{asks ? ' Write a reason. Super-admins see the request. The result opens on this page only.' : ''}</div>
           <div className="qh-mask-pop-a">
             <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={close}>Keep masked</button>
-            <button className="qh-btn qh-btn-sm qh-mask-go" onClick={() => { close(); onUnmask(true); }}>Show real values</button>
+            <button className="qh-btn qh-btn-sm qh-mask-go" onClick={() => { close(); onUnmask(true); }}>Show unmasked data</button>
           </div>
         </div>
       )}
@@ -3550,7 +3663,7 @@ function RunOnToggle({ conn, runOn, tier, onRunOn }) {
 // 2026-11-20 · Default schema of a tab (PostgreSQL). It sits after the
 // database name in the target strip. The strip clips its overflow, so the menu
 // is fixed to the viewport, at the button. Same menu items as RunOnToggle.
-const QH_DSCHEMA_TITLE = 'Unqualified names resolve to this schema first. The approver sees it.';
+const QH_DSCHEMA_TITLE = 'Names without a schema resolve to this schema first.';
 function QhSchemaPick({ schemas, schema, onSchema }) {
   const [pos, setPos] = React.useState(null);
   const open = !!pos;
@@ -3613,7 +3726,7 @@ function qhFitActionBar(el, overflows = qhActionBarOverflows, max = 3) {
   return level;
 }
 
-function ActionBar({ timeline, onSave, canSave, pickHint, paramHint, redacted, onRevealRedacted, why, onWhy, whyNeedSched, whyErr, conn, db, connAlias, dbAlias, dbTier, classify, pii, autoApprove, tierExceedsGrant, busy, status, hasSql, onPrimary, killed, riskHints, riskTop, onExplain, isAdminUser, onOpenFleet, schedOpen, setSchedOpen, onSchedule, onCancelRun, isSuper, unmasked, onUnmask, runOnConn, runOn, onRunOn, selLines, slackResult, toSlack, onToSlack, schemas, schema, onSchema }) {
+function ActionBar({ timeline, onSave, canSave, pickHint, paramHint, redacted, onRevealRedacted, why, onWhy, whyNeedSched, whyErr, conn, db, connAlias, dbAlias, dbTier, classify, pii, autoApprove, tierExceedsGrant, busy, status, hasSql, onPrimary, killed, riskHints, riskTop, onExplain, isAdminUser, onOpenFleet, schedOpen, setSchedOpen, onSchedule, onCancelRun, isSuper, unmasked, onUnmask, runOnConn, runOn, onRunOn, selLines, slackResult, toSlack, onToSlack, schemas, schema, onSchema, isJr }) {
   // The schema control shows on a PostgreSQL database with two or more
   // schemas. It also shows while a schema is set, so a schema that is sent is
   // always on screen.
@@ -3801,9 +3914,9 @@ function ActionBar({ timeline, onSave, canSave, pickHint, paramHint, redacted, o
           {/* Masking. For a developer this is a statement of fact; for a
               super-admin the same chip is the switch, so the state and the one
               control that can change it are a single object. */}
-          {isSuper ? (
+          {isSuper || isJr ? (
             <>
-              <MaskToggle unmasked={unmasked} pii={pii} onUnmask={onUnmask} />
+              <MaskToggle unmasked={unmasked} pii={pii} onUnmask={onUnmask} asks={isJr} />
               {runOnConn && <RunOnToggle conn={runOnConn} runOn={runOn} tier={classify.tier} onRunOn={onRunOn} />}
             </>
           ) : (pii.columns.length > 0 || pii.star) && (
@@ -3904,7 +4017,7 @@ function ConfirmRunModal({ reasons, target, env, tier, scheduled, sql, conn, onC
           </span>
           <div>
             <div className="qh-modal-title">{reasons.length > 1 ? 'Confirm before these run' : 'Confirm before this runs'}</div>
-            <div className="qh-modal-sub">Nothing ran — {scheduled ? 'QueryHub did not set the schedule' : 'the database did not change'}. Read what this does, then confirm.</div>
+            <div className="qh-modal-sub">Nothing ran. {scheduled ? 'The schedule is not set' : 'The database has not changed'}. Read what this does, then confirm.</div>
           </div>
         </div>
       </div>
@@ -3978,7 +4091,7 @@ function QhParamsDialog({ names, initial, engineId, sql, onContinue, onCancel })
       <div className="qh-modal-head">
         <div>
           <div className="qh-modal-title">Parameter values</div>
-          <div className="qh-modal-sub">Type a value for each parameter. The approver sees the final SQL.</div>
+          <div className="qh-modal-sub">Type a value for each parameter. Only the final SQL is sent.</div>
         </div>
       </div>
       <div className="qh-modal-body">
@@ -4019,7 +4132,7 @@ function CloseConfirmModal({ victims, dest, setDest, onSave, onDiscard, onCancel
       <div className="qh-modal-head">
         <div>
           <div className="qh-modal-title">Save changes before closing?</div>
-          <div className="qh-modal-sub">{many ? victims.length + ' tabs have' : 'This tab has'} unsaved edits. Save {many ? 'them' : 'it'} to your query library — they'll appear under <b>Saved</b> in the sidebar — or close without saving.</div>
+          <div className="qh-modal-sub">{many ? victims.length + ' tabs have' : 'This tab has'} unsaved edits. Save {many ? 'them' : 'it'} to <b>Saved</b>, or close without saving.</div>
         </div>
         <button className="qh-icon-btn" onClick={onCancel} aria-label="Close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
@@ -4051,7 +4164,7 @@ function CloseConfirmModal({ victims, dest, setDest, onSave, onDiscard, onCancel
         <button className="qh-btn qh-btn-danger" onClick={onDiscard}>Don't save</button>
         <div style={{ display: 'flex', gap: 10 }}>
           <button className="qh-btn qh-btn-ghost" onClick={onCancel}>Cancel</button>
-          <button className="qh-btn qh-btn-primary" onClick={onSave}>Save &amp; close</button>
+          <button className="qh-btn qh-btn-primary" onClick={onSave}>Save and close</button>
         </div>
       </div>
     </QhModal>
@@ -4728,7 +4841,7 @@ class ErrorBoundary extends React.Component {
   }
 }
 
-Object.assign(window, { App, ErrorBoundary, FleetRunPage, FleetAllResults, FleetExportMenu, qhFleetFormats, qhFleetCols, DeleteConfirmModal, QhParamsDialog, qhAppParamTag,qhLoadResHeight, qhResHeightKey, qhSideWidthKey, QH_RES_H_DEFAULT });
+Object.assign(window, { App, ErrorBoundary, EmergencyBar, qhEmergencyLeft, FleetRunPage, FleetAllResults, FleetExportMenu, qhFleetFormats, qhFleetCols, DeleteConfirmModal, QhParamsDialog, qhAppParamTag,qhLoadResHeight, qhResHeightKey, qhSideWidthKey, QH_RES_H_DEFAULT });
 ReactDOM.createRoot(document.getElementById('root')).render(
   <ErrorBoundary><App /></ErrorBoundary>
 );

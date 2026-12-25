@@ -276,7 +276,7 @@ test('Shift+Alt+Q qualifies the text, or the selection, and reports it', dom, ()
 test('F2 is not taken; the shortcut list and the app wiring', () => {
   const src = web('qh-editor.jsx');
   assert.match(src, /\['⇧ \+ F6', 'Rename the alias at the caret'\]/);
-  assert.match(src, /\['⇧ \+ ⌥ \/ Alt \+ Q', 'Qualify table and column names'\]/);
-  assert.match(src, /\['F2', 'Rename tab'\]/);
+  assert.match(src, /\['⇧ \+ ⌥ \/ Alt \+ Q', 'Qualify the table and column names'\]/);
+  assert.match(src, /\['F2 on a tab', 'Rename the tab'\]/);
   assert.match(web('qh-app.jsx'), /lints=\{lintRanges\} onNotice=\{pushToast\}[ />]/);
 });

@@ -85,7 +85,7 @@ test('the tree id is the one a search pick reveals', () => {
   assert.match(app, /revealTable=\{treeReveal\}/);
   assert.match(app, /qhTreeObject\(c, db, schemaCache\[tab\.conn \+ '\/' \+ tab\.db\], name\)/);
   assert.match(app, /setSideMode\('conns'\);\n\s+setTreeReveal\(\{ connId: c\.id, dbId: db\.id, \.\.\.hit, n: Date\.now\(\) \}\);/);
-  assert.match(web('qh-editor.jsx'), /\['⌘ \/ Ctrl \+ B · ⌘ \/ Ctrl \+ click', 'Go to the definition: alias, CTE, or the object in the tree'\]/);
+  assert.match(web('qh-editor.jsx'), /\['⌘ \/ Ctrl \+ B · ⌘ \/ Ctrl \+ click', 'Go to the definition, or show the object in the tree'\]/);
 });
 
 // ---------- the editor ----------

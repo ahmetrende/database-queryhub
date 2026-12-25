@@ -286,7 +286,7 @@ test('the app sends the saved SQL to the editor, or opens a tab where there is n
 
 test('the shortcuts list names the snippets, and the styles exist', () => {
   const ed = web('qh-editor.jsx');
-  assert.match(ed, /\['ssf \+ Tab', 'Snippet: type a key, pick it \(list below\)'\]/);
+  assert.match(ed, /\['ssf \+ Tab', 'Write the snippet with this key \(list below\)'\]/);
   assert.match(ed, /\{QH_SNIPPETS\.map\(sn => \(/);
   const html = web('QueryHub.html');
   for (const sel of ['.ac-t-snippet', '.qh-ac-ed-desc', '.qh-row-ins', '.qh-kb-sub']) {

@@ -131,7 +131,6 @@ src/queryhub/slack_app/modal.py: error: Argument "wants_result" to "_batch_item_
 src/queryhub/slack_app/notifications.py: error: Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "str"  [arg-type]
 src/queryhub/slack_app/notifications.py: error: Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "str"  [arg-type]
 src/queryhub/slack_app/notifications.py: error: Argument 1 to "pending_actions_block" has incompatible type "Any | None"; expected "int"  [arg-type]
-src/queryhub/slack_app/notifications.py: error: Incompatible return value type (got "None", expected "str")  [return-value]
 src/queryhub/slack_app/subcommands.py: error: Function "builtins.callable" is not valid as a type  [valid-type]
 src/queryhub/slack_app/subcommands.py: error: callable? not callable  [misc]
 src/queryhub/targets.py: error: Argument 1 to "append" of "list" has incompatible type "int"; expected "str"  [arg-type]

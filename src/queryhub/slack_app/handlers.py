@@ -59,7 +59,7 @@ from slack_bolt import Ack, App
 from slack_sdk.web import WebClient
 
 from .. import display_time
-from .. import access_requests, admins, audit, auto_approve, auto_approve_limits, auto_approve_requests, bundles, csv_import, db, engines, executor, favorites, grants, idp_sync_guard, manual_runs, people_sync, pre_flight, profile_sync, query_safety, ratings, requesters, schema_catalog, sql_audit_comment, targets, teams, templates
+from .. import access_requests, admins, audit, auto_approve, auto_approve_limits, auto_approve_requests, bundles, csv_import, db, engines, executor, favorites, grants, idp_sync_guard, jr_dba, local_users, manual_runs, people_sync, pre_flight, profile_sync, query_safety, ratings, requesters, schema_catalog, sql_audit_comment, targets, teams, templates
 from .. import config as cfg
 from .. import core_submit
 from .. import core_decide
@@ -1771,17 +1771,17 @@ def handle_batch_submission(ack: Ack, body: dict, client: WebClient) -> None:
                 cur.execute(
                     "UPDATE requests SET status = %s, "
                     " decided_by_slack_id = %s, decided_by_name = %s, "
-                    " decision_reason = %s, decided_at = NOW() "
+                    " decision_reason = %s, decided_at = NOW(), jr_basis = %s "
                     "WHERE id = %s "
                     "RETURNING id, requester_slack_id, requester_name, "
                     "          target_server_id, database_name, query, "
                     "          wants_result, justification, status, "
                     "          scheduled_for, decided_by_slack_id, "
-                    "          decided_by_name, bundle_id, position",
+                    "          decided_by_name, bundle_id, position, jr_basis",
                     (new_status, auto_approve.AUTO_DECIDED_BY,
                      auto_approve.decided_by_name_for(grant),
                      auto_approve.decided_by_name_for(grant),
-                     row["id"]),
+                     jr_dba.stored_basis(grant), row["id"]),
                 )
                 fresh = cur.fetchone()
                 if fresh is not None:
@@ -1927,7 +1927,7 @@ def _dm_admins_bundle_auto_approved(
     # Slack message cap is 50 blocks; 5 items × 2 blocks + header = 11 → safe.
     fallback = header + "\n" + "\n".join(fallback_lines)
     overrides = notifications.display_overrides()
-    for admin in admins.list_active():
+    for admin in local_users.with_slack(admins.list_active()):
         try:
             opened = client.conversations_open(users=admin["slack_user_id"])
             notifications._post(client,

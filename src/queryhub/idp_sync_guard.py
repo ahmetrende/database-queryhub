@@ -25,8 +25,9 @@ import json
 import logging
 from dataclasses import dataclass
 
-from . import admins, audit, db
+from . import admins, audit, db, local_users
 from . import config as cfg
+from . import slack_client
 
 log = logging.getLogger(__name__)
 
@@ -162,8 +163,7 @@ def _client():
     """The Slack client of whichever process runs the reconcile."""
     if not cfg.ENV.slack_enabled:
         return None
-    from slack_sdk import WebClient
-    return WebClient(token=cfg.ENV.slack_bot_token)
+    return slack_client.make(token=cfg.ENV.slack_bot_token)
 
 
 def _notify(hold_id: int) -> int:
@@ -178,7 +178,7 @@ def _notify(hold_id: int) -> int:
     blocks = idp_sync_card.blocks(hold)
     fallback = idp_sync_card.fallback(hold)
     cards = []
-    for a in admins.list_active():
+    for a in local_users.with_slack(admins.list_active()):
         uid = a["slack_user_id"]
         if not admins.is_super_admin(uid):
             continue

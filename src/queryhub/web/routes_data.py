@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from .. import (admins, auto_approve, db, engines, errors, favorites, people, query_safety,
                replicas, role_viewer, schema_catalog, targets, teams)
-from .. import audit
+from .. import audit, jr_dba
 from .. import config as cfg
 from .. import db_scope
 from . import catalog_reports, deps, mapping
@@ -261,6 +261,7 @@ def connections(claims: dict = Depends(deps.current_user)):
     # One read of the reader's auto-approve grants; the scope match is pure and
     # runs per database below.
     auto_rows = auto_approve.active_grants(uid)
+    jr_view = jr_dba.view(uid)      # one read here, not one for each database
 
     plan = []
     for t in fleet:
@@ -302,7 +303,8 @@ def connections(claims: dict = Depends(deps.current_user)):
             # Promised only where create_request will auto-approve, asked the
             # same question (auto_approve.decision): on an Athena archive, a
             # read by an admin, the owning team's lead or a waiver holder.
-            aa = auto_approve.decision(uid, "ro", t, d, rows=auto_rows) is not None
+            aa = auto_approve.decision(uid, "ro", t, d, rows=auto_rows,
+                                       jr=jr_view) is not None
             auto_ro_any = auto_ro_any or aa
             refs = refs_map.get((t.id, d), [])
             fns = fns_map.get((t.id, d), [])

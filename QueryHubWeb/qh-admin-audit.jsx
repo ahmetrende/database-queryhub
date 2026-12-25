@@ -79,9 +79,9 @@ const QH_AUD_EFFECT_ORDER = ['added', 'changed', 'removed', 'read', 'decided', '
 // changes applied by a migration and security-config writes. Splitting one kind
 // would not generalise; a dimension does.
 const QH_AUD_ACTORS = {
-  person: { label: 'A person', hint: 'Somebody signed in did this' },
-  auto:   { label: 'The auto-approver', hint: 'Approved without anybody looking' },
-  job:    { label: 'A job', hint: 'A background job or a migration' },
+  person: { label: 'People', hint: 'Somebody signed in did this' },
+  auto:   { label: 'Auto-approver', hint: 'Approved without anybody looking' },
+  job:    { label: 'Background job', hint: 'A background job or a migration' },
 };
 const QH_AUD_ACTOR_ORDER = ['person', 'auto', 'job'];
 // THE FOURTH DIMENSION: how a request ended. A request that stopped with an
@@ -572,11 +572,11 @@ function AuditView({ st }) {
     <div className="qh-apad qh-audwrap">
       <div className="qh-aview-head">
         <div><div className="qh-aview-title">Audit log</div>
-          <div className="qh-aview-sub">Every action the system recorded, immutable and attributed.</div></div>
+          <div className="qh-aview-sub">Every run, request, decision, grant and setting change. Kept for at least two years. Nobody can edit it.</div></div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <button className="qh-btn qh-btn-ghost qh-btn-sm qh-audcsv" disabled={!rows.length}
                   title="Downloads the rows on screen, with your filters."
-                  onClick={() => qhAuditDownload(rows)}>Download CSV</button>
+                  onClick={() => qhAuditDownload(rows)}>Export CSV</button>
           <div className="qh-seg qh-seg-sm qh-audrange" role="group" aria-label="Time range">
             {[[0, 'All time'], [7, '7 days'], [30, '30 days'], [90, '90 days']].map(([v, l]) => (
               <button key={v} className={'qh-seg-opt' + (days === v ? ' is-active' : '')} onClick={() => setDays(v)}>{l}</button>
@@ -593,7 +593,7 @@ function AuditView({ st }) {
       <div className="qh-audsearch">
         <AudIcon.search />
         <input className="qh-audsearch-in" value={q} onChange={e => setQ(e.target.value)}
-               placeholder="Search the whole trail — actor, requester, target, database, action, SQL, payload" />
+               placeholder="Search by person, server, database, action or SQL" />
         {q && <button className="qh-iconbtn" onMouseDown={e => { e.preventDefault(); setQ(''); }} aria-label="Clear search"><AudIcon.x /></button>}
       </div>
 

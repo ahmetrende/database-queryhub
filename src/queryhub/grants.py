@@ -26,7 +26,8 @@ import logging
 from datetime import datetime, timezone
 
 from . import display_time
-from . import auto_approve, auto_approve_limits, db
+from . import auto_approve, auto_approve_limits, db, local_users
+from . import slack_client
 
 log = logging.getLogger(__name__)
 
@@ -734,12 +735,13 @@ def notify_grantee(grantee_id: str, granter_id: str | None,
     the service that wrote the grant for the granter. Best-effort
     and self-contained (builds its own Slack client from the bot token);
     never raises — a notification failure must not undo a committed grant."""
+    if not local_users.has_slack(grantee_id):
+        return
     try:
-        from slack_sdk.web import WebClient
 
         from .config import ENV
 
-        client = WebClient(token=ENV.slack_bot_token)
+        client = slack_client.make(token=ENV.slack_bot_token)
         opened = client.conversations_open(users=grantee_id)
         client.chat_postMessage(
             channel=opened["channel"]["id"],
@@ -888,13 +890,14 @@ def notify_grantee_revoked(grantee_id: str, actor_id: str | None,
     """The ONE 'your access was revoked' DM, used by every revoke path —
     symmetric with notify_grantee. Best-effort, self-contained, never
     raises (a notification failure must not undo a committed revoke)."""
+    if not local_users.has_slack(grantee_id):
+        return
     try:
-        from slack_sdk.web import WebClient
 
         from .config import ENV
 
         by = _by(actor_id, via)
-        client = WebClient(token=ENV.slack_bot_token)
+        client = slack_client.make(token=ENV.slack_bot_token)
         opened = client.conversations_open(users=grantee_id)
         client.chat_postMessage(
             channel=opened["channel"]["id"],

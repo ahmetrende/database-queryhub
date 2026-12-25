@@ -107,7 +107,8 @@ def roles(principal_id: str) -> list[dict]:
         f"WITH {_ME} "
         "SELECT ra.role, ra.scope_team_id, ra.all_teams, ra.scope_target_id, "
         "       ra.all_targets, ra.max_tier, ra.any_tier, ra.valid_until, "
-        "       ra.all_databases, ra.scope_database_name, ra.excluded_databases "
+        "       ra.all_databases, ra.scope_database_name, ra.excluded_databases, "
+        "       ra.level "
         "  FROM role_assignment ra "
         "  JOIN principal p ON p.id = ra.principal_id AND p.enabled "
         " WHERE ra.principal_id IN (SELECT id FROM me) AND " + _LIVE_ROLE,

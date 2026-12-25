@@ -136,3 +136,11 @@ test('the lists are in the dated style block, with tokens only', () => {
   const css = web('QueryHub.html');
   for (const sel of ['.qh-access-grid', '.qh-access-row', '.qh-access-more', '.qh-access-all']) assert.ok(css.includes(sel + ' {'), sel);
 });
+
+test('Welcome says where approvals run only without Slack', opts, () => {
+  for (const [slackEnabled, says] of [[true, false], [false, true]]) {
+    const ui = page(FILES);
+    ui.render(ui.React.createElement(ui.win.HomeScreen, { user: { name: 'Ada' }, openTabs: [], sessions: [], scheduled: [], history: [], saved: [], conns: [], slackEnabled }));
+    assert.equal(/Approvals run in the admin panel\./.test(ui.doc.querySelector('.qh-home-sub').textContent), says, 'slackEnabled ' + slackEnabled);
+  }
+});

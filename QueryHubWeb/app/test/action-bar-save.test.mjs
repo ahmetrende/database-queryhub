@@ -1,6 +1,6 @@
 // A Save button in the action bar (2026-12-04, item USR-033 of the IdP
 // comparison). Before, a query went to Saved only from the close prompt
-// ("Save & close"). Now the star button saves the tab's SQL to the server's
+// ("Save and close"). Now the star button saves the tab's SQL to the server's
 // Saved list and keeps the tab open.
 import test from 'node:test';
 import assert from 'node:assert/strict';

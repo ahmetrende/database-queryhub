@@ -379,7 +379,7 @@ test('a super-admin keeps the full lists and the team links', opts, async () => 
 // ---------- /me plumbing and the clients ----------
 
 test('the app reads isDba from the admin block of /me, false when absent', () => {
-  assert.match(web('qh-app.jsx'), /setUser\(m\.user \? \{ \.\.\.m\.user, isDba: !!\(m\.admin && m\.admin\.isDba === true\) \} : null\)/);
+  assert.match(web('qh-app.jsx'), /setUser\(m\.user \? \{ \.\.\.m\.user, isDba: !!\(m\.admin && m\.admin\.isDba === true\), level: /);
 });
 
 test('both clients have the history method, and the mock answers the real shapes', () => {

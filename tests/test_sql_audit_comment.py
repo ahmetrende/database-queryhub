@@ -182,7 +182,7 @@ def test_the_lineage_explain_gets_the_comment():
     sent = []
 
     class _LineageCur:
-        def execute(self, sql):
+        def execute(self, sql, prepare=False):
             sent.append(sql)
 
         def fetchone(self):

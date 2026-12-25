@@ -162,8 +162,8 @@ test('Shift+Alt+S selects the statement at the caret and runs nothing', jsdomOpt
 
 test('the shortcut list names both keys', () => {
   const src = W.EditorTabs.toString();
-  assert.match(src, /Run selection \/ current statement/);
-  assert.match(src, /Select current statement/);
+  assert.match(src, /Run the selection, else the statement at the caret/);
+  assert.match(src, /Select the statement that F8 runs/);
 });
 
 // ---------- a blank line ends the statement (2026-11-20, the F8 setting) ----------

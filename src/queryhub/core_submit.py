@@ -53,7 +53,7 @@ REQUEST_RETURNING = (
     "requester_dm_channel_id, requester_dm_message_ts, "
     "bundle_id, position, risk_summary, origin, engine, required_tier, "
     "unmasked, run_on, ai_assisted, result_to_slack, default_schema, "
-    "ddl_dependents, session_key"
+    "ddl_dependents, session_key, emergency_id, jr_basis"
 )
 
 
@@ -142,6 +142,12 @@ class Prepared:
     # PostgreSQL request that runs now: its run then uses the session of the
     # tab (tab_session.py, migrations/238_tab_session.sql).
     session_key: str | None = None
+    # The requester holds the Jr DBA level (jr_dba.py). No waiver and no
+    # approval cache decides for them.
+    jr: bool = False
+    # The session signed in with the company SSO. An emergency session covers
+    # only such a request (emergency.py).
+    sso: bool = False
 
 
 @dataclass
@@ -202,6 +208,8 @@ def validate_submission(
     default_schema: str | None = None,
     preflight: bool = True,
     session_key: str | None = None,
+    sso: bool = False,
+    own_session: bool = False,
 ) -> Prepared | Rejection:
     """Run every submit-time check in the exact order the Slack modal
     always has. Returns a Prepared on success, a Rejection on the first
@@ -217,7 +225,15 @@ def validate_submission(
 
     `session_key` is the random key of the web editor tab. It is kept only
     for a super-admin's PostgreSQL request that runs now and not on a chosen
-    replica; any other request drops it."""
+    replica; any other request drops it.
+
+    `sso` is True when the person signed in with the company SSO. The web sets
+    it from the session, never from the request. An emergency session covers
+    only such a request.
+
+    `own_session` is True when the person signed in to QueryHub, with SSO or
+    with a password. The web sets it from the session too. A Jr DBA can ask
+    for an unmasked result only then."""
     if kill_switch_on():
         return Rejection("kill_switch", kill_switch_message())
 
@@ -298,11 +314,21 @@ def validate_submission(
         session_key, unrestricted=unrestricted,
         engine=getattr(target, "engine", None), run_on=run_on,
         scheduled=bool(schedule_date or schedule_time))
-    safety = query_safety.analyze(query, engine=target.engine,
-                                  unrestricted=unrestricted,
-                                  session=bool(session_key))
+    # A Jr DBA is not `unrestricted`. The level has its own analysis, the one
+    # that the executor uses again (jr_dba.analyze).
+    from . import jr_dba
+    jr = not unrestricted and jr_dba.is_jr(user_id)
+    jr_free = jr and jr_dba.is_free(target)
+    if jr:
+        safety, _ = jr_dba.analyze(query, engine=target.engine, free=jr_free)
+    else:
+        safety = query_safety.analyze(query, engine=target.engine,
+                                      unrestricted=unrestricted,
+                                      session=bool(session_key))
     if safety.blocked:
         return Rejection("query", " ".join(safety.blockers)[:3000])
+    if jr and jr_dba.touches_login(query, jr_dba.login_names(target.id)):
+        return Rejection("query", jr_dba.LOGIN_MESSAGE, reason="shared_login")
 
     # Bulk-destructive work a super-admin may do, but not by accident. The
     # transport shows these reasons and re-submits with confirmed=True; a
@@ -323,11 +349,27 @@ def validate_submission(
     # just as safe for the data, but it would hide a client sending a flag it has
     # no business sending, which is either a bug or an attempt. `unrestricted` is
     # the same is_super_admin answer computed just above — no second lookup.
-    if unmasked and not unrestricted:
+    #
+    # A Jr DBA may ask too. On a free server and on a power grant the run is
+    # unmasked at once. Without them a super-admin decides. The reason is
+    # needed in both cases: the approver or the notice shows it. The rows
+    # open only in a session of the person, so an ask from another door
+    # would run and then show nothing.
+    if unmasked and not unrestricted and not jr:
         return Rejection(
             "unmasked",
-            "Only a super-admin can run a query without masking.",
+            "Only a super-admin can get unmasked data.",
             reason="not_super_admin")
+    if unmasked and jr and not own_session:
+        return Rejection(
+            "unmasked",
+            "Sign in to QueryHub in the browser to ask for unmasked data.",
+            reason="unmasked_own_session")
+    if unmasked and jr and not jr_free and not (justification or "").strip():
+        return Rejection(
+            "justification",
+            "Write why you need unmasked data. A super-admin "
+            "reads the reason.")
 
     # Choosing where a query runs is the same kind of affordance, refused the
     # same way: loudly, rather than quietly run as auto.
@@ -344,8 +386,9 @@ def validate_submission(
     # analyze() above used — otherwise a super-admin's procedural block is
     # blocked here, blocked reports 'ro', and the tier written to the row is a
     # read-only label on a role creation.
-    required_mode = query_safety.required_mode(query, engine=target.engine,
-                                               unrestricted=unrestricted)
+    required_mode = (safety.main_tier if jr else
+                     query_safety.required_mode(query, engine=target.engine,
+                                                unrestricted=unrestricted))
 
     # The stored form of that choice. A replica is resolved to its id here so
     # the row names one exact server, even when the caller left the id out
@@ -716,6 +759,8 @@ def validate_submission(
         default_schema=default_schema,
         ddl_dependents=ddl_deps,
         session_key=session_key,
+        jr=jr,
+        sso=sso,
     )
 
 
@@ -1007,7 +1052,16 @@ def create_request(
     # keeps the person's normal rules: its result is masked, and a review for
     # each read would make the door useless. Any tier that is not exactly `ro`
     # counts as a write, so an unknown value waits for a person too.
+    from . import emergency, jr_dba
     human_only = prep.origin == origins.MCP and prep.required_mode != "ro"
+    # Not for an unmasked result that a Jr DBA asks for, a read included. Only
+    # a super-admin takes the mask off, except on a free server and on a
+    # power grant (migration 242).
+    jr_power = (prep.jr and not jr_dba.is_closed(prep.target)
+                and jr_dba.power(prep.user_id) is not None)
+    if (prep.jr and prep.unmasked and not jr_power
+            and not jr_dba.is_free(prep.target)):
+        human_only = True
     refused: list[dict] = []
     aa_now = (None if human_only else
               auto_approve.decision(prep.user_id, prep.required_mode, prep.target,
@@ -1019,6 +1073,12 @@ def create_request(
                  prep.target.alias, prep.target.engine)
         aa_warn = (":warning: Auto-approve is off for this connection, so this "
                    "request needs admin approval.")
+    # An unmasked read on a power grant has the basis of the grant, so that
+    # the run sends its notice. A masked read sends none.
+    if (jr_power and prep.unmasked and aa_now is not None
+            and aa_now.get("basis") == jr_dba.BASIS_READ):
+        aa_now = jr_dba.basis_grant(jr_dba.BASIS_POWER, prep.required_mode,
+                                    prep.target)
     aa_grant = aa_now
     if aa_now is not None and prep.sched_for is not None:
         aa_at_sched = auto_approve.decision(prep.user_id, prep.required_mode,
@@ -1070,7 +1130,8 @@ def create_request(
                 query_fingerprint = query_fingerprint + "|schema=" + prep.default_schema
             if canonical_fp:
                 canonical_fp = canonical_fp + "|schema=" + prep.default_schema
-        if not super_auto and aa_grant is None and query_fingerprint and cache_allowed:
+        if (not super_auto and not prep.jr and aa_grant is None
+                and query_fingerprint and cache_allowed):
             fp_hit = auto_approve.fingerprint_cache_hit(
                 prep.user_id, prep.target.id, prep.database, query_fingerprint,
                 canonical=canonical_fp, footprint=query_fp,
@@ -1109,6 +1170,18 @@ def create_request(
         conflict = _recheck_open_limits(cur, prep, supersedes_id)
         if conflict is not None:
             return conflict
+
+        # An open emergency session of a Jr DBA. Asked in this transaction, so
+        # a close either comes first or cancels this row.
+        emergency_session: dict | None = None
+        if prep.jr and not auto_approved:
+            emergency_session, note = emergency.admit(cur, prep)
+            if emergency_session is not None:
+                aa_grant = jr_dba.basis_grant(jr_dba.BASIS_EMERGENCY, prep.required_mode,
+                                              prep.target)
+                auto_approved = True
+            elif note:
+                aa_warn = f":warning: {note}"
 
         # Take over the id the requester has been looking at since they opened
         # the tab, if it is still theirs to take. Inside this transaction, so a
@@ -1192,6 +1265,12 @@ def create_request(
                 cur.execute("UPDATE requests SET session_key = %s WHERE id = %s",
                             (prep.session_key, row["id"]))
                 row = {**row, "session_key": prep.session_key}
+            jr_basis = jr_dba.stored_basis(aa_grant)
+            if jr_basis is not None:
+                eid = emergency_session["id"] if emergency_session else None
+                cur.execute("UPDATE requests SET jr_basis = %s, emergency_id = %s "
+                            " WHERE id = %s", (jr_basis, eid, row["id"]))
+                row = {**row, "jr_basis": jr_basis, "emergency_id": eid}
             submit_details = {
                 "target_alias": prep.target.alias,
                 "database": prep.database,
@@ -1416,8 +1495,10 @@ def dispatch_and_notify(
         # executor hand-off that follows them.
         if outcome.aa_grant is not None:
             try:
-                notifications.dm_admins_auto_approved(
-                    client, row, prep.target, outcome.aa_grant)
+                # An emergency run has its own notices (emergency_notices.py).
+                if row.get("emergency_id") is None:
+                    notifications.dm_admins_auto_approved(
+                        client, row, prep.target, outcome.aa_grant)
             except Exception:
                 log.warning("auto-approve admin DM failed for request %s",
                             row["id"], exc_info=True)

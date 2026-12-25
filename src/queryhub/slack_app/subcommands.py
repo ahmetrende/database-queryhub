@@ -407,6 +407,10 @@ def _handle_kill(user_id, rest, client, respond, body):
     if arg not in ("on", "off"):
         _respond(respond, ":warning: Usage: `/sql kill on` or `/sql kill off`.")
         return
+    from .. import jr_dba
+    if arg == "off" and jr_dba.is_jr(user_id):
+        _respond(respond, f":lock: {jr_dba.KILL_OFF_MESSAGE}")
+        return
     user_name = db.fetch_one(
         "SELECT name FROM admins WHERE slack_user_id = %s", (user_id,)
     )

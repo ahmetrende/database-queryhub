@@ -398,6 +398,35 @@ def footprint_covered(new: dict, pool: list[tuple[int, dict]]) -> list[int] | No
     return used
 
 
+# Functions that run a text as SQL. Every check here reads the SQL of the request,
+# and that text is not part of it: it can come from format() or a column. Measured
+# on PostgreSQL 17 (2026-12-23): in a READ ONLY transaction, query_to_xml ran
+# a pg_drop_replication_slot call that the name check refuses. The text also
+# reads a masked column with no column name in the request. table_to_xml and its
+# family take a table or a schema by name and have the same effect on the mask.
+# A super-admin keeps them: a DO block does the same, and it is allowed there.
+SQL_TEXT_FUNCS = frozenset({
+    "query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema",
+    "cursor_to_xml", "cursor_to_xmlschema",
+    "table_to_xml", "table_to_xml_and_xmlschema",
+    "schema_to_xml", "schema_to_xml_and_xmlschema",
+    "database_to_xml", "database_to_xml_and_xmlschema",
+    "ts_stat", "ts_rewrite",
+    # tablefunc and xml2
+    "crosstab", "crosstabn", "crosstab2", "crosstab3", "crosstab4",
+    "connectby", "xpath_table",
+})
+
+# Cloud and scheduler extensions that reach outside the query: an S3 export or
+# import, a Lambda call, a pg_cron job that runs a text as SQL later. A
+# super-admin keeps them, as for SQL_TEXT_FUNCS. EXTENSION_REACH_SCHEMAS
+# refuses each call with one of these schemas in front (`cron.schedule`,
+# `aws_lambda.invoke`): those function names are too common to refuse bare.
+EXTENSION_REACH_FUNCS = frozenset({
+    "query_export_to_s3", "table_import_from_s3", "schedule_in_database",
+})
+EXTENSION_REACH_SCHEMAS = frozenset({"aws_s3", "aws_lambda", "cron"})
+
 # Function names the bot should never let through, regardless of who
 # submitted or which tier they're at. Case-insensitive match against
 # sqlglot's resolved function name (`anonymous` Functions carry the
@@ -414,6 +443,8 @@ _DANGEROUS_FUNCS = frozenset(name.lower() for name in {
     "lo_export",
     "lo_from_bytea",
     "lo_put",
+    "lo_get",
+    "lo_unlink",
     # Cluster control
     "pg_terminate_backend",
     "pg_cancel_backend",
@@ -430,7 +461,14 @@ _DANGEROUS_FUNCS = frozenset(name.lower() for name in {
     "pg_create_logical_replication_slot",
     "pg_create_physical_replication_slot",
     "pg_drop_replication_slot",
-})
+    # They read the changes of a slot as rows, with no mask. The two `get`
+    # forms also consume the changes, and a CDC reader then loses them.
+    "pg_logical_slot_get_changes",
+    "pg_logical_slot_get_binary_changes",
+    "pg_logical_slot_peek_changes",
+    "pg_logical_slot_peek_binary_changes",
+    "pg_replication_slot_advance",
+} | SQL_TEXT_FUNCS | EXTENSION_REACH_FUNCS)
 
 # Max permissible argument (in seconds) for pg_sleep / pg_sleep_for /
 # pg_sleep_until. Anything above this is treated as a DoS lever; the
@@ -558,13 +596,18 @@ def foreign_databases(sql: str, database: str,
     return found
 
 
-def check(sql: str, engine: str = "postgres", unrestricted: bool = False) -> list[str]:
+def check(sql: str, engine: str = "postgres", unrestricted: bool = False,
+          sql_text: bool = False) -> list[str]:
     """Return a list of human-facing blocker messages for the query.
     Empty list = clean. The caller appends these onto its own
     `report.blockers`. `engine` selects the sqlglot dialect and unions the
     engine's dangerous-function set onto the Postgres one.
 
-    `unrestricted` (the super-admin path) lets SESSION_CONTROL_FUNCS through;
+    `sql_text` lets SQL_TEXT_FUNCS through and nothing else: the statement
+    inside a super-admin's EXPLAIN.
+
+    `unrestricted` (the super-admin path) lets SQL_TEXT_FUNCS and
+    SESSION_CONTROL_FUNCS through;
     query_safety adds the confirmation and the tier. Everything else stays
     refused, and so does a session function an operator blocks in bot_config."""
     if not is_enabled(engine):
@@ -639,10 +682,15 @@ def check(sql: str, engine: str = "postgres", unrestricted: bool = False) -> lis
 
     # PostgreSQL only: query_safety routes the call to the elevated role there,
     # and on another engine the name is not a session control at all.
-    builtin = (_DANGEROUS_FUNCS - SESSION_CONTROL_FUNCS
-               if unrestricted and spec.name == "postgres" else _DANGEROUS_FUNCS)
+    super_pg = unrestricted and spec.name == "postgres"
+    builtin = (_DANGEROUS_FUNCS - SESSION_CONTROL_FUNCS - SQL_TEXT_FUNCS
+               - EXTENSION_REACH_FUNCS if super_pg else _DANGEROUS_FUNCS)
+    reach_schemas = (frozenset() if super_pg or spec.name != "postgres"
+                     else EXTENSION_REACH_SCHEMAS)
     engine_blocked = (spec.blocked_functions & CH_SUPER_STILL_BLOCKED if ch_super
                       else spec.blocked_functions)
+    if sql_text:
+        builtin -= SQL_TEXT_FUNCS
     blocked_funcs = builtin | engine_blocked | _config_blocked(engine)
     blockers: list[str] = []
     for stmt in statements:
@@ -659,6 +707,7 @@ def check(sql: str, engine: str = "postgres", unrestricted: bool = False) -> lis
         blockers.extend(_check_stmt(stmt, blocked_funcs, dialect,
                                     block_catalog_refs=spec.block_catalog_refs,
                                     blocked_schemas=spec.blocked_schemas,
+                                    blocked_func_schemas=reach_schemas,
                                     # A SQL Server super-admin may USE another
                                     # database, so a 3-part name is the same
                                     # reach. A linked server stays refused.
@@ -1144,7 +1193,8 @@ def _check_stmt(stmt: exp.Expression, blocked_funcs: frozenset = _DANGEROUS_FUNC
                 dialect: str = "postgres",
                 block_catalog_refs: bool = False,
                 blocked_schemas: frozenset = frozenset(),
-                allow_other_database: bool = False) -> Iterable[str]:
+                allow_other_database: bool = False,
+                blocked_func_schemas: frozenset = frozenset()) -> Iterable[str]:
     out: list[str] = []
 
     # 0a. A SELECT with no columns at all. PostgreSQL accepts `SELECT FROM users`
@@ -1188,13 +1238,27 @@ def _check_stmt(stmt: exp.Expression, blocked_funcs: frozenset = _DANGEROUS_FUNC
     # Postgres baseline unioned with the target engine's own blocklist
     # (e.g. ClickHouse url/s3/remote; SQL Server OPENROWSET/OPENQUERY).
     for func_name in _function_names(stmt):
-        if func_name in blocked_funcs:
+        if func_name in blocked_funcs and func_name in SQL_TEXT_FUNCS:
+            out.append(
+                f"Function `{func_name}` is blocked. It runs a text as SQL, and "
+                f"QueryHub cannot check that text. Write the query directly. To "
+                f"read many tables, use one SELECT for each table, joined with "
+                f"UNION ALL.")
+        elif func_name in blocked_funcs:
             out.append(
                 f"Function `{func_name}` is blocked by the QueryHub safety "
                 f"policy. It gives access to the file system, a remote server, "
                 f"cluster control, another database or code execution. If you "
                 f"need it, ask the DBA team to run the query outside QueryHub."
             )
+
+    # 1b. A call into an extension schema that reaches outside the query.
+    for schema, func_name in sorted(_schema_qualified_calls(stmt)):
+        if schema in blocked_func_schemas:
+            out.append(
+                f"Function `{schema}.{func_name}` is blocked by the QueryHub "
+                f"safety policy. It reaches outside the database or runs SQL "
+                f"later. If you need it, ask the DBA team.")
 
     # 2. `COPY ... TO PROGRAM` / `COPY ... FROM PROGRAM`.
     # sqlglot models COPY as exp.Copy; the `program` flag is set when
@@ -1284,6 +1348,34 @@ def anon_name(func: exp.Expression) -> str:
         return raw.lower()
     name = getattr(raw, "name", None) or getattr(raw, "this", None)
     return name.lower() if isinstance(name, str) else ""
+
+
+def _schema_qualified_calls(node: exp.Expression) -> set[tuple[str, str]]:
+    """(schema, function) for each call written with a schema, lowercased.
+
+    sqlglot gives `cron.schedule(...)` as a Dot of a name and a call, and the
+    same call in FROM as a Table whose `this` is the call."""
+    found: set[tuple[str, str]] = set()
+    for dot in node.find_all(exp.Dot):
+        if isinstance(dot.expression, exp.Func):
+            left = dot.this.expression if isinstance(dot.this, exp.Dot) else dot.this
+            schema = getattr(left, "name", "") or ""
+            found.add((schema.lower(), _call_name(dot.expression)))
+    for table in node.find_all(exp.Table):
+        if isinstance(table.this, exp.Func) and table.db:
+            found.add((table.db.lower(), _call_name(table.this)))
+    return found
+
+
+def _call_name(func) -> str:
+    if isinstance(func, exp.Anonymous):
+        return anon_name(func)
+    if not isinstance(func, exp.Func):
+        return ""
+    try:
+        return (func.sql_name() or "").lower()
+    except Exception:
+        return ""
 
 
 def _function_names(node: exp.Expression) -> set[str]:

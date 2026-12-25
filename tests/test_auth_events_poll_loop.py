@@ -43,6 +43,7 @@ def loop(monkeypatch):
     monkeypatch.setattr(auth_events.cfg, "get_int", get_int)
     monkeypatch.setattr(auth_events, "is_enabled", lambda: True)
     monkeypatch.setattr(auth_events, "process_pending", process_pending)
+    monkeypatch.setattr(auth_events.emergency_notices, "tick", lambda client: None)
 
     def run(ticks):
         stop = _Stop(ticks)

@@ -592,6 +592,11 @@
   .qh-why.is-err .qh-why-lab { color: var(--fg-danger); }
   .qh-why.is-err .qh-why-in { border-color: var(--stroke-danger); box-shadow: 0 0 0 2px var(--danger-adaptive-light); }
   .qh-why-msg { flex-shrink: 0; font-size: 11.5px; color: var(--fg-danger); }
+  /* A Jr DBA asks for unmasked data: the strip takes the colour of the mask button. */
+  .qh-why.is-unmask { background: var(--danger-adaptive-light); box-shadow: inset 3px 0 0 var(--danger-solid-light); }
+  .qh-why.is-unmask .qh-why-ic, .qh-why.is-unmask .qh-why-lab { color: var(--fg-danger); }
+  .qh-why.is-unmask .qh-why-in { border-color: var(--danger-solid-light); }
+  .qh-why.is-unmask .qh-why-in:focus { border-color: var(--stroke-danger); box-shadow: 0 0 0 2px var(--danger-adaptive-medium); }
   /* Recent reasons are offered, never prefilled: an audit field that arrives
      pre-answered gets sent unread, which is the failure it exists to prevent. */
   .qh-why-chips { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; overflow: hidden; }
@@ -2073,15 +2078,20 @@
   .qh-gra-flag.is-off { color: var(--fg-secondary); background: var(--bg-medium); border-color: var(--stroke-medium); }
   .qh-gra-ends { font-size: 12.5px; color: var(--fg-secondary); }
   .qh-gra-detail { display: flex; flex-direction: column; gap: 10px; padding: 4px 14px 14px; background: var(--adaptive-light); }
-  .qh-gra-lines { display: flex; flex-direction: column; gap: 6px; }
-  .qh-gra-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 7px 10px; font-size: 12.5px; background: var(--bg-white); border: 1px solid var(--stroke-light); border-radius: var(--r-xs); }
-  .qh-gra-line.is-ended { color: var(--fg-tertiary); }
+  .qh-gra-linewrap { background: var(--bg-white); border: 1px solid var(--stroke-light); border-radius: var(--r-xs); }
+  .qh-gra-lines { font-size: 12.5px; }
+  .qh-gra-lines td { padding: 8px 12px; }
+  .qh-gra-lines tbody tr:last-child td { border-bottom: 0; }
+  .qh-gra-line.is-ended td { color: var(--fg-tertiary); }
+  .qh-gra-line .qh-envtag-sm { margin-left: 6px; }
+  .qh-gra-line td:first-child { white-space: nowrap; }
   .qh-gra-srv { font-family: var(--qh-mono); font-weight: 600; overflow-wrap: anywhere; }
   .qh-gra-dbs, .qh-gra-src { color: var(--fg-secondary); overflow-wrap: anywhere; }
   .qh-gra-note { padding: 1px 7px; font-size: 11.5px; color: var(--fg-tertiary); border: 1px dashed var(--stroke-medium); border-radius: 999px; }
-  .qh-gra-remove { margin-left: auto; }
-  .qh-gra-none { padding: 8px 2px; font-size: 12.5px; color: var(--fg-tertiary); }
-  .qh-gra-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+  .qh-gra-none { font-size: 12.5px; color: var(--fg-tertiary); }
+  .qh-gra-none .qh-linkbtn { font-size: inherit; }
+  .qh-gra-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .qh-gra-acts.is-top .qh-search { flex: 1 1 240px; max-width: 360px; }
   .qh-gra-edit { margin: 4px 14px 14px; }
   .qh-gra-empty { padding: 18px 14px; font-size: 13px; color: var(--fg-secondary); }
   .qh-gra-empty .qh-linkbtn, .qh-gra-foot .qh-linkbtn { font-size: inherit; }
@@ -2090,6 +2100,21 @@
   .qh-gra-skelrow .qh-skel-bar { display: block; }
   .qh-gra-foot { font-size: 12.5px; color: var(--fg-tertiary); }
   .qh-gra-bulkbtn { margin-left: auto; }
+  /* 2026-12-22: a grant is changed on its line. The Databases and Ends cells of
+     a direct line are buttons. Their picks open in a row under the line. */
+  .qh-gra-pick { width: 28px; padding-right: 0 !important; }
+  .qh-gra-line.is-picked td { background: var(--brand-adaptive-light); }
+  .qh-gra-cellbtn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; margin: -2px -6px; font: inherit; color: inherit; text-align: left; background: transparent; border: 1px solid transparent; border-radius: var(--r-xs); cursor: pointer; }
+  .qh-gra-cellbtn:hover, .qh-gra-cellbtn[aria-expanded="true"] { border-color: var(--stroke-medium); background: var(--bg-white); }
+  .qh-gra-caret { font-size: 10px; color: var(--fg-tertiary); }
+  .qh-gra-tiersel { min-width: 72px; padding-top: 3px; padding-bottom: 3px; font-size: 12px; }
+  .qh-gra-endmenu, .qh-gra-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .qh-gra-bulk { font-size: 12.5px; color: var(--fg-secondary); }
+  .qh-gra-bulkall { display: inline-flex; align-items: center; gap: 6px; min-width: 110px; font-weight: 600; }
+  .qh-gra-bulkl { margin-left: 6px; color: var(--fg-tertiary); }
+  .qh-gra-dbsedit { display: flex; flex-direction: column; gap: 8px; }
+  .qh-gra-dbsacts { display: flex; justify-content: flex-end; gap: 8px; }
+  .qh-gra-lock { font-weight: 600; color: var(--fg-primary); }
   @media (max-width: 760px) {
     .qh-gra-head, .qh-gra-colfilter { display: none; }
     .qh-gra-rowbtn { grid-template-columns: 1fr; gap: 6px; }
@@ -3257,6 +3282,9 @@
   /* kill switch */
   .qh-killbanner { display: flex; align-items: center; gap: 9px; padding: 10px 18px; background: var(--danger-solid-light); color: #fff; font-size: 13px; font-weight: 500; flex-shrink: 0; }
   .qh-killbanner b { font-weight: 700; }
+  .qh-emergency .qh-btn { background: #fff; color: #8A1020; border-color: #fff; flex-shrink: 0; }
+  .qh-emergency-line { display: flex; align-items: center; gap: 10px; padding: 6px 18px; font-size: 12.5px; color: var(--fg-secondary); border-bottom: 1px solid var(--stroke-medium); flex-shrink: 0; }
+  .qh-adetail-unmask { color: var(--fg-danger); }
   .qh-kill-card { display: flex; align-items: center; gap: 18px; padding: 22px; border: 1px solid var(--stroke-medium); border-radius: var(--r-xl); }
   .qh-kill-card.is-on { border-color: var(--danger-solid-light); background: var(--danger-adaptive-light); }
   .qh-kill-ic { width: 56px; height: 56px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; border-radius: 999px; background: var(--adaptive-medium); color: var(--fg-tertiary); }

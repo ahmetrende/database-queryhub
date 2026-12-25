@@ -430,7 +430,7 @@ function RolesView({ st, user, canWrite }) {
     <div className="qh-apad">
       <div className="qh-aview-head">
         <div><div className="qh-aview-title">Roles</div>
-          <div className="qh-aview-sub">Who may approve, grant or import — and how far. A role is a person, what they may do, and where it stops.</div></div>
+          <div className="qh-aview-sub">What each role lets a person do, and where it stops.</div></div>
         {canWrite && !adding && direct.length > 0 && <button className="qh-btn qh-btn-primary qh-btn-sm" onClick={() => setAdding(true)}><RolIcon.plus />Add a role</button>}
       </div>
 

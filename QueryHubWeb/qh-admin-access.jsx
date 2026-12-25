@@ -669,9 +669,11 @@ function SubjectAccessEditor({ st, actor, subjectType0, subject0, name0, lockSub
         out.push({ k: nextKey(), locked: true, connectionId: g.connectionId, parts: on.map(x => ({ databases: (x.databases && x.databases.length) ? x.databases : ['*'], tier: x.tier, expiresAt: x.expiresAt || null })) });
         return;
       }
-      out.push({ k: nextKey(), connectionId: g.connectionId, databases: (g.databases && g.databases.length) ? g.databases : ['*'], tier: g.tier, ...expForm(g.expiresAt) });
+      out.push({ k: nextKey(), connectionId: g.connectionId, databases: (g.databases && g.databases.length) ? g.databases : ['*'], tier: g.tier, ...expForm(g.expiresAt),
+                 endedAt: qhEndState(g.expiresAt).state === 'ended' ? g.expiresAt : null });
     });
-    return out;
+    // An ended grant is listed after the live ones. It gives no access.
+    return out.filter(r => !r.endedAt).concat(out.filter(r => r.endedAt));
   };
   // `initial` is what the subject holds as the editor opens. The change line,
   // the button's name and "Nothing to change." are all read against it.
@@ -721,6 +723,12 @@ function SubjectAccessEditor({ st, actor, subjectType0, subject0, name0, lockSub
     : lockedConns.indexOf(r.connectionId) >= 0 ? 'The access level on ' + r.connectionId + ' differs by database. You cannot change it here. Remove this row.'
     : live.findIndex(x => x.connectionId === r.connectionId) !== live.indexOf(r) ? 'This connection is in the list twice. Keep one row for each connection.' : null;
   const diff = accDiff(initial, rows);
+  // A held connection that nobody changed. Save does not write it (2026-12-22).
+  // Before, Save wrote every row again. An ended grant then blocked Save on
+  // all the other rows, because its date is in the past.
+  const isUntouched = (r) => held.has(r.k) && diff.changed.indexOf(r.connectionId) < 0;
+  const toWrite = live.filter(r => !isUntouched(r));
+  const badEnd = toWrite.find(r => expBad(r));
   // ONE reason, read by the button, its tooltip, the line beside it and
   // `save` itself, so the four cannot disagree. The first three are the old
   // `blocked` rule. Two more rules block it now. A new row without a
@@ -730,13 +738,14 @@ function SubjectAccessEditor({ st, actor, subjectType0, subject0, name0, lockSub
   const why = !subject.trim() ? (subjectType === 'team' ? 'Pick a team.' : 'Pick a person.')
     : live.some(r => !r.connectionId) ? 'Pick a connection for the new row, or remove the row.'
     : rows.map(rowFlag).find(Boolean)
-      || (live.some(r => expBad(r)) ? 'Pick an end date from today on.' : null)
+      || (badEnd ? (badEnd.endedAt ? 'Pick a new end date for ' + badEnd.connectionId + '.' : 'Pick an end date from today on.') : null)
       || (diff.any ? null : NOTHING);
   const blocked = !!why;
   const save = () => {
     if (blocked) return;
-    const targets = live.map(r => ({ connectionId: r.connectionId, databases: r.databases, tier: r.tier, expiresAt: expIso(r) }));
-    st.setSubjectGrants(subjectType, subject.trim(), targets, { untouched: lockedConns });
+    const targets = toWrite.map(r => ({ connectionId: r.connectionId, databases: r.databases, tier: r.tier, expiresAt: expIso(r) }));
+    const untouched = lockedConns.concat(live.filter(isUntouched).map(r => r.connectionId));
+    st.setSubjectGrants(subjectType, subject.trim(), targets, { untouched });
     onDone();
   };
   // With nothing held before, a widening save is a grant. A widening edit of
@@ -804,8 +813,10 @@ function SubjectAccessEditor({ st, actor, subjectType0, subject0, name0, lockSub
       );
     }
     const c = connOf(r.connectionId), flag = rowFlag(r), isNew = !held.has(r.k);
+    const ended = !!r.endedAt && isUntouched(r);
     const chip = isNew ? <span className="qh-acced-chip">new</span>
-      : diff.changed.indexOf(r.connectionId) >= 0 ? <span className="qh-acced-chip">changed</span> : null;
+      : diff.changed.indexOf(r.connectionId) >= 0 ? <span className="qh-acced-chip">changed</span>
+      : ended ? <EndChip iso={r.endedAt} /> : null;
     return (
       <div key={r.k} data-k={r.k} className={'qh-acced-row' + (flag ? ' is-bad' : '')}>
         <div className="qh-acced-rowhead">
@@ -815,7 +826,7 @@ function SubjectAccessEditor({ st, actor, subjectType0, subject0, name0, lockSub
           {isNew && <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm qh-acced-change" onClick={() => setRow(r.k, { connectionId: '', databases: ['*'] })}>Change</button>}
           {removeBtn(r, 'Remove access to ' + c.name)}
         </div>
-        <div className="qh-acced-say">{accRowSay(r, c)}</div>
+        <div className="qh-acced-say">{ended ? 'This access has ended. To give it again, pick a new end date.' : accRowSay(r, c)}</div>
         <div className="qh-acced-fields">
           <span className="qh-acced-k" id={id + 'lvl'}>Access level</span>
           <div className="qh-acced-v"><AccessLevelPick value={r.tier} labelledBy={id + 'lvl'} onChange={v => setRow(r.k, { tier: v })} /></div>
@@ -893,9 +904,13 @@ function SubjectAccessEditor({ st, actor, subjectType0, subject0, name0, lockSub
 // Tier order for the auto-approve controls below. Local: QH_TIER_RANK lives in
 // qh-admin-data.jsx and is not on window.
 const AUTO_TIER_RANK = { RO: 0, RW: 1, DDL: 2 };
-function GrantForm({ init, actor, st, people, teams, onDone }) {
+// `lockName` (2026-12-22): the form adds a connection to one person or team,
+// opened from that subject's lines. It shows the name and hides the person
+// and team pickers. `taken` lists the connections the subject already holds
+// directly: POST writes over such a grant, so they are not offered.
+function GrantForm({ init, actor, st, people, teams, onDone, lockName, taken }) {
   const [f, setF] = useAcc(() => ({ ...init, ...expForm(init.expiresAt), autoApprove: false, autoTier: 'RO' }));
-  const conns = st.connections || [];
+  const conns = (st.connections || []).filter(c => !taken || taken.indexOf(c.id) < 0 || c.id === init.connectionId);
   const editing = !!f.id;
   // Auto-approve with the grant (PLA-1182): the server writes it in the SAME
   // transaction, one waiver per database, with the grant's end date — and skips
@@ -921,13 +936,15 @@ function GrantForm({ init, actor, st, people, teams, onDone }) {
   };
   return (
     <div className="qh-addrow wrap">
+      {lockName ? <span className="qh-gra-lock">{lockName}</span> : <>
       <div className="qh-seg qh-seg-sm">
         {['user', 'team'].map(v => <button key={v} className={'qh-seg-opt' + (f.subjectType === v ? ' is-active' : '')} onClick={() => setF({ ...f, subjectType: v, subject: '' })}>{v}</button>)}
       </div>
       {f.subjectType === 'user'
         ? <PersonPick people={people} value={f.subject} onChange={v => setF({ ...f, subject: v })} resolve={st.resolvePerson} refuseDisabled={!editing} />
         : <select className="qh-select" value={f.subject} onChange={e => setF({ ...f, subject: e.target.value })}><option value="">Select team…</option>{teams.map(t => <option key={t.id} value={t.name}>{t.name}</option>)}</select>}
-      <select className="qh-select" value={f.connectionId} onChange={e => setF({ ...f, connectionId: e.target.value, databases: ['*'] })}>
+      </>}
+      <select className="qh-select" aria-label="Connection" value={f.connectionId} onChange={e => setF({ ...f, connectionId: e.target.value, databases: ['*'] })}>
         {conns.map(c => <option key={c.id} value={c.id}>{connLabel(c)}</option>)}
       </select>
       <TierSelect value={f.tier} onChange={v => setF({ ...f, tier: v })} />
@@ -946,8 +963,8 @@ function GrantForm({ init, actor, st, people, teams, onDone }) {
           )}
         </>
       )}
-      <span title={autoWhy || undefined}><button className="qh-btn qh-btn-primary qh-btn-sm" onClick={save} disabled={!!autoWhy}>{editing ? 'Save' : 'Add'}</button></span>
-      {editing && <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={onDone}>Cancel</button>}
+      <span title={autoWhy || undefined}><button className="qh-btn qh-btn-primary qh-btn-sm" onClick={save} disabled={!!autoWhy || !f.connectionId}>{editing ? 'Save' : 'Add'}</button></span>
+      {(editing || lockName) && <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={onDone}>Cancel</button>}
       <ExpiryNote f={f} subjectType={f.subjectType} />
       {autoWhy && <div className="qh-exp-note">An auto-approve rule needs an end date, at most {maxDays} days from now. {autoWhy}</div>}
       {!editing && f.autoApprove && <div className="qh-exp-note">{f.subjectType === 'team' ? 'Every member’s' : 'Their'} {autoTier === 'RO' ? 'reads' : 'reads and writes'} on this grant run without a DBA{f.ttl && f.ttl !== 'none' ? ', until the grant ends' : ', with no end date'}. Where an auto-approve they already hold covers it, none is added.</div>}
@@ -1162,10 +1179,12 @@ function FleetGrantsBlock({ st, canWrite, onRows }) {
             {askId === g.id && (
               <tr className="qh-editrow qh-revokerow"><td colSpan={NCOL}>
                 <div className="qh-revokeconfirm qh-fleet-confirm" role="alert">
-                  <span className="qh-revokeconfirm-say">{grantName(g, people)} loses read-only access to every server.{g.autoApprove ? ' QueryHub also revokes the auto-approve on every server.' : ''} Grants that name a connection stay. A query that is running finishes.</span>
+                  <span className="qh-revokeconfirm-say">{g.autoApprove
+                    ? <>A DBA reviews the reads of {grantName(g, people)} again. Access does not change.</>
+                    : <>{grantName(g, people)} loses read-only access to every server.{all.some(w => w.autoApprove && !w.syncedFrom && w.subjectType === g.subjectType && w.subject === g.subject) ? ' QueryHub also revokes the auto-approve on every server.' : ''} Grants that name a connection stay.</>} A query that is running finishes.</span>
                   <input className="qh-input qh-input-sm qh-revoke-why" type="text" maxLength={500} placeholder="Reason (optional)" aria-label="Reason for revoking (optional)" value={askWhy} onChange={e => setAskWhy(e.target.value)} />
-                  <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => { setAskId(null); setAskWhy(''); }}>Keep access</button>
-                  <button className="qh-btn qh-btn-danger qh-btn-sm" onClick={() => remove(g)}>Revoke access</button>
+                  <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={() => { setAskId(null); setAskWhy(''); }}>{g.autoApprove ? 'Keep auto-approve' : 'Keep access'}</button>
+                  <button className="qh-btn qh-btn-danger qh-btn-sm" onClick={() => remove(g)}>{g.autoApprove ? 'Revoke auto-approve' : 'Revoke access'}</button>
                 </div>
               </td></tr>
             )}
@@ -1268,7 +1287,10 @@ function graSummary(st, fleet, s, now) {
   const eff = new Map();
   per.forEach((p, k) => { const t = p.own || (p.ownEnded ? null : p.team); if (t) eff.set(k, t); });
   const fleetLive = live.filter(l => l.source === 'fleet');
-  const fleetTier = fleetLive.reduce((a, l) => graMax(a, l.tier), null);
+  // A fleet-wide auto-approve row (a waiver) skips the review. It gives no
+  // access: the server writes the grant as a row of its own.
+  const fleetReach = fleetLive.filter(l => !l.g.autoApprove && l.g.enabled !== false);
+  const fleetTier = fleetReach.reduce((a, l) => graMax(a, l.tier), null);
   if (fleetTier) conns.forEach(c => { if (!c.deleted && !c.superAdminOnly && !c.replicaOf) eff.set(c.id, graMax(eff.get(c.id) || null, fleetTier)); });
   // A team line on a server where the own grant decides is not used.
   lines.forEach(l => { if (l.source === 'team') { const p = per.get(l.g.connectionId); l.overruled = !!(p && (p.own || p.ownEnded)); } });
@@ -1298,9 +1320,10 @@ function graSummary(st, fleet, s, now) {
   live.forEach(l => { if (l.source === 'team' && !l.overruled && teamsUsed.indexOf(l.team) < 0) teamsUsed.push(l.team); });
   const directN = live.filter(l => l.source === 'direct').length;
   const parts = [];
-  if (fleetLive.length) parts.push('every server');
+  if (fleetReach.length) parts.push('every server');
   if (teamsUsed.length) parts.push('via ' + teamsUsed.slice(0, 2).map(t => 'team ' + t).join(', ') + (teamsUsed.length > 2 ? ' and ' + (teamsUsed.length - 2) + ' more' : ''));
   const from = !live.length ? 'No live access'
+    : !parts.length && !directN ? 'auto-approve only'
     : !parts.length ? (s.kind === 'team' ? 'granted to the team' : 'direct only')
     : parts.join(', ') + (directN ? ' + ' + directN + ' direct' : '');
 
@@ -1327,7 +1350,6 @@ function graSummary(st, fleet, s, now) {
     lines, live, eff, tiers, from, flags, prod, write, nearest,
     soon: nearest !== null && nearest - now <= GRA_WEEK_MS,
     auto: autos.length > 0 || fleetAuto,
-    expiredIds: lines.filter(l => l.ended).map(l => l.g.id),
   };
 }
 
@@ -1363,51 +1385,334 @@ const GRA_CHIPS = [
 const GRA_COUNTED = { active: true, soon: true, auto: true };
 const GRA_DEFAULT = { active: true, soon: false, write: false, prod: false, auto: false };
 
-// One subject's per-server lines, opened from its row.
-function GraDetail({ st, actor, s, sum, showExpired, canWrite, onEdit, onPage }) {
-  const [ask, setAsk] = useAcc(null);
-  const lines = sum.lines.filter(l => showExpired || !l.ended).slice().sort((a, b) =>
-    (a.source === 'fleet') !== (b.source === 'fleet') ? (a.source === 'fleet' ? -1 : 1)
-      : String(a.g.connectionId || '').localeCompare(String(b.g.connectionId || '')));
-  const srcSay = (l) => l.source === 'fleet' ? (l.team ? 'every server, team ' + l.team : 'every server')
+// One subject's per-server lines, opened from its row (2026-12-22). The
+// lines are a standard table: one search box, a column filter and a header
+// sort. The operator asked to find a server among one person's grants, and to
+// sort and filter by the end. The default order is the nearest end first, so
+// ended grants lead and grants with no end come last. Ended grants always
+// show: they are the ones that need a decision.
+const GRA_MONTH_MS = 30 * 86400000;
+const GRA_END_NONE = 'No end date';
+function graEndBucket(iso, now) {
+  if (!iso) return GRA_END_NONE;
+  const ms = new Date(iso).getTime();
+  if (isNaN(ms)) return 'Later';
+  const left = ms - now;
+  return left <= 0 ? 'Ended' : left <= GRA_WEEK_MS ? 'Ends in 7 days' : left <= GRA_MONTH_MS ? 'Ends in 30 days' : 'Later';
+}
+function graSrcSay(s, l) {
+  return l.source === 'fleet' ? (l.team ? 'every server, team ' + l.team : 'every server')
     : l.source === 'team' ? 'team ' + l.team : (s.kind === 'team' ? 'team grant' : 'direct');
+}
+function graServerSay(l) { return l.source === 'fleet' ? 'Every server' : (l.g.connectionId || ''); }
+function graDbsSay(l) {
+  if (l.source === 'fleet') return 'all';
+  const n = qhGrantDbNames(l.g);
+  return n === 'all databases' ? 'all' : n;
+}
+// The columns of the lines of one subject. A line is a graSummary line. With
+// `canWrite` the first column holds the box that picks a line for a bulk change.
+function qhGraLineCols(s, now, canWrite) {
+  return (canWrite ? [{ key: 'pick', label: '' }] : []).concat([
+    { key: 'server', label: 'Server', filter: 'text', sort: 'text', value: graServerSay },
+    { key: 'dbs', label: 'Databases', filter: 'text', sort: 'text', value: graDbsSay },
+    { key: 'level', label: 'Level', filter: 'values', sort: 'number', value: l => GRA_RANK[l.tier], text: l => l.tier },
+    { key: 'from', label: 'From', filter: 'values', sort: 'text', value: l => graSrcSay(s, l),
+      text: l => [graSrcSay(s, l)].concat(l.auto ? ['auto-approve'] : [], l.overruled ? ['not used'] : [], l.g.syncedFrom ? ['synced'] : []) },
+    { key: 'ends', label: 'Ends', filter: 'values', sort: 'date', value: l => l.g.expiresAt || null, text: l => graEndBucket(l.g.expiresAt, now) },
+    { key: 'actions', label: '' },
+  ]);
+}
+const GRA_LINE_SORT = { key: 'ends', dir: 'asc' };
+
+// ---- Change a grant on its line (2026-12-22) ----
+// The operator asked for a plain config table: a change is made on the line,
+// with no separate editor and no Save. An end pick saves at once. A change that
+// gives more access asks first in one line (InlineConfirm): a new level, "No
+// end date", and giving an ended grant again. Remove asks too.
+//
+// A line can be changed when the subject holds it directly. Not a team's line
+// on a person: a change there reaches every member, so it is made on the team.
+// Not a mirrored team grant: the mirror writes it again (PATCH answers 409).
+// Not a team grant with more than one level: one Level cell cannot show it, and
+// a change would flatten it.
+const GRA_PICKS = [7, 30, 90];
+function graEditable(l, canWrite) {
+  return !!canWrite && l.source === 'direct' && !l.g.syncedFrom && !l.g.mixedTier;
+}
+// Who the change reaches, as the subject of a sentence.
+function graWho(s) { return s.kind === 'team' ? 'Every member of ' + s.name : s.name; }
+// A person's own grant decides on its server (graSummary). When it goes, a
+// team grant on the same server applies again. The Remove question says so.
+function graTeamBack(sum, l) {
+  const t = sum.lines.find(x => x.source === 'team' && !x.ended && x.g.connectionId === l.g.connectionId);
+  return t ? ' Team ' + t.team + ' still gives ' + t.tier + ' there.' : '';
+}
+function graErrSay(e) {
+  if (e && e.code === 'grant_ended') return 'This grant ended while the page was open. Pick an end again to give it again.';
+  return (e && e.message) || 'QueryHub could not change this grant.';
+}
+// The new end of a line for a bulk pick: `days` from its own end (an ended
+// line counts from today, as expIso does), or the end of `date`.
+function graBulkEnd(l, b) {
+  return b.date ? expIso({ ttl: 'date', expDate: b.date }) : expIso({ ttl: String(b.days) }, l.g.expiresAt);
+}
+// What a bulk change does, as one sentence, and the steps it runs. A line with
+// no end is skipped by Extend: an end would shorten it.
+function graBulkPlan(st, s, sum, lines, b) {
+  if (b.kind === 'remove') {
+    const back = lines.map(l => graTeamBack(sum, l)).filter(Boolean);
+    return {
+      steps: lines.map(l => ({ l, run: () => st.removeGrant(l.g.id) })),
+      say: s.name + ' loses access on ' + graPlural(lines.length, 'server') + ': ' + lines.map(graServerSay).join(', ') + '.'
+        + (s.kind === 'team' ? ' Every member loses it.' : '') + back.join('') + ' A query that is running finishes.',
+      label: 'Revoke ' + graPlural(lines.length, 'grant'), done: 'Revoked ' + graPlural(lines.length, 'grant') + '.',
+    };
+  }
+  const skip = lines.filter(l => !l.ended && !l.g.expiresAt);
+  const go = lines.filter(l => l.ended || l.g.expiresAt);
+  const again = go.filter(l => l.ended);
+  const shorter = b.date ? go.filter(l => !l.ended && new Date(graBulkEnd(l, b)).getTime() < new Date(l.g.expiresAt).getTime()) : [];
+  const say = (b.date ? 'Sets the end of ' + graPlural(go.length, 'grant') + ' to ' + qhFmt(graBulkEnd(go[0] || lines[0], b)) + '.'
+    : 'Adds ' + b.days + ' days to ' + graPlural(go.length, 'grant') + '. Each one counts from its own end.')
+    + (again.length ? ' Gives access again on ' + again.map(graServerSay).join(', ') + ', counted from today.' : '')
+    + (shorter.length ? ' Shortens ' + shorter.map(graServerSay).join(', ') + '.' : '')
+    + (skip.length ? ' Skips ' + graPlural(skip.length, 'grant') + ' with no end date: an end would shorten ' + (skip.length === 1 ? 'it' : 'them') + '.' : '');
+  return {
+    steps: go.map(l => ({ l, run: () => (l.ended
+      ? st.changeGrant(l.g, { expiresAt: graBulkEnd(l, b), quiet: true })
+      : st.extendGrant(l.g.id, { expiresAt: graBulkEnd(l, b), quiet: true })) })),
+    say, label: 'Extend ' + graPlural(go.length, 'grant'), done: 'Extended ' + graPlural(go.length, 'grant') + '.',
+  };
+}
+// Runs the steps one after another and stops at the first refusal.
+function graRunSteps(steps, i) {
+  if (i >= steps.length) return Promise.resolve(i);
+  return Promise.resolve().then(() => steps[i].run())
+    .then(() => graRunSteps(steps, i + 1), e => { throw { at: i, e }; });
+}
+
+// The end of a direct line as a button, and the picks under it.
+function GraEndMenu({ l, busy, onSet, onAsk, onClose }) {
+  const [date, setDate] = useAcc('');
+  const ended = l.ended;
+  const lands = (d) => expIso({ ttl: String(d) }, l.g.expiresAt);
+  const pick = (iso) => (ended ? onAsk({ kind: 'again', iso }) : onSet(iso));
+  const dateBad = !date || date < expToday();
+  return (
+    <div className="qh-gra-endmenu" role="group" aria-label={'End date on ' + graServerSay(l)}>
+      {GRA_PICKS.map(d => (
+        <button key={d} type="button" className="qh-btn qh-btn-sm" disabled={busy} title={'Ends ' + qhFmt(lands(d))} onClick={() => pick(lands(d))}>
+          {ended ? 'Grant again: +' + d + ' days' : (l.g.expiresAt ? '+' + d + ' days' : 'End in ' + d + ' days')}
+        </button>
+      ))}
+      <input type="date" aria-label="End date" className="qh-input qh-input-sm qh-input-date" min={expToday()} value={date} onChange={e => setDate(e.target.value)} />
+      <button type="button" className="qh-btn qh-btn-sm" disabled={busy || dateBad} onClick={() => pick(expIso({ ttl: 'date', expDate: date }))}>{ended ? 'Grant again until this date' : 'Set this date'}</button>
+      {(ended || l.g.expiresAt) && <button type="button" className="qh-btn qh-btn-sm" disabled={busy} onClick={() => onAsk({ kind: ended ? 'again' : 'noend', iso: null })}>{ended ? 'Grant again with no end date' : 'No end date'}</button>}
+      <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" disabled={busy} onClick={onClose}>Close</button>
+    </div>
+  );
+}
+
+// The databases of a direct line, picked in place.
+function GraDbsEdit({ st, l, busy, onSave, onClose }) {
+  const [dbs, setDbs] = useAcc(l.g.databases || ['*']);
+  const norm = (x) => (!x || !x.length || x.includes('*') ? '*' : x.slice().sort().join(','));
+  const same = norm(dbs) === norm(l.g.databases);
+  return (
+    <div className="qh-gra-dbsedit">
+      <DbMultiPick conns={st.connections} connectionId={l.g.connectionId} databases={dbs} onChange={setDbs} />
+      <div className="qh-gra-dbsacts">
+        <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" disabled={busy} onClick={onClose}>Cancel</button>
+        <span title={same ? 'Nothing to change.' : undefined}><button type="button" className="qh-btn qh-btn-primary qh-btn-sm" disabled={busy || same} onClick={() => onSave(dbs)}>Save databases</button></span>
+      </div>
+    </div>
+  );
+}
+
+// `emptySay`: the words when the subject has no line (the person page says
+// "No grants written directly against this person."). `onChanged`: called
+// after a write, for a caller that holds its own copy (the person page).
+function GraDetail({ st, actor, s, sum, canWrite, onPage, emptySay, onChanged }) {
+  const [open, setOpen] = useAcc(null);       // { id, kind: 'end' | 'dbs' | 'tier' | 'remove' | 'again' | 'noend', tier, iso }
+  const [busy, setBusy] = useAcc(null);
+  const [err, setErr] = useAcc(null);         // { id, text }
+  const [adding, setAdding] = useAcc(false);
+  const [sel, setSel] = useAcc([]);
+  const [bulk, setBulk] = useAcc(null);       // { kind: 'extend', days | date } | { kind: 'remove' }
+  const [bulkDate, setBulkDate] = useAcc('');
+  const [bulkMsg, setBulkMsg] = useAcc(null);
+  const [q, setQ] = useAcc('');
+  const now = Date.now();
+  const t = useQhTable(qhGraLineCols(s, now, canWrite), { defaultSort: GRA_LINE_SORT });
+  const term = qhFoldText(q.trim());
+  const base = sum.lines.filter(l => !term || qhFoldText(graServerSay(l) + ' ' + graDbsSay(l)).indexOf(term) >= 0);
+  const view = t.apply(base);
+  const cols = t.cols.length;
+  const pickable = view.filter(l => graEditable(l, canWrite));
+  const picked = pickable.filter(l => sel.indexOf(l.g.id) >= 0);
+  const allOn = pickable.length > 0 && picked.length === pickable.length;
+  const toggle = (id) => { setSel(x => (x.indexOf(id) >= 0 ? x.filter(y => y !== id) : x.concat([id]))); setBulk(null); setBulkMsg(null); };
+  const flip = (id, kind) => { setOpen(o => (o && o.id === id && o.kind === kind ? null : { id, kind })); setErr(null); };
+  const run = (id, p) => {
+    setBusy(id); setErr(null);
+    return Promise.resolve(p).then(() => { setBusy(null); setOpen(null); onChanged && onChanged(); })
+      .catch(e => { setBusy(null); setErr({ id, text: graErrSay(e) }); });
+  };
+  const target = (l) => qhGrantTarget(l.g);
+  const plan = bulk ? graBulkPlan(st, s, sum, picked, bulk) : null;
+  const runBulk = () => {
+    if (!plan || !plan.steps.length) return;
+    setBusy('bulk'); setBulkMsg(null);
+    graRunSteps(plan.steps, 0).then(() => {
+      setBusy(null); setBulk(null); setSel([]); onChanged && onChanged();
+      st.pushToast && st.pushToast(plan.done);
+    }, x => {
+      setBusy(null); setBulk(null); onChanged && onChanged();
+      setBulkMsg('Stopped at ' + graServerSay(plan.steps[x.at].l) + ': ' + graErrSay(x.e) + ' ' + x.at + ' of ' + plan.steps.length + ' done.');
+    });
+  };
+  const taken = sum.lines.filter(l => l.source === 'direct').map(l => l.g.connectionId);
+  const free = (st.connections || []).filter(c => taken.indexOf(c.id) < 0);
   return (
     <div className="qh-gra-detail">
-      {canWrite && lines.length > 0 && (
-        <div className="qh-gra-acts is-top">
-          <button type="button" className="qh-btn qh-btn-sm" onClick={onEdit}><AIcon.edit />Edit access</button>
+      <div className="qh-gra-acts is-top">
+        <AccSearch q={q} setQ={setQ} placeholder="Find a server or database" />
+        {canWrite && <button type="button" className="qh-btn qh-btn-sm" aria-expanded={adding} disabled={!free.length && !adding}
+          title={!free.length ? 'They already hold a grant on every connection.' : undefined}
+          onClick={() => setAdding(a => !a)}>+ Add a connection</button>}
+      </div>
+      {adding && (
+        <GrantForm st={st} actor={actor} people={st.people || []} teams={st.teams || []} lockName={s.name} taken={taken}
+          init={{ subjectType: s.kind, subject: s.id, connectionId: free.length ? free[0].id : '', databases: ['*'], tier: 'RO', expiresAt: null }}
+          onDone={() => { setAdding(false); onChanged && onChanged(); }} />
+      )}
+      {pickable.length > 0 && (
+        <div className="qh-gra-bulk" role="group" aria-label="Change the picked grants">
+          <label className="qh-gra-bulkall">
+            <input type="checkbox" checked={allOn} disabled={busy === 'bulk'}
+              ref={el => { if (el) el.indeterminate = picked.length > 0 && !allOn; }}
+              onChange={() => { setSel(allOn ? [] : pickable.map(l => l.g.id)); setBulk(null); setBulkMsg(null); }} />
+            {picked.length ? picked.length + ' selected' : 'Select all'}
+          </label>
+          {picked.length > 0 && <>
+            <span className="qh-gra-bulkl">Extend:</span>
+            {GRA_PICKS.map(d => <button key={d} type="button" className="qh-btn qh-btn-sm" disabled={busy === 'bulk'} onClick={() => setBulk({ kind: 'extend', days: d })}>+{d} days</button>)}
+            <input type="date" aria-label="End date for the picked grants" className="qh-input qh-input-sm qh-input-date" min={expToday()} value={bulkDate} onChange={e => setBulkDate(e.target.value)} />
+            <button type="button" className="qh-btn qh-btn-sm" disabled={busy === 'bulk' || !bulkDate || bulkDate < expToday()} onClick={() => setBulk({ kind: 'extend', date: bulkDate })}>Set this date</button>
+            <button type="button" className="qh-revoke" disabled={busy === 'bulk'} onClick={() => setBulk({ kind: 'remove' })}>Remove</button>
+          </>}
         </div>
       )}
-      <div className="qh-gra-lines" role="list" aria-label={'Access of ' + s.name}>
-        {lines.map(l => (
-          <React.Fragment key={l.source + ':' + l.g.id}>
-            <div role="listitem" className={'qh-gra-line' + (l.ended ? ' is-ended' : '')}>
-              <span className="qh-gra-srv">{l.source === 'fleet' ? 'Every server' : l.g.connectionId}</span>
-              {l.prod && <span className="qh-envtag-sm env-production">PROD</span>}
-              <span className="qh-gra-dbs">{l.source === 'fleet' ? 'all' : (qhGrantDbNames(l.g) === 'all databases' ? 'all' : qhGrantDbNames(l.g))}</span>
-              <TierBadge tier={l.tier} sm />
-              <span className="qh-gra-src">{srcSay(l)}</span>
-              {l.overruled && <span className="qh-gra-note" title="Their own grant on this server wins over the team grant.">not used</span>}
-              <EndChip iso={l.g.expiresAt} none="No end date" />
-              {l.auto && <span className="qh-gra-flag is-warn" title="Queries here run without a DBA.">auto-approve</span>}
-              {canWrite && l.source === 'direct' && (
-                <button type="button" className="qh-revoke qh-gra-remove" aria-expanded={ask === l.g.id} onClick={() => setAsk(ask === l.g.id ? null : l.g.id)}>Remove</button>
-              )}
-            </div>
-            {ask === l.g.id && (
-              <InlineConfirm danger confirmLabel="Revoke access" cancelLabel="Keep access"
-                say={s.name + ' loses ' + l.tier + ' on ' + qhGrantTarget(l.g) + '.' + (s.kind === 'team' ? ' Every member loses it.' : '') + ' A query that is running finishes.'}
-                onCancel={() => setAsk(null)}
-                onConfirm={() => { setAsk(null); st.revokeGrant(l.g.id, actor); }} />
+      {plan && (
+        plan.steps.length
+          ? <InlineConfirm danger={bulk.kind === 'remove'} busy={busy === 'bulk'} say={plan.say} confirmLabel={plan.label} cancelLabel="Keep as is"
+              onCancel={() => setBulk(null)} onConfirm={runBulk} />
+          : <div className="qh-exp-note" role="status">{plan.say} <button type="button" className="qh-linkbtn" onClick={() => setBulk(null)}>Close</button></div>
+      )}
+      {bulkMsg && <div className="qh-roleform-err" role="alert">{bulkMsg}</div>}
+      <QhTableNote t={t} shown={view.length} total={base.length} noun="grants" />
+      <div className="qh-gra-linewrap"><div className="qh-tablewrap">
+        <table className="qh-atable qh-acttable qh-gra-lines" aria-label={'Access of ' + s.name}>
+          <QhTableHead t={t} rows={base} />
+          <tbody>
+            {view.map(l => {
+              const id = l.g.id;
+              const edit = graEditable(l, canWrite);
+              const mine = open && open.id === id ? open : null;
+              const isBusy = busy === id || busy === 'bulk';
+              return (
+                <React.Fragment key={l.source + ':' + id}>
+                  <tr className={'qh-gra-line' + (l.ended ? ' is-ended' : '') + (edit && sel.indexOf(id) >= 0 ? ' is-picked' : '')}>
+                    {canWrite && <td className="qh-gra-pick">{edit && <input type="checkbox" aria-label={'Pick ' + graServerSay(l)} checked={sel.indexOf(id) >= 0} disabled={busy === 'bulk'} onChange={() => toggle(id)} />}</td>}
+                    <td><span className="qh-gra-srv">{graServerSay(l)}</span>{l.prod && <> <span className="qh-envtag-sm env-production">PROD</span></>}</td>
+                    <td className="qh-gra-dbs">{edit && !l.ended
+                      ? <button type="button" className="qh-gra-cellbtn" aria-expanded={!!(mine && mine.kind === 'dbs')} title="Change the databases" onClick={() => flip(id, 'dbs')}>{graDbsSay(l)}</button>
+                      : graDbsSay(l)}</td>
+                    <td>{edit && !l.ended
+                      ? <select className="qh-select qh-gra-tiersel" aria-label={'Level on ' + graServerSay(l)} disabled={isBusy}
+                          value={mine && mine.kind === 'tier' ? mine.tier : l.tier}
+                          onChange={e => { const v = e.target.value; setErr(null); setOpen(v === l.tier ? null : { id, kind: 'tier', tier: v }); }}>
+                          {QH_TIERS.map(x => <option key={x} value={x}>{x}</option>)}
+                        </select>
+                      : <TierBadge tier={l.tier} sm />}
+                      {l.g.mixedTier && <> <span className="qh-gra-note" title="This team grant has more than one level. It cannot be changed here.">mixed</span></>}
+                    </td>
+                    <td>
+                      <span className="qh-gra-src">{graSrcSay(s, l)}</span>
+                      {l.overruled && <> <span className="qh-gra-note" title="Their own grant on this server wins over the team grant.">not used</span></>}
+                      {l.g.syncedFrom && <> <span className="qh-gra-note" title={'This grant comes from ' + l.g.syncedFrom + '. Change it there.'}>synced</span></>}
+                      {l.auto && <> <span className="qh-gra-flag is-warn" title="Queries here run without a DBA.">auto-approve</span></>}
+                    </td>
+                    <td>{edit
+                      ? <button type="button" className="qh-gra-cellbtn qh-gra-endbtn" aria-expanded={!!(mine && mine.kind === 'end')} title="Change the end date" onClick={() => flip(id, 'end')}>
+                          <EndChip iso={l.g.expiresAt} none={GRA_END_NONE} /><span className="qh-gra-caret" aria-hidden="true">▾</span>
+                        </button>
+                      : <EndChip iso={l.g.expiresAt} none={GRA_END_NONE} />}</td>
+                    <td className="qh-tright"><div className="qh-rowacts">
+                      {edit && <button type="button" className="qh-revoke qh-gra-remove" aria-expanded={!!(mine && mine.kind === 'remove')} onClick={() => flip(id, 'remove')}>Remove</button>}
+                    </div></td>
+                  </tr>
+                  {mine && mine.kind === 'end' && (
+                    <tr className="qh-editrow"><td colSpan={cols}>
+                      <GraEndMenu l={l} busy={isBusy} onClose={() => setOpen(null)}
+                        onSet={iso => run(id, st.extendGrant(id, { expiresAt: iso }))}
+                        onAsk={a => setOpen({ id, ...a })} />
+                    </td></tr>
+                  )}
+                  {mine && mine.kind === 'dbs' && (
+                    <tr className="qh-editrow"><td colSpan={cols}>
+                      <GraDbsEdit st={st} l={l} busy={isBusy} onClose={() => setOpen(null)}
+                        onSave={dbs => run(id, st.changeGrant(l.g, { databases: dbs, say: 'Databases changed.' }))} />
+                    </td></tr>
+                  )}
+                  {mine && mine.kind === 'tier' && (
+                    <tr className="qh-editrow"><td colSpan={cols}>
+                      <InlineConfirm busy={isBusy} danger={GRA_RANK[mine.tier] > GRA_RANK[l.tier]}
+                        confirmLabel={'Change to ' + mine.tier} cancelLabel="Keep as is"
+                        say={graWho(s) + ' gets ' + mine.tier + ' on ' + target(l) + ' instead of ' + l.tier + '.'}
+                        onCancel={() => setOpen(null)}
+                        onConfirm={() => run(id, st.changeGrant(l.g, { tier: mine.tier, say: 'Level changed to ' + mine.tier + '.' }))} />
+                    </td></tr>
+                  )}
+                  {mine && (mine.kind === 'again' || mine.kind === 'noend') && (
+                    <tr className="qh-editrow"><td colSpan={cols}>
+                      <InlineConfirm busy={isBusy} cancelLabel="Keep as is"
+                        confirmLabel={mine.kind === 'again' ? 'Grant again' : 'Remove the end date'}
+                        say={mine.kind === 'again'
+                          ? graWho(s) + ' gets ' + l.tier + ' on ' + target(l) + ' again' + (mine.iso ? ', until ' + qhFmt(mine.iso) : ', with no end date') + '.'
+                          : graWho(s) + ' keeps ' + l.tier + ' on ' + target(l) + ' with no end date, until someone revokes it.'}
+                        onCancel={() => setOpen(null)}
+                        onConfirm={() => run(id, mine.kind === 'again'
+                          ? st.changeGrant(l.g, { expiresAt: mine.iso, say: 'Access given again.' })
+                          : st.extendGrant(id, { expiresAt: null }))} />
+                    </td></tr>
+                  )}
+                  {mine && mine.kind === 'remove' && (
+                    <tr className="qh-editrow qh-revokerow"><td colSpan={cols}>
+                      <InlineConfirm danger confirmLabel="Revoke access" cancelLabel="Keep access"
+                        say={s.name + ' loses ' + l.tier + ' on ' + target(l) + '.' + (s.kind === 'team' ? ' Every member loses it.' : '') + graTeamBack(sum, l) + ' A query that is running finishes.'}
+                        onCancel={() => setOpen(null)}
+                        onConfirm={() => { setOpen(null); st.revokeGrant(id, actor); onChanged && onChanged(); }} />
+                    </td></tr>
+                  )}
+                  {err && err.id === id && (
+                    <tr className="qh-editrow"><td colSpan={cols}><div className="qh-roleform-err" role="alert">{err.text}</div></td></tr>
+                  )}
+                </React.Fragment>
+              );
+            })}
+            {sum.lines.length === 0 && <tr><td colSpan={cols} className="qh-gra-none">{emptySay || 'No access.'}</td></tr>}
+            {sum.lines.length > 0 && base.length === 0 && (
+              <tr><td colSpan={cols} className="qh-gra-none">No server or database matches this text. <button type="button" className="qh-linkbtn" onClick={() => setQ('')}>Clear the search</button></td></tr>
             )}
-          </React.Fragment>
-        ))}
-        {lines.length === 0 && <div className="qh-gra-none">No live access.</div>}
-      </div>
-      {canWrite && (
+            {base.length > 0 && view.length === 0 && <QhTableNoMatch t={t} colSpan={cols} />}
+          </tbody>
+        </table>
+      </div></div>
+      {onPage && s.kind === 'user' && s.person && (
         <div className="qh-gra-acts">
-          <button type="button" className="qh-btn qh-btn-sm" onClick={onEdit}><AIcon.edit />Edit access</button>
-          {s.kind === 'user' && s.person && <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" onClick={onPage}>Open their page</button>}
+          <button type="button" className="qh-btn qh-btn-ghost qh-btn-sm" onClick={onPage}>Open their page</button>
         </div>
       )}
     </div>
@@ -1498,7 +1803,6 @@ function GraList({ st, actor, canWrite, fleet, fleetErr, onFleetRetry, onFleetRo
   const [q, setQ] = useAcc('');
   const [showExpired, setShowExpired] = useAcc(false);
   const [open, setOpen] = useAcc(null);
-  const [editing, setEditing] = useAcc(null);
   const [manage, setManage] = useAcc(false);
   const listT = useQhTable(qhAccListCols(tab));
   const now = Date.now();
@@ -1517,8 +1821,10 @@ function GraList({ st, actor, canWrite, fleet, fleetErr, onFleetRetry, onFleetRo
     const hay = (r.s.name + ' ' + (r.s.handle || '') + ' ' + r.sum.lines.map(l => l.g.connectionId || '').join(' ')).toLowerCase();
     return hay.indexOf(t) >= 0;
   }).sort((a, b) => (b.sum.flags.length > 0) - (a.sum.flags.length > 0) || a.s.name.localeCompare(b.s.name));
-  const hidden = new Set();
-  rows.forEach(r => r.sum.expiredIds.forEach(id => hidden.add(id)));
+  // A subject whose grants all ended is not active. The footnote counts the
+  // subjects that Active hides for that reason. An open row shows its ended
+  // grants anyway (GraDetail).
+  const hidden = on.active && !showExpired ? rows.filter(r => !r.sum.live.length).length : 0;
   const clear = () => { setOn({ active: false, soon: false, write: false, prod: false, auto: false }); setQ(''); };
   const tiersSay = qhAccTiersSay;
   const view = listT.apply(shown);
@@ -1538,7 +1844,7 @@ function GraList({ st, actor, canWrite, fleet, fleetErr, onFleetRetry, onFleetRo
         <div className="qh-seg qh-seg-sm" role="group" aria-label="Show">
           {[['people', 'People'], ['teams', 'Teams']].map(([v, l]) => (
             <button key={v} type="button" aria-pressed={tab === v} className={'qh-seg-opt' + (tab === v ? ' is-active' : '')}
-              onClick={() => { setTab(v); setOpen(null); setEditing(null); listT.clear(); }}>{l}</button>
+              onClick={() => { setTab(v); setOpen(null); listT.clear(); }}>{l}</button>
           ))}
         </div>
         <span className="qh-gra-shown">{graPlural(shown.length, tab === 'teams' ? 'team' : 'person', tab === 'teams' ? 'teams' : 'people')}</span>
@@ -1561,7 +1867,7 @@ function GraList({ st, actor, canWrite, fleet, fleetErr, onFleetRetry, onFleetRo
           const isOpen = open === key;
           return (
             <div key={key} className={'qh-gra-row' + (isOpen ? ' is-open' : '')}>
-              <button type="button" className="qh-gra-rowbtn" aria-expanded={isOpen} onClick={() => { setOpen(isOpen ? null : key); setEditing(null); }}>
+              <button type="button" className="qh-gra-rowbtn" aria-expanded={isOpen} onClick={() => setOpen(isOpen ? null : key)}>
                 <span className="qh-gra-who">
                   <span className="qh-gra-name">{s.name}</span>
                   <span className="qh-gra-sub">{s.kind === 'team'
@@ -1582,12 +1888,7 @@ function GraList({ st, actor, canWrite, fleet, fleetErr, onFleetRetry, onFleetRo
                   {sum.nearest !== null ? graDays(sum.nearest - now) : sum.live.length ? 'No end' : '—'}
                 </span>
               </button>
-              {isOpen && (editing === key
-                ? <div className="qh-subjcard is-editing qh-gra-edit">
-                    <SubjectAccessEditor st={st} actor={actor} subjectType0={s.kind} subject0={s.id} name0={s.name} lockSubject onDone={() => setEditing(null)} />
-                  </div>
-                : <GraDetail st={st} actor={actor} s={s} sum={sum} showExpired={showExpired} canWrite={canWrite}
-                    onEdit={() => setEditing(key)} onPage={() => onPage(s.handle)} />)}
+              {isOpen && <GraDetail st={st} actor={actor} s={s} sum={sum} canWrite={canWrite} onPage={() => onPage(s.handle)} />}
             </div>
           );
         })}
@@ -1599,11 +1900,11 @@ function GraList({ st, actor, canWrite, fleet, fleetErr, onFleetRetry, onFleetRo
         )}
       </div>
 
-      {!on.active || showExpired || hidden.size > 0 ? (
+      {showExpired || hidden > 0 ? (
         <div className="qh-gra-foot">
           {showExpired
-            ? <>Expired grants are shown. <button type="button" className="qh-linkbtn" onClick={() => setShowExpired(false)}>Hide</button></>
-            : hidden.size > 0 ? <>{graPlural(hidden.size, 'expired grant')} hidden {'·'} <button type="button" className="qh-linkbtn" onClick={() => setShowExpired(true)}>Show</button></> : null}
+            ? <>People and teams with only ended grants are shown. <button type="button" className="qh-linkbtn" onClick={() => setShowExpired(false)}>Hide</button></>
+            : <>{tab === 'teams' ? graPlural(hidden, 'team') : graPlural(hidden, 'person', 'people')} with only ended grants hidden {'·'} <button type="button" className="qh-linkbtn" onClick={() => setShowExpired(true)}>Show</button></>}
         </div>
       ) : null}
       <div className="qh-gra-foot qh-gra-fleetfoot">
@@ -1964,7 +2265,7 @@ function AutoView({ st, user }) {
   return (
     <div className="qh-apad">
       <div className="qh-aview-head">
-        <div><div className="qh-aview-title">Auto-approve</div><div className="qh-aview-sub">A person's or a team's queries run without a DBA until the window ends. Each exemption covers one database, up to one tier.</div></div>
+        <div><div className="qh-aview-title">Auto-approve</div><div className="qh-aview-sub">A person's or a team's queries run without a DBA until the rule ends. A rule covers one database, up to one tier, and never schema changes.</div></div>
         <button className="qh-btn qh-btn-primary qh-btn-sm" onClick={() => { setAdding(a => a === '' ? null : ''); setEditId(null); }}><AIcon.plus />New exemption</button>
       </div>
 
@@ -2376,9 +2677,11 @@ function ScopesView({ st, user }) {
         <td><div className="qh-tierrow">{s.canApprove.map(t => <TierBadge key={t} tier={t} sm />)}</div></td>
         <td className="qh-mono">{s.connections.join(', ')}</td>
         <td><EndChip iso={s.expiresAt} none="Permanent" /></td>
-        <td className="qh-tright"><div className="qh-rowacts">{formOpen
+        {/* A temporary elevation has no Edit and no Remove: an edit would write a
+            permanent admin row with no end, and the server refuses the removal. */}
+        <td className="qh-tright"><div className="qh-rowacts">{s.source === 'temp' ? <span className="qh-muted">Temporary. It ends by itself.</span> : <>{formOpen
           ? <span title={QH_SCOPE_FORM_OPEN}><button className="qh-rowbtn" disabled><AIcon.edit />Edit</button></span>
-          : <button className="qh-rowbtn" onClick={() => setEditId(s.id)}><AIcon.edit />Edit</button>}{st.scopes.length > 1 && <button className="qh-revoke" onClick={() => setRemoveId(x => (x === s.id ? null : s.id))}>Remove</button>}</div></td>
+          : <button className="qh-rowbtn" onClick={() => setEditId(s.id)}><AIcon.edit />Edit</button>}{st.scopes.length > 1 && <button className="qh-revoke" onClick={() => setRemoveId(x => (x === s.id ? null : s.id))}>Remove</button>}</>}</div></td>
       </tr>
       {removeId === s.id && <tr className="qh-editrow qh-revokerow"><td colSpan={6}>
         <InlineConfirm say={'Remove the admin scope of ' + s.admin + '? ' + s.admin + ' then cannot approve queries on ' + s.connections.join(', ') + '. You cannot undo this.'}
@@ -2392,7 +2695,7 @@ function ScopesView({ st, user }) {
   return (
     <div className="qh-apad">
       <div className="qh-aview-head">
-        <div><div className="qh-aview-title">Admin scopes</div><div className="qh-aview-sub">Which admins may approve which tiers, on which connections. Edit any admin's reach.</div></div>
+        <div><div className="qh-aview-title">Admin scopes</div><div className="qh-aview-sub">Who can approve what: which tiers, on which servers and databases.</div></div>
         {editId != null
           ? <span title={QH_SCOPE_FORM_OPEN}><button className="qh-btn qh-btn-primary qh-btn-sm" disabled><AIcon.plus />Add admin</button></span>
           : <button className="qh-btn qh-btn-primary qh-btn-sm" onClick={() => setAdding(a => !a)}><AIcon.plus />Add admin</button>}
@@ -2762,7 +3065,7 @@ function TeamsView({ st, user }) {
   return (
     <div className="qh-apad">
       <div className="qh-aview-head">
-        <div><div className="qh-aview-title">Teams</div><div className="qh-aview-sub">Group developers into teams. A person can be in several teams. A team holds access to many targets at different tiers, and every member shares it.</div></div>
+        <div><div className="qh-aview-title">Teams</div><div className="qh-aview-sub">Group people into teams. A team holds grants, and every member shares them.</div></div>
         {tab === 'teams' && <button className="qh-btn qh-btn-primary qh-btn-sm" onClick={() => { setAdding(a => !a); setEditId(null); setAccessId(null); }}><AIcon.plus />New team</button>}
       </div>
 
@@ -2811,7 +3114,7 @@ function TeamsView({ st, user }) {
                         : st.grantsState === 'loading'
                           ? <span className="qh-team-none">Loading…</span>
                           : tgts.length === 0
-                            ? <span className="qh-team-none">No access granted to this team</span>
+                            ? <span className="qh-team-none">No grants.</span>
                             : tgts.map(g => <span key={g.id} className="qh-acctarget"><span className="qh-acctarget-t">{qhGrantTarget(g)}</span><TierBadge tier={g.tier} sm /></span>)}
                     </div>
                     {delId === t.id && <InlineConfirm say={'Delete team “' + t.name + '”? The members stay. QueryHub deletes only the team.'} cancelLabel="Keep" confirmLabel="Delete team" danger
@@ -3967,7 +4270,7 @@ function ConnectionsView({ st, user, readOnly }) {
   return (
     <div className="qh-apad">
       <div className="qh-aview-head">
-        <div><div className="qh-aview-title">Connections</div><div className="qh-aview-sub">Registered databases.</div></div>
+        <div><div className="qh-aview-title">Connections</div><div className="qh-aview-sub">The servers QueryHub can reach.</div></div>
         {!readOnly && <button className="qh-btn qh-btn-primary qh-btn-sm" onClick={() => setForm({ mode: 'create', conn: null })}><AIcon.plus />Add connection</button>}
       </div>
       {!readOnly && form && form.mode === 'owners' && <ConnOwnersForm st={st} conn={form.conn} onDone={() => setForm(null)} />}
@@ -4576,6 +4879,8 @@ function AddPersonDialog({ st, onClose, onAdded }) {
 // `QH_TIER_WORD` / `qhTierWord` too (2026-10-21): the Roles screen and the
 // access editor say Read, Write and Schema from one table.
 Object.assign(window, { QhAccessRequestCard, QhWindowRequestCard, QhInboxLink, EndpointMatch, qhErTarget, qhErProvisionWhy });
+// The person page shows the same lines table (2026-12-22).
+Object.assign(window, { GraDetail, graSummary });
 Object.assign(window, { InlineConfirm, ConnOwnersForm, qhOwnTeamName, qhOwnTeamLabel, qhDbEffectiveOwner, qhDbOwnerText, qhDbOwnerRows, qhConnOwnerLabel, qhApproverScope, qhOwnerChangeSay, QH_OWN_NONE, QH_OWN_CONN, qhAccConnCols, qhAccConnStatus, qhAccListCols, qhAccGrantCols, qhAccAutoCols, qhAccScopeCols, qhAccPeopleCols, qhAccTiersSay, qhRoleOfRow, qhRoleOf, qhRoleLabel, qhPersonRoleCell, qhPersonStatus, qhHasNoTeam, qhPeopleRows, qhDupAddrList, DupAddressPanel, QH_PEOPLE_ROLE_RANK, AddPersonDialog, TeamMultiPick, AddpSeg, AddpDbPick, GrantsView, AutoView, ScopesView, TeamsView, ConnectionsView, FleetGrantsBlock, qhFleetGrantCols, connHealthState, connBannerSay, scopeConnList, ScopeForm, SubjectAccessEditor, subjLabel, grantName, PersonPick, ExpiryPick, ExpiryNote, EndChip, EndPick, expIso, expBad, expForm, DbMultiPick, TierSelect, connLabel, AccGroupBy, qhAutoReach, qhAutoHeldWaiver, QH_TIER_WORD, qhTierWord,
   // The end of an auto-approve rule (2026-10-24).
   AUTO_TIER_SAY, autoMaxOf, endPicks, endDefault, endKeepable, expMaxDay, autoEndWhy, autoEndInit,

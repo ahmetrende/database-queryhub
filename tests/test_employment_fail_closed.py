@@ -12,6 +12,8 @@ the person active within `web_employment_grace_hours`. The check also runs for
 every provider but `local`: the RW/DDL gate tested `provider == "slack"`, so a
 company-SSO session skipped it.
 """
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from queryhub import config as cfg
@@ -148,3 +150,123 @@ def test_the_grace_setting_is_seeded():
             / "134_slack_liveness.sql").read_text(encoding="utf-8")
     assert "('web_employment_grace_hours', '2'," in text
     assert "CREATE TABLE IF NOT EXISTS slack_liveness" in text
+
+
+# --- a Slack outage that the operator declared --------------------------------
+
+
+def _in(hours: float) -> str:
+    return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat(timespec="seconds")
+
+
+@pytest.fixture
+def outage(monkeypatch):
+    """`web_employment_outage_until` holds `st["until"]`. Audit rows go to
+    `st["audit"]`."""
+    st = {"until": "", "audit": [], "audit_fails": False}
+    monkeypatch.setattr(deps.cfg, "get_setting",
+                        lambda key, default=None: st["until"]
+                        if key == deps.OUTAGE_UNTIL_KEY else default)
+
+    def _log(request_id, actor, name, action, details=None):
+        if st["audit_fails"]:
+            raise RuntimeError("no database")
+        st["audit"].append((actor, action, details))
+    monkeypatch.setattr(deps.audit, "log", _log)
+    return st
+
+
+@pytest.mark.parametrize("value,usable", [
+    ("", False),
+    ("not a time", False),
+    ("2026-12-23T20:00", False),           # no offset: the zone is unknown
+    ("2020-01-01T00:00+00:00", False),     # in the past
+])
+def test_a_value_that_is_not_a_coming_time_gives_no_pass(outage, value, usable):
+    outage["until"] = value
+    assert deps.outage_pass() is usable
+
+
+def test_a_time_ahead_gives_a_pass_and_a_far_time_does_not(outage):
+    outage["until"] = _in(8)
+    assert deps.outage_pass() is True
+    outage["until"] = _in(deps.OUTAGE_MAX_HOURS + 1)
+    assert deps.outage_pass() is False
+
+
+def test_an_unreadable_setting_gives_no_pass(monkeypatch):
+    def _boom(key, default=None):
+        raise RuntimeError("no database")
+    monkeypatch.setattr(deps.cfg, "get_setting", _boom)
+    assert deps.outage_pass() is False
+
+
+def test_sign_in_and_refresh_pass_in_a_declared_outage(slack, outage):
+    slack["answer"] = OSError("network unreachable")
+    assert deps.employment_verdict(UID) == "unconfirmed"
+    outage["until"] = _in(8)
+    assert deps.employment_verdict(UID) == "active"
+
+
+def test_a_declared_outage_does_not_pass_someone_gone(slack, outage):
+    outage["until"] = _in(8)
+    slack["answer"] = {"user": {"id": UID, "deleted": True}}
+    assert deps.employment_verdict(UID) == "gone"
+
+
+def test_a_write_passes_in_a_declared_outage_and_leaves_an_audit_row(gate, outage):
+    gate["state"] = "unknown"
+    outage["until"] = _in(8)
+    routes_queries._employment_gate(UID, "RW/DDL submit")
+    assert gate["revoked"] == []
+    assert outage["audit"] == [
+        (UID, "employment_outage_pass", {"what": "RW/DDL submit", "until": outage["until"]})]
+
+
+def test_a_write_with_a_live_answer_needs_no_pass(gate, outage):
+    outage["until"] = _in(8)
+    routes_queries._employment_gate(UID, "RW/DDL submit")
+    assert outage["audit"] == []
+
+
+def test_a_write_by_someone_gone_is_refused_in_a_declared_outage(gate, outage):
+    gate["state"] = "gone"
+    outage["until"] = _in(8)
+    with pytest.raises(Exception) as e:
+        routes_queries._employment_gate(UID, "RW/DDL submit")
+    assert e.value.status_code == 401 and gate["revoked"] and outage["audit"] == []
+
+
+def test_no_audit_row_means_no_pass(gate, outage):
+    gate["state"] = "unknown"
+    outage["until"] = _in(8)
+    outage["audit_fails"] = True
+    with pytest.raises(Exception) as e:
+        routes_queries._employment_gate(UID, "RW/DDL submit")
+    assert e.value.status_code == 503
+
+
+def test_a_write_is_refused_after_the_outage_ends(gate, outage):
+    gate["state"] = "unknown"
+    outage["until"] = "2020-01-01T00:00+00:00"
+    with pytest.raises(Exception) as e:
+        routes_queries._employment_gate(UID, "RW/DDL submit")
+    assert e.value.status_code == 503 and outage["audit"] == []
+
+
+def test_the_admin_screen_saves_only_a_usable_end_time():
+    from queryhub.web import config_admin
+    key = "web_employment_outage_until"
+    assert config_admin._coerce("", "str", None, key) == ""
+    good = _in(8)
+    assert config_admin._coerce(good, "str", None, key) == good
+    for bad in ("tomorrow", "2026-12-23T20:00", "2020-01-01T00:00+00:00",
+                _in(deps.OUTAGE_MAX_HOURS + 1)):
+        assert config_admin._coerce(bad, "str", None, key) is None
+
+
+def test_the_outage_setting_is_seeded_empty():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[1] / "migrations"
+            / "239_employment_outage_until.sql").read_text(encoding="utf-8")
+    assert "('web_employment_outage_until', ''," in text

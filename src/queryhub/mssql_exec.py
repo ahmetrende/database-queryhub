@@ -565,14 +565,24 @@ def load_host_map() -> dict[str, str]:
     return {r["server_name"].strip().lower(): r["ip"] for r in rows if r.get("ip")}
 
 
-# Find the current readable secondary's server name from the primary's view.
+# Find the readable secondary that holds the connected database. The session
+# is on the primary, in the database of the request. A database that is not in
+# an availability group has no row here, so the read stays on the primary: the
+# secondary does not hold that database, and a connect to it fails with error
+# 4060. A copy that is suspended or does not synchronize gives no row either.
 _RO_SECONDARY_SQL = """
 SELECT TOP 1 ar.replica_server_name
-  FROM sys.dm_hadr_availability_replica_states s
+  FROM sys.databases d
+  JOIN sys.dm_hadr_database_replica_states drs
+    ON drs.group_database_id = d.group_database_id
+  JOIN sys.dm_hadr_availability_replica_states s ON s.replica_id = drs.replica_id
   JOIN sys.availability_replicas ar ON ar.replica_id = s.replica_id
- WHERE s.is_local = 0
+ WHERE d.database_id = DB_ID()
+   AND s.is_local = 0
    AND s.role_desc = 'SECONDARY'
    AND ar.secondary_role_allow_connections_desc IN ('ALL', 'READ_ONLY')
+   AND drs.is_suspended = 0
+   AND drs.synchronization_state_desc IN ('SYNCHRONIZED', 'SYNCHRONIZING')
  ORDER BY ar.replica_server_name
 """
 
@@ -585,7 +595,10 @@ def resolve_ro_endpoint(listener_host: str, port: int, database: str,
     replica is the readable secondary, and maps that server name to an IP in
     mssql_host_map. Does the routing the driver's FQDN redirect would, but
     using the bot DB instead of /etc/hosts, so it survives a host rebuild and
-    tracks failover (the secondary is discovered live each time)."""
+    tracks failover (the secondary is discovered live each time).
+
+    The lookup runs in `database`, and it returns None when that database is
+    not in the availability group. The read then runs on the primary."""
     host_map = load_host_map()
     if not host_map:
         return None

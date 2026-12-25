@@ -119,7 +119,7 @@ function DecisionTime({ win, state }) {
 // metrics_defs.channel_mix on the server. The static dashboard repeats it in
 // JavaScript, and tests/test_metrics_channel_mix.py runs both. This view only
 // draws the answer. `state` is 'loading', 'error' or { mix, weekly }.
-const QH_CHAN_KNOWN = ['slack', 'web', 'idp', 'mcp'];
+const QH_CHAN_KNOWN = ['slack', 'web', 'idp', 'mcp', 'cli'];
 function qhChanClass(key) { return 'seg-chan-' + (QH_CHAN_KNOWN.includes(key) ? key : 'other'); }
 function qhChanCell(week, key) { return ((week.byChannel || {})[key]) || { requests: 0, users: 0 }; }
 function qhShareStr(v) { return v == null ? '—' : v + '%'; }
@@ -302,7 +302,7 @@ function MetricsView({ st }) {
     <div className="qh-apad">
       <div className="qh-aview-head"><div>
         <div className="qh-aview-title">Metrics</div>
-        <div className="qh-aview-sub">From p_metrics_* (self-test excluded){m.reportStart ? ' · since ' + m.reportStart : ''} · {m.timezone || 'UTC'}{fresh && fresh.data.windowStart ? ' · window starts ' + qhFmt(fresh.data.windowStart) : ''}</div>
+        <div className="qh-aview-sub">Self-test traffic is left out{m.reportStart ? ' · since ' + m.reportStart : ''} · {m.timezone || 'UTC'}{fresh && fresh.data.windowStart ? ' · window starts ' + qhFmt(fresh.data.windowStart) : ''}</div>
       </div>{tabs}</div>
 
       <DecisionTime win={win} state={decState} />

@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 from zoneinfo import available_timezones
 
+from .. import config as cfg
 from .. import db, service_writes
 
 # Every valid IANA timezone name, computed once. Used to validate the
@@ -73,7 +74,8 @@ _TYPES = {
     "set_allowed_params": "str", "target_alias_allow_patterns": "str",
     "target_host_allow_patterns": "str", "target_ssl_mode": "str",
     "target_ssl_rootcert": "str", "target_ssl_verify_hosts": "str",
-    "target_ssl_verify_exempt_hosts": "str", "web_base_url": "str",
+    "target_ssl_verify_exempt_hosts": "str", "target_require_auth": "str",
+    "web_base_url": "str",
     "web_repo_slug": "str",
     # `hide` (default) or `show`: whether the Add person picker lists Slack
     # people whose email is outside `web_allowed_email_domain`.
@@ -87,6 +89,8 @@ _TYPES = {
     # `off` (default), `shadow`, `staging` or `on`: the writes of the service
     # door. Its value looks like a bool, so it must not be guessed as one.
     "service_access_write": "str",
+    # An ISO 8601 time with an offset, or empty. Checked on save in `_coerce`.
+    "web_employment_outage_until": "str",
     # tz — a validated IANA timezone name, rendered as a searchable dropdown.
     "web_display_timezone": "tz",
 }
@@ -96,7 +100,7 @@ _GROUPS = [
     ("web", "Web app", [
         "web_auth_slack_enabled", "web_base_url", "web_cookie_secure",
         "web_display_timezone", "web_repo_slug",
-        "people_directory_other_domains"]),
+        "people_directory_other_domains", "web_employment_outage_until"]),
     ("approval", "Approval & review", [
         "require_justification", "pending_expiry_enabled", "pending_expiry_hours",
         "max_open_requests_per_user", "min_query_length", "max_schedule_days"]),
@@ -124,7 +128,8 @@ _GROUPS = [
     ("targets", "Targets & fleet policy", [
         "target_alias_allow_patterns", "target_host_allow_patterns",
         "target_ssl_mode", "target_ssl_rootcert", "target_ssl_verify_hosts",
-        "target_ssl_verify_exempt_hosts", "mssql_trust_server_cert"]),
+        "target_ssl_verify_exempt_hosts", "target_require_auth",
+        "mssql_trust_server_cert"]),
     ("health", "Connection health", [
         "connection_health_enabled", "connection_health_interval_sec",
         "connection_health_timeout_sec", "connection_health_exclude_engines"]),
@@ -267,12 +272,23 @@ def _coerce(raw, kind: str, current: str | None, key: str | None = None) -> str 
     if key == "target_ssl_mode":
         # libpq refuses any other word, and this one reaches every connection.
         return s if s in _SSLMODES else None
+    if key == "target_require_auth":
+        # The stored form is the form libpq reads. apply_config() refuses a
+        # value libpq does not know, and says why.
+        return cfg.clean_require_auth(s)
     if key == "approval_cache_footprint":
         s = s.lower()
         return s if s in {"off", "shadow", "on"} else None
     if key == "service_access_write":
         s = s.lower()
         return s if s in service_writes.MODES else None
+    if key == "web_employment_outage_until":
+        # Empty ends the outage. Any other value must be a time that
+        # `deps.outage_pass` uses: with an offset, ahead, and not too far ahead.
+        from . import deps
+        if s and not deps.outage_until_usable(deps.parse_outage_until(s)):
+            return None
+        return s
     return s
 
 
@@ -352,6 +368,10 @@ def apply_config(changes: dict, cur) -> list[dict]:
     problem = _lease_covers_timeout(post)
     if not problem and _TLS_KEYS & set(changes or {}):
         problem = _tls_settings_hold(post)
+    if not problem and "target_require_auth" in (changes or {}):
+        # A value libpq cannot read stops every PostgreSQL target. So the
+        # save is refused with the reason, not skipped.
+        problem = cfg.require_auth_problem(post.get("target_require_auth"))
     if problem:
         raise ValueError(problem)
 

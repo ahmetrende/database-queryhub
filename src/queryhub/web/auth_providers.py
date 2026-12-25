@@ -56,6 +56,7 @@ import jwt
 
 from .. import config as cfg
 from . import sessions
+from .. import slack_client
 
 log = logging.getLogger(__name__)
 
@@ -269,8 +270,7 @@ def _workspace_team_id() -> str | None:
     global _TEAM_ID_CACHE
     if _TEAM_ID_CACHE is None:
         try:
-            from slack_sdk import WebClient
-            _TEAM_ID_CACHE = WebClient(
+            _TEAM_ID_CACHE = slack_client.make(
                 token=cfg.ENV.slack_bot_token).auth_test()["team_id"]
         except Exception:
             log.exception("auth.test failed — refusing this Slack sign-in, "

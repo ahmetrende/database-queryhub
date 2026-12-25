@@ -1011,7 +1011,7 @@ function MaskingView({ st, user }) {
     <div className="qh-apad" ref={padRef}>
       <div className="qh-aview-head">
         <div><div className="qh-aview-title">Masking exemptions</div>
-          <div className="qh-aview-sub">Where masking is switched off, and why — {all.length} row{all.length === 1 ? '' : 's'}</div></div>
+          <div className="qh-aview-sub">Columns that show without masking, to whom and why · {all.length} row{all.length === 1 ? '' : 's'}</div></div>
         {canWrite && !adding && all.length > 0 && <button className="qh-btn qh-btn-primary qh-btn-sm" onClick={startFromFilter}><MxIcon.plus />Add an exemption</button>}
       </div>
 

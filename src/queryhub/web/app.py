@@ -346,8 +346,8 @@ def create_app() -> FastAPI:
     # ---- routers ------------------------------------------------------
     # Auth (login, OAuth round-trip, refresh, sign-out) is routes_auth;
     # it is a router like the rest rather than a block inside this factory.
-    from . import (routes_admin, routes_ai, routes_data, routes_imports, routes_mcp,
-                   routes_queries, routes_requests, routes_service, routes_workspace)
+    from . import (routes_admin, routes_ai, routes_data, routes_emergency, routes_imports,
+                   routes_mcp, routes_queries, routes_requests, routes_service, routes_workspace)
     app.include_router(routes_auth.router)
     # CSV and XLSX import into the dba schema, the web door of `/sql import`.
     app.include_router(routes_imports.router)
@@ -360,6 +360,8 @@ def create_app() -> FastAPI:
     app.include_router(routes_queries.router)
     app.include_router(routes_requests.router)
     app.include_router(routes_admin.router)
+    # Emergency mode of a Jr DBA (migration 240).
+    app.include_router(routes_emergency.router)
     # A person's own workspace and UI preferences (migration 221).
     app.include_router(routes_workspace.router)
     # The AI assistant of the editor and its admin form (M13). Off until an

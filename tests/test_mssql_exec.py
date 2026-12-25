@@ -91,6 +91,61 @@ def test_resolve_ro_endpoint_none_without_map(monkeypatch):
     assert mx.resolve_ro_endpoint("listener", 1433, "d", "u", "p") is None
 
 
+class _RouteConn:
+    """A primary session that answers the secondary lookup with one row."""
+    def __init__(self, row, seen):
+        self._row, self._seen = row, seen
+
+    def cursor(self):
+        conn = self
+
+        class _Cur:
+            def execute(self, sql):
+                conn._seen.append(sql)
+
+            def fetchone(self):
+                return conn._row
+        return _Cur()
+
+    def close(self):
+        pass
+
+
+def _route(monkeypatch, row):
+    seen: list = []
+    calls: list = []
+    monkeypatch.setattr(mx, "load_host_map", lambda: {"ts-sql0": "203.0.113.10"})
+
+    def connect(host, port, database, user, password, **kw):
+        calls.append((host, database, kw.get("read_only")))
+        return _RouteConn(row, seen)
+    monkeypatch.setattr(mx, "connect", connect)
+    return seen, calls
+
+
+def test_resolve_ro_endpoint_for_a_database_in_the_group(monkeypatch):
+    seen, calls = _route(monkeypatch, ("TS-SQL0",))
+    assert mx.resolve_ro_endpoint("listener", 1433, "agdb", "u", "p") == (
+        "203.0.113.10", 1433)
+    # The lookup runs on the primary, in the database of the request.
+    assert calls == [("listener", "agdb", False)]
+    assert seen == [mx._RO_SECONDARY_SQL]
+
+
+def test_resolve_ro_endpoint_none_for_a_database_outside_the_group(monkeypatch):
+    # The secondary does not hold a database that is not in the group. A
+    # connect to it fails with error 4060, so the read stays on the primary.
+    _route(monkeypatch, None)
+    assert mx.resolve_ro_endpoint("listener", 1433, "localdb", "u", "p") is None
+
+
+def test_ro_secondary_lookup_is_scoped_to_the_connected_database():
+    sql = " ".join(mx._RO_SECONDARY_SQL.split())
+    assert "d.database_id = DB_ID()" in sql
+    assert "drs.group_database_id = d.group_database_id" in sql
+    assert "drs.is_suspended = 0" in sql
+
+
 # --- schema catalog reader (normalization; no pyodbc / driver / DB) ----------
 
 class _FakeCursor:

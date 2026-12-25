@@ -348,5 +348,5 @@ test('the app wires the button to the editor and lists the shortcut', () => {
   assert.match(app, /onFormat=\{\(\) => setFmtSig\(n => n \+ 1\)\}/);
   assert.match(app, /formatSignal=\{fmtSig\}/);
   assert.match(app, /fmt: QH_MAC \? '⇧ ⌥ F' : 'Shift Alt F'/);
-  assert.match(web('qh-editor.jsx'), /\['⇧ \+ ⌥ \/ Alt \+ F', 'Format SQL'\]/);
+  assert.match(web('qh-editor.jsx'), /\['⇧ \+ ⌥ \/ Alt \+ F', 'Format the SQL'\]/);
 });
