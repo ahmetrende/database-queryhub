@@ -232,11 +232,11 @@ def test_a_row_written_after_the_change_reads_as_the_system():
 
 
 def test_slack_names_the_system_where_it_cannot_mention_a_person():
-    assert executor._approved_by({"decided_by_slack_id": "AUTO"}) == "Auto-approved by QueryHub"
-    assert executor._approved_by({"decided_by_slack_id": OTHER}) == f"Approved by <@{OTHER}>"
+    assert executor._approved_by({"decided_by_slack_id": "AUTO"}) == "*Auto-approved* by QueryHub"
+    assert executor._approved_by({"decided_by_slack_id": OTHER}) == f"*Approved* by <@{OTHER}>"
     assert executor._approved_by({"decided_by_slack_id": "auto:legacy",
-                                  "decided_by_name": "old label"}) == "Approved by old label"
-    assert executor._approved_by({}) == "Approved by an admin"
+                                  "decided_by_name": "old label"}) == "*Approved* by old label"
+    assert executor._approved_by({}) == "*Approved* by an admin"
 
 
 def test_no_status_line_mentions_the_stored_approver_directly():

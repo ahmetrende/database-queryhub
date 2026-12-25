@@ -53,7 +53,7 @@ REQUEST_RETURNING = (
     "requester_dm_channel_id, requester_dm_message_ts, "
     "bundle_id, position, risk_summary, origin, engine, required_tier, "
     "unmasked, run_on, ai_assisted, result_to_slack, default_schema, "
-    "ddl_dependents, session_key, emergency_id, jr_basis"
+    "ddl_dependents, session_key, emergency_id, jr_basis, created_at"
 )
 
 
@@ -1619,13 +1619,13 @@ def dispatch_and_notify(
         blocks = notifications.requester_card_blocks(
             row,
             status_emoji=":hourglass_flowing_sand:",
-            status_text="Submitted — waiting for admin approval",
+            status_text="Submitted, waiting for approval",
             body_extra=outcome.aa_warn,
             with_cancel=True,
         )
         notifications.dm_requester_card_tracked(
             client, row,
-            text=f"SQL request #{row['id']} submitted — waiting for admin approval.",
+            text=f"SQL request {row['id']} submitted. It waits for approval.",
             blocks=blocks,
         )
     return "pending"

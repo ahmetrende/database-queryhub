@@ -91,10 +91,10 @@ def test_the_approver_sees_the_schema(monkeypatch):
     monkeypatch.setattr(notifications.targets, "get", lambda tid: target)
     with_schema = notifications.request_context_md(
         {"target_server_id": 7, "database_name": "ledger", "default_schema": "app"})
-    assert "*Schema:* `app`" in with_schema
+    assert with_schema == "`prod-ledger` / `ledger` / `app`"
     without = notifications.request_context_md(
         {"target_server_id": 7, "database_name": "ledger"})
-    assert "Schema" not in without
+    assert without == "`prod-ledger` / `ledger`"
 
 
 def test_the_mcp_catalog_lists_schema():

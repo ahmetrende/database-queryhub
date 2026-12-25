@@ -125,11 +125,11 @@ def test_fmt_count_thousands():
 # --- _fmt_duration ----------------------------------------------------------
 
 def test_fmt_duration_subsecond_ms():
-    assert ex._fmt_duration(0.25) == "250ms"
+    assert ex._fmt_duration(0.25) == "250 ms"
 
 
 def test_fmt_duration_seconds_one_decimal():
-    assert ex._fmt_duration(2.5) == "2.5s"
+    assert ex._fmt_duration(2.5) == "2.5 s"
 
 
 def test_fmt_duration_minutes():

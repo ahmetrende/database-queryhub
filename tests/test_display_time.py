@@ -64,4 +64,17 @@ def test_a_custom_format(zone):
 def test_the_approval_line_uses_the_display_zone(zone):
     from queryhub import executor
     zone("Europe/Istanbul")
-    assert executor._fmt_approve_ts({"decided_at": AT}) == " @ `2026-12-06 19:56 TR`"
+    assert executor._fmt_approve_ts({"decided_at": AT}) == ", 2026-12-06 19:56 TR"
+
+
+def test_the_approval_line_drops_the_date_on_the_day_of_the_request(zone):
+    """The card carries the day of the request. A decision on a later day
+    keeps its date."""
+    from datetime import timedelta
+
+    from queryhub import executor
+    zone("Europe/Istanbul")
+    same_day = {"decided_at": AT, "created_at": AT - timedelta(hours=2)}
+    assert executor._fmt_approve_ts(same_day) == ", 19:56 TR"
+    next_day = {"decided_at": AT, "created_at": AT - timedelta(days=1)}
+    assert executor._fmt_approve_ts(next_day) == ", 2026-12-06 19:56 TR"

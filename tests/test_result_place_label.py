@@ -16,10 +16,10 @@ def _label(**over):
 
 
 def test_a_slack_request_names_the_file_type():
-    assert _label() == "CSV"
-    assert _label(result_format="xlsx") == "Excel (.xlsx)"
-    assert _label(wants_result=False) == "_no file_"
-    assert _label(origin=None) == "CSV"
+    assert _label() == "CSV file"
+    assert _label(result_format="xlsx") == "Excel file"
+    assert _label(wants_result=False) == "no file"
+    assert _label(origin=None) == "CSV file"
 
 
 @pytest.mark.parametrize("origin, words", [
@@ -44,4 +44,6 @@ def test_a_request_that_asks_for_slack_too_names_both(monkeypatch):
     monkeypatch.setattr(notifications.cfg, "get_bool",
                         lambda key, default=False: key == "web_result_to_slack")
     assert _label(origin=origins.IDP) == "in the IdP panel and a CSV file in Slack"
-    assert _label() == "CSV"
+    assert _label(origin=origins.IDP, result_format="xlsx") == (
+        "in the IdP panel and an Excel file in Slack")
+    assert _label() == "CSV file"

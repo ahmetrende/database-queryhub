@@ -137,17 +137,17 @@ def _card(origin, sql, risk=None):
 
 def test_the_approver_sees_that_claude_wrote_a_write():
     text = _card("mcp", "UPDATE t SET a = 1 WHERE id = 2")
-    assert "Claude wrote this statement" in text and "fix the typo" in text
+    assert "from MCP, written by Claude" in text and "*Why:* fix the typo" in text
     assert "Pre-flight: no plan" in text
 
 
 def test_the_approver_sees_the_plan_when_there_is_one():
     text = _card("mcp", "UPDATE t SET a = 1 WHERE id = 2", risk="Plan: 1 row")
-    assert "Claude wrote this statement" in text and "Plan: 1 row" in text
+    assert "from MCP, written by Claude" in text and "Plan: 1 row" in text
     assert "Pre-flight: no plan" not in text
 
 
 def test_a_slack_or_web_card_is_unchanged():
     for origin in ("slack", "web", "idp"):
         text = _card(origin, "UPDATE t SET a = 1 WHERE id = 2")
-        assert "Claude wrote" not in text and "Pre-flight: no plan" not in text
+        assert "by Claude" not in text and "Pre-flight: no plan" not in text
