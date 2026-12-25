@@ -94,9 +94,9 @@ def _fmt_duration(seconds: float) -> str:
     """Human-readable elapsed time. Sub-second uses ms; sub-minute keeps
     one decimal; minutes and hours drop the smaller unit when zero."""
     if seconds < 1:
-        return f"{seconds * 1000:.0f}ms"
+        return f"{seconds * 1000:.0f} ms"
     if seconds < 60:
-        return f"{seconds:.1f}s"
+        return f"{seconds:.1f} s"
     if seconds < 3600:
         m, s = divmod(int(round(seconds)), 60)
         return f"{m}m {s}s" if s else f"{m}m"
@@ -114,23 +114,40 @@ def _approved_by(request: dict) -> str:
     instead. The older ':' marker keeps the label that its row carries."""
     by = request.get("decided_by_slack_id")
     if by == auto_approve.AUTO_DECIDED_BY:
-        return "Auto-approved by QueryHub"
+        return "*Auto-approved* by QueryHub"
     if by and ":" not in by:
-        return f"Approved by <@{by}>"
-    return f"Approved by {request.get('decided_by_name') or 'an admin'}"
+        return f"*Approved* by <@{by}>"
+    return f"*Approved* by {request.get('decided_by_name') or 'an admin'}"
 
 
 def _fmt_approve_ts(request: dict) -> str:
-    """Compact ' @ <date> <time> <zone>' suffix for the admin's 'Approved
-    by ...' line. Reads requests.decided_at when present; returns an empty
-    string for auto-approved or older rows missing the column. Always the
-    display timezone: admin DMs are broadcast (one shared block stream per
-    request), so a single timezone keeps the message consistent across
-    every admin's copy."""
+    """Compact ', <time> <zone>' suffix for the admin's 'Approved by ...'
+    line. Reads requests.decided_at when present; returns an empty string
+    for auto-approved or older rows missing the column. Always the display
+    timezone: admin DMs are broadcast (one shared block stream per request),
+    so a single timezone keeps the message consistent across every admin's
+    copy.
+
+    The card carries the day of the request, so the time alone is enough for
+    a decision on that day. A decision on a later day gets its date too."""
     dt = request.get("decided_at")
     if dt is None:
         return ""
-    return f" @ `{display_time.stamp(dt)}`"
+    try:
+        asked = display_time.to_display(request.get("created_at"))
+        decided = display_time.to_display(dt)
+    except (TypeError, ValueError):
+        asked = decided = None
+    if asked is not None and decided is not None and asked.date() == decided.date():
+        return f", {display_time.stamp(dt, '%H:%M')}"
+    return f", {display_time.stamp(dt)}"
+
+
+def _decided_line(request: dict, emoji: str, outcome: str) -> str:
+    """The last line of the approver card after a run.
+
+    `:white_check_mark: *Approved* by <@U1>, 20:07 TR  ·  executed: 1 row, 113 ms`"""
+    return f"{emoji} {_approved_by(request)}{_fmt_approve_ts(request)}  ·  {outcome}"
 
 
 def _build_application_name(request: dict) -> str:
@@ -3654,18 +3671,14 @@ def _complete_no_result(
         cap = row_limits.effective_caps(request["requester_slack_id"])[0]
         trunc_user = f" (showing first {_fmt_count(cap)} — result was larger)"
 
-    # A read that matched nothing. Say so plainly instead of "0 rows
-    # returned", and make clear no file is coming: an empty result never
-    # ships a header-only CSV/XLSX even when one was requested (the file is
-    # dropped in _execute_main_statement).
+    # A read that matched nothing. Make clear no file is coming: an empty
+    # result never ships a header-only CSV/XLSX even when one was requested
+    # (the file is dropped in _execute_main_statement).
     no_result = had_result_set and rowcount == 0
-    if no_result:
-        fmt = (request.get("result_format") or "csv").upper()
-        rc_str, rs, verb = "no", "rows", "matched"
-        empty_csv_note = (f" (nothing to download — no {fmt} attached)"
-                          if request.get("wants_result") else "")
-    else:
-        empty_csv_note = ""
+    empty_csv_note = ("\n_No file: the query matched no rows._"
+                      if no_result and request.get("wants_result") else "")
+    # `3 rows affected` for a write. A read gives the count alone.
+    counted = f"{rc_str} {rs}" + ("" if had_result_set else f" {verb}")
 
     if request.get("bundle_id"):
         # Bundle item — bundle summary DM will land once every item is
@@ -3675,15 +3688,15 @@ def _complete_no_result(
 
     notifications.update_all_admin_messages(
         client, request,
-        f":white_check_mark: {_approved_by(request)}{_fmt_approve_ts(request)} — "
-        f"executed ({rc_str} {rs} {verb}{trunc_admin}{dur}).",
+        _decided_line(request, ":white_check_mark:",
+                      f"executed: {counted}{trunc_admin}{dur}"),
     )
     if _deliver_result_to_requester(request):
         notifications.dm_requester(
             client, request["requester_slack_id"],
-            f":white_check_mark: *SQL query `#{request['id']}` completed* — "
-            f"{rc_str} {rs} {verb}{trunc_user}{empty_csv_note}{dur}.\n"
-            + notifications.request_context_md(request)
+            notifications.requester_result_md(
+                request, f"{counted}{trunc_user}{dur}")
+            + empty_csv_note
             + _replica_hint(replica),
         )
         notifications.favorite_followup(client, request["requester_slack_id"], request["id"])
@@ -3779,9 +3792,8 @@ def _complete_with_csv(
         opened = client.conversations_open(users=requester)
         channel = opened["channel"]["id"]
         note = (
-            f":white_check_mark: *SQL query `#{request['id']}` completed* — "
-            f"{rc_str} {rs}{trunc_note}{dur}.\n"
-            + notifications.request_context_md(request)
+            notifications.requester_result_md(
+                request, f"{rc_str} {rs}{trunc_note}{dur}")
             + _pii_hint(pii_masked, pii_exempt)
             + _replica_hint(replica)
         )
@@ -3809,10 +3821,10 @@ def _complete_with_csv(
 
     notifications.update_all_admin_messages(
         client, request,
-        f":white_check_mark: {_approved_by(request)}{_fmt_approve_ts(request)} — "
-        f"executed ({rc_str} {rs}"
-        f"{', truncated to max_rows' if truncated else ''}"
-        f"{dur}).",
+        _decided_line(request, ":white_check_mark:",
+                      f"executed: {rc_str} {rs}"
+                      f"{', truncated to max_rows' if truncated else ''}"
+                      f"{dur}"),
     )
     if deliver:
         notifications.favorite_followup(client, request["requester_slack_id"], request["id"])
@@ -3897,9 +3909,8 @@ def _complete_with_plan(
 
     dur = f", {_fmt_duration(elapsed)}" if elapsed is not None else ""
     note = (
-        f":white_check_mark: *SQL query `#{request['id']}` completed* — "
-        f"query plan{dur}.\n"
-        + notifications.request_context_md(request)
+        notifications.requester_result_md(
+            request, f"query plan{dur}", with_query=False)
         + _replica_hint(replica)
     )
 
@@ -3924,13 +3935,13 @@ def _complete_with_plan(
     if deliver:
         notifications.dm_requester(
             client, request["requester_slack_id"],
-            f":white_check_mark: SQL query #{request['id']} completed — query plan.",
+            f"SQL request {request['id']} executed: query plan.",
             blocks=blocks,
         )
     notifications.update_all_admin_messages(
         client, request,
-        f":white_check_mark: {_approved_by(request)}{_fmt_approve_ts(request)} — "
-        f"executed (query plan{dur}).",
+        _decided_line(request, ":white_check_mark:",
+                      f"executed: query plan{dur}"),
     )
     if deliver:
         notifications.favorite_followup(client, request["requester_slack_id"], request["id"])
@@ -4044,10 +4055,9 @@ def _complete_multi(
 
     requester = request["requester_slack_id"]
     note_header = (
-        f":white_check_mark: *SQL query `#{request_id}` completed* — "
-        f"{shape}{dur}.\n"
-        f"{summary}\n"
-        + notifications.request_context_md(request)
+        notifications.requester_result_md(
+            request, f"{shape}{dur}", with_query=False)
+        + f"\n{summary}"
         + _pii_hint(pii_masked, any(r.pii_exempt for r in stmt_results))
         + _replica_hint(replica)
     )
@@ -4080,9 +4090,9 @@ def _complete_multi(
 
     notifications.update_all_admin_messages(
         client, request,
-        f":white_check_mark: {_approved_by(request)}{_fmt_approve_ts(request)} — "
-        f"executed {shape} ({_fmt_count(total_rows)} "
-        f"rows total{dur}).",
+        _decided_line(request, ":white_check_mark:",
+                      f"executed: {shape}, {_fmt_count(total_rows)} "
+                      f"rows total{dur}"),
     )
     if deliver:
         ratings.maybe_prompt(client, request)
@@ -4123,7 +4133,7 @@ def _escalate_to_dba(client: WebClient, request: dict, pg_error: str) -> None:
                      {"pg_error": pg_error})
 
     status_line = (
-        f":construction: {_approved_by(request)}{_fmt_approve_ts(request)} — *DDL needs DBA "
+        f":construction: {_approved_by(request)}{_fmt_approve_ts(request)}  ·  *DDL needs DBA "
         f"manual execution*. Run the query outside QueryHub with elevated "
         f"credentials. Then close the request with the buttons below.\n"
         f"_Reason: {pg_error}_"
@@ -4259,7 +4269,7 @@ def _fail(client: WebClient, request: dict, message: str, *,
 
     notifications.update_all_admin_messages(
         client, request,
-        f":warning: {_approved_by(request)}{_fmt_approve_ts(request)} — "
+        f":warning: {_approved_by(request)}{_fmt_approve_ts(request)}  ·  "
         # `message` is already Slack mrkdwn (it carries its own code spans /
         # italics, e.g. the `_Postgres said:_` footer). Don't wrap it in a code
         # span — that both nests backticks (garbled render) and the old 200-char
@@ -4315,7 +4325,7 @@ def _complete_with_delivery_warning(
             notifications.update_all_admin_messages(
                 client, request,
                 f":warning: {_approved_by(request)}"
-                f"{_fmt_approve_ts(request)} — change applied, but result "
+                f"{_fmt_approve_ts(request)}  ·  change applied, but result "
                 f"delivery failed: {message[:2900]}")
         if _deliver_result_to_requester(request):
             notifications.dm_requester(

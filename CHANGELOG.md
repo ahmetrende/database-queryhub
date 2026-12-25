@@ -81,6 +81,14 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Changed
 
+- **The Slack request card is shorter.** Line 1 shows the tier, the request and the
+  requester. Line 2 shows the connection, the database, the door and the row estimate,
+  for example `~1 row, size XS`. The card no longer shows the host name, the plan node,
+  the byte size or the planner cost. A request from another door names the door, for
+  example `from IdP`. A Slack request names its result file. The justification is one
+  `Why:` line. After a run, the last line says `executed: 1 row, 113 ms`. The message to
+  the requester has the same two lines. The buttons and the warnings stay.
+
 - **The operator can declare a Slack outage.** Write an end time in
   `web_employment_outage_until`, for example `2026-12-23T20:00+03:00`. Until that time, a
   web sign-in, a refresh and an RW/DDL submit pass when Slack cannot answer. The enabled

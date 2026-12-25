@@ -177,7 +177,8 @@ def captured(monkeypatch):
     monkeypatch.setattr(ex, "_deliver_result_to_requester", lambda r: False)
     monkeypatch.setattr(ex.notifications, "update_all_admin_messages",
                         lambda *a, **k: None)
-    monkeypatch.setattr(ex.notifications, "request_context_md", lambda r: "")
+    monkeypatch.setattr(ex.notifications, "requester_result_md",
+                        lambda r, outcome, **k: outcome)
     monkeypatch.setattr(ex, "_fmt_approve_ts", lambda r: "")
     return state
 

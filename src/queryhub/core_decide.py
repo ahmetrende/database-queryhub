@@ -330,7 +330,7 @@ def apply_effects(client, outcome: Outcome) -> None:
             else:
                 notifications.update_all_admin_messages(
                     client, row,
-                    f":alarm_clock: Approved by <@{by}> — scheduled for "
+                    f":alarm_clock: *Approved* by <@{by}>  ·  scheduled for "
                     f"`{display_time.stamp(sched)}`",
                     keep_cancel_button=True)
                 notifications.dm_user_scheduled(client, row)
@@ -351,13 +351,15 @@ def apply_effects(client, outcome: Outcome) -> None:
                   client, row["bundle_id"])
         else:
             _safe("admin messages", notifications.update_all_admin_messages,
-                  client, row, f":white_check_mark: Approved by <@{by}>")
+                  client, row,
+                  f":white_check_mark: *Approved* by <@{by}>"
+                  f"{executor._fmt_approve_ts(row)}")
             _safe("requester DM", lambda: notifications.dm_requester(
                 client, row["requester_slack_id"],
-                text=f"SQL request #{row['id']} approved — executing now.",
+                text=f"SQL request {row['id']} approved. It executes now.",
                 blocks=notifications.requester_card_blocks(
                     row, status_emoji=":white_check_mark:",
-                    status_text=f"Approved by <@{by}> — executing now"),
+                    status_text=f"Approved by <@{by}>, executing now"),
                 color=notifications._status_color(
                     {"status": "approved"}, notifications._tier_color(row))))
             _safe("requester card", notifications.update_requester_card,
@@ -372,10 +374,10 @@ def apply_effects(client, outcome: Outcome) -> None:
 
     if outcome.decision == "reject":
         notifications.update_all_admin_messages(
-            client, row, f":x: Rejected by <@{by}> — {reason}")
+            client, row, f":x: *Rejected* by <@{by}>  ·  {reason}")
         notifications.dm_requester(
             client, row["requester_slack_id"],
-            text=f"SQL request #{row['id']} rejected.",
+            text=f"SQL request {row['id']} rejected.",
             blocks=notifications.requester_card_blocks(
                 row, status_emoji=":x:", status_text=f"Rejected by <@{by}>",
                 body_extra=f"*Reason:* {reason}")
@@ -387,10 +389,10 @@ def apply_effects(client, outcome: Outcome) -> None:
         ratings.maybe_prompt(client, row)
     else:  # changes
         notifications.update_all_admin_messages(
-            client, row, f":pencil2: Changes requested by <@{by}> — {reason}")
+            client, row, f":pencil2: *Changes requested* by <@{by}>  ·  {reason}")
         notifications.dm_requester(
             client, row["requester_slack_id"],
-            text=f"SQL request #{row['id']} needs changes.",
+            text=f"SQL request {row['id']} needs changes.",
             blocks=notifications.requester_card_blocks(
                 row, status_emoji=":pencil2:",
                 status_text=f"Changes requested by <@{by}>",

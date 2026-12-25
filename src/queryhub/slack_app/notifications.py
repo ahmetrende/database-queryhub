@@ -15,7 +15,8 @@ if TYPE_CHECKING:  # only a type hint — no runtime dependency on slack_sdk
     from slack_sdk.web import WebClient
 
 from .. import display_time
-from .. import admins, auto_approve, db, local_users, origins, query_safety, targets
+from .. import (admins, auto_approve, db, local_users, origins, pre_flight,
+                query_safety, targets)
 from .. import config as cfg
 
 log = logging.getLogger(__name__)
@@ -252,26 +253,39 @@ def _fmt_result_format(request: dict) -> str:
     """Where the result goes, as words for a card.
 
     A Slack request names the file that its requester picked in the modal:
-    CSV / Excel (.xlsx) / none. A request from another door gets no file in
-    Slack, so the card names the place where the result shows. Every web, IdP
-    and MCP request stores `result_format = 'csv'`, and the card said "CSV"
+    CSV file / Excel file / no file. A request from another door gets no file
+    in Slack, so the card names the place where the result shows. Every web,
+    IdP and MCP request stores `result_format = 'csv'`, and the card said "CSV"
     for all of them."""
-    fmt = (request.get("result_format") or "csv").lower()
-    file_type = {"csv": "CSV", "xlsx": "Excel (.xlsx)"}.get(fmt, fmt.upper())
+    file_type = _result_file(request)
     place = origins.result_place(request.get("origin"))
     if place:
-        # The requester, or the global default, can ask for the result in
-        # Slack too (executor._deliver_result_to_requester reads the same two).
-        also = (request.get("result_to_slack")
-                or cfg.get_bool("web_result_to_slack", False))
-        return f"{place} and a {file_type} file in Slack" if also else place
+        if _result_also_in_slack(request):
+            article = "an" if file_type[:1] in "AEIOU" else "a"
+            return f"{place} and {article} {file_type} in Slack"
+        return place
     if not request.get("wants_result"):
-        return "_no file_"
+        return "no file"
     return file_type
 
 
+def _result_file(request: dict) -> str:
+    """`CSV file` or `Excel file`: the file type that the request stores."""
+    fmt = (request.get("result_format") or "csv").lower()
+    return {"csv": "CSV file", "xlsx": "Excel file"}.get(fmt, f"{fmt.upper()} file")
+
+
+def _result_also_in_slack(request: dict) -> bool:
+    """Whether a request from another door sends its result to Slack too.
+
+    The requester can ask for it, and so can the global default.
+    executor._deliver_result_to_requester reads the same two values."""
+    return bool(request.get("result_to_slack")
+                or cfg.get_bool("web_result_to_slack", False))
+
+
 def hosting_md(target) -> str:
-    """`AWS · RDS` — where the target actually runs, from its tag bag.
+    """`AWS RDS`: where the target runs, from its tag bag.
 
     Empty string when the connection carries no hosting tags, so an untagged
     fleet reads exactly as it did before. The account id is deliberately left
@@ -279,27 +293,65 @@ def hosting_md(target) -> str:
     number is registry detail an approver does not need in a DM.
     """
     tags = (getattr(target, "tags", None) or {}) if target else {}
-    parts = [str(tags[k]) for k in ("provider", "service") if tags.get(k)]
-    return "  •  ".join(f"`{p}`" for p in parts)
+    return " ".join(str(tags[k]) for k in ("provider", "service") if tags.get(k))
+
+
+def _where_md(request: dict, target=None) -> str:
+    """`alias` / `db` / `schema`, then the cloud of the target.
+
+    The approver must see the schema that unqualified names resolve to. The
+    submit path allows only a plain identifier there, so no escape is needed.
+    The cloud tells an approver which machine runs the statement: a DDL on
+    the Huawei server is not the same decision as the same DDL on AWS."""
+    if target is None and request.get("target_server_id"):
+        target = targets.get(request["target_server_id"])
+    # A bundle item carries the alias on the row, and no target object.
+    alias = target.alias if target else (request.get("target_alias") or "?")
+    line = f"`{alias}` / `{request.get('database_name') or '?'}`"
+    if request.get("default_schema"):
+        line += f" / `{request['default_schema']}`"
+    host = hosting_md(target)
+    if host:
+        line += f"  ·  {host}"
+    return line
+
+
+def _door_md(request: dict) -> str:
+    """The door of a request, for the approver card.
+
+    A Slack request names its result file, because that door is the reader's
+    own. A request from another door names the door. Its result shows in that
+    door, so the card says more only when a file goes to Slack too."""
+    key = origins.normalize(request.get("origin"))
+    if key == origins.SLACK:
+        return f"result: {_fmt_result_format(request)}"
+    door = f"from {origins.label(key)}"
+    if key == origins.MCP:
+        # A program wrote this statement. The approver must know it before
+        # they read the SQL.
+        door += ", written by Claude"
+    if _result_also_in_slack(request):
+        door += f"  ·  result: {_result_file(request)} in Slack"
+    return door
+
+
+def _request_id_md(request: dict) -> str:
+    """request `24613`. No `#` before the number: Slack reads `#3` in plain
+    text as a channel link."""
+    return f"request `{request.get('id')}`"
+
+
+def _schedule_md(request: dict) -> str | None:
+    """`scheduled: <date>` for a request with a run time, else None."""
+    sched = request.get("scheduled_for")
+    if sched is None:
+        return None
+    return f"scheduled: *{_slack_date(sched, display_time.stamp(sched))}*"
 
 
 def request_context_md(request: dict) -> str:
     """One-line server+database summary for a /sql request DM."""
-    target = targets.get(request["target_server_id"]) if request.get("target_server_id") else None
-    target_alias = target.alias if target else "?"
-    db = request.get("database_name") or "?"
-    line = f"*Server:* `{target_alias}`  •  *Database:* `{db}`"
-    # The approver must see the schema that unqualified names resolve to.
-    # The submit path allows only a plain identifier, so no escape is needed.
-    if request.get("default_schema"):
-        line += f"  •  *Schema:* `{request['default_schema']}`"
-    # Where it runs, for the approver with the least context in the flow. An
-    # approver saying yes to a DDL on the Huawei box is not saying yes to the
-    # same thing as on AWS, and Slack is where that judgement is usually made.
-    host = hosting_md(target)
-    if host:
-        line += f"  •  *Runs on:* {host}"
-    return line
+    return _where_md(request)
 
 
 def request_context_with_query_md(request: dict, max_chars: int = 2500) -> str:
@@ -343,80 +395,58 @@ def _request_blocks(
     request: dict, target: targets.TargetServer,
     *, with_actions: bool = True, own_write: bool = False,
 ) -> list[dict]:
-    """Block-kit body for the admin DM. The SQL itself is NOT inlined here —
-    it goes in a thread reply as a file snippet (see `notify_admins`) so long
-    queries render cleanly. The body contains: header, destructive warning
-    (if any), metadata fields (with full target endpoint), and action buttons.
+    """Block-kit body for the admin DM. A long SQL text is NOT inlined here:
+    it goes in a thread reply as a file snippet (see `notify_admins`). The
+    body is: one title line, one line that says where and how large, the
+    justification, the warnings, the SQL and the action buttons.
     """
     safety = _safety(request)
 
-    # Compact card: one bold title line + a single-line meta context.
-    # Endpoint / format / schedule / justification each get their own
-    # tight row below — readable at a glance, no double-line "label
-    # above value" pattern that ate vertical space before.
-    title = f"*SQL request `#{request['id']}`*    {_tier_pill(safety.main_tier)}"
-    if safety.is_destructive:
-        title = f":rotating_light: {title} — DESTRUCTIVE"
-
-    meta_bits = [
+    # Line 1: tier, request, requester.
+    title = "  ·  ".join([
+        _tier_pill(safety.main_tier),
+        _request_id_md(request),
         f"<@{request['requester_slack_id']}>",
-        "→",
-        f"`{target.alias}` / `{request['database_name']}`"
-        + (f" / `{request['default_schema']}`" if request.get("default_schema") else ""),
-    ]
-    meta_line = " ".join(meta_bits)
+    ])
 
-    # Endpoint sits on its own context line — full RDS hostnames blow
-    # past Slack's wrap width and push siblings (result / scheduled) to
-    # ugly second-row alignment. Two short rows beats one long one.
-    result_label = _fmt_result_format(request)
-    # Which surface the request came from — so the admin sees at a glance
-    # whether it was submitted from Slack or the web app.
-    origin_label = origins.label(request.get("origin"))
-    second_row_bits = [f"via {origin_label}", f"result: {result_label}"]
+    # Line 2: where it runs, the door it came through, and the size estimate
+    # of the pre-flight plan. The host name is not here: the alias names the
+    # target, and a full host name fills a line of its own.
+    where_bits = [_where_md(request, target), _door_md(request)]
     # The requester wrote this SQL with the AI assistant of the editor. A mark
     # only: the approval rule is the same.
     if request.get("ai_assisted"):
-        second_row_bits.insert(1, "written with the AI assistant")
-    sched = request.get("scheduled_for")
-    if sched is not None:
-        sched_fallback = f"{display_time.stamp(sched)}"
-        second_row_bits.append(f"scheduled: *{_slack_date(sched, sched_fallback)}*")
+        where_bits.append("written with the AI assistant")
+    risk = request.get("risk_summary")
+    risk_short = pre_flight.risk_summary_short(risk)
+    if risk_short:
+        where_bits.append(risk_short)
+    sched_md = _schedule_md(request)
+    if sched_md:
+        where_bits.append(sched_md)
 
     blocks: list[dict] = [
         {"type": "section",
          "text": {"type": "mrkdwn", "text": title}},
-        {"type": "section",
-         "text": {"type": "mrkdwn", "text": meta_line}},
         {"type": "context",
-         "elements": [{"type": "mrkdwn",
-                       "text": f"endpoint: `{target.host}:{target.port}`"}]},
-        {"type": "context",
-         "elements": [{"type": "mrkdwn",
-                       "text": "  ·  ".join(second_row_bits)}]},
+         "elements": [{"type": "mrkdwn", "text": "  ·  ".join(where_bits)}]},
     ]
-    # A program wrote this statement. The approver must know it before they
-    # read the SQL. This shows for every tier. For RW and DDL it matters most,
-    # since a person always decides those.
-    is_mcp = origins.normalize(request.get("origin")) == origins.MCP
-    if is_mcp:
+    if request.get("justification"):
+        # One line. A line break in the text must not start a new card line.
+        why = " ".join(str(request["justification"]).split())
         blocks.append({
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": (
-                f"*Claude wrote this statement* through MCP, "
-                f"for <@{request['requester_slack_id']}>. "
-                f"Read the SQL and the justification with care.")},
+            "type": "context",
+            "elements": [{"type": "mrkdwn", "text": f"*Why:* {esc(why)}"[:2900]}],
         })
-    # Static risk hint from the pre-flight EXPLAIN plan (seq scans / cost /
-    # est rows). Informational only — the admin still decides. Omitted when
-    # no plan was captured (DDL / transport fail-open / pre-flight off).
-    risk = request.get("risk_summary")
-    if risk:
+    is_mcp = origins.normalize(request.get("origin")) == origins.MCP
+    if risk and not risk_short:
+        # A hint with no short form, the cost line of an archive query for
+        # example. It shows in full: the approver cannot get it from the SQL.
         blocks.append({
             "type": "context",
             "elements": [{"type": "mrkdwn", "text": risk}],
         })
-    elif is_mcp and safety.main_tier != "ro":
+    elif not risk and is_mcp and safety.main_tier != "ro":
         # No plan exists for this statement, DDL for example. Say so, so an
         # empty space is not read as a clean result.
         blocks.append({
@@ -436,38 +466,29 @@ def _request_blocks(
     if safety.is_destructive:
         kw_list = safety.keywords_found or ["WRITE"]
         kw = ", ".join(kw_list)
-        # Tier-aware safety hint. UPDATE/DELETE → WHERE clause is the
-        # critical lever; DML INSERT/MERGE → row content; DDL → schema
-        # change is permanent. Generic "inspect intent" line fits all
-        # the remainder.
+        # One short sentence for each kind of change, then the one thing to
+        # check. UPDATE and DELETE: the WHERE clause decides the damage.
         leading = kw_list[0].upper()
         if leading in ("UPDATE", "DELETE"):
-            kind = "CHANGES rows on the target"
-            hint = ("Check the WHERE clause and the intent of the query "
-                    "before you click Approve.")
+            kind = "changes rows"
+            hint = "Check the WHERE clause before you approve."
         elif leading in ("INSERT", "MERGE"):
-            kind = "WRITES new rows on the target"
-            hint = ("Check the row values that it writes and the intent "
-                    "of the query before you click Approve.")
+            kind = "writes new rows"
+            hint = "Check the row values before you approve."
         elif leading == "TRUNCATE":
-            kind = "EMPTIES the target table"
-            hint = ("This removes ALL rows from the table. It has no "
-                    "WHERE clause. Check the table name again before you "
-                    "click Approve.")
+            kind = "removes all rows of a table"
+            hint = "Check the table name before you approve."
         elif leading in ("DROP",):
-            kind = "DROPS an object on the target"
-            hint = ("This permanently removes the named object. Check "
-                    "the object name again before you click Approve.")
+            kind = "drops an object"
+            hint = "Check the object name before you approve."
         elif leading in ("ALTER", "CREATE", "GRANT", "REVOKE",
                          "COMMENT", "RENAME", "REFRESH", "REASSIGN",
                          "VACUUM", "ANALYZE", "REINDEX", "CLUSTER"):
-            kind = "CHANGES the schema / metadata on the target"
-            hint = ("Check the object name and the change before you "
-                    "click Approve.")
+            kind = "changes the schema"
+            hint = "Check the object name and the change before you approve."
         else:
-            kind = "CHANGES the target"
-            hint = ("Check the statement and its intent before you "
-                    "click Approve.")
+            kind = "changes the target"
+            hint = "Check the statement before you approve."
         blocks.append(
             {
                 "type": "section",
@@ -475,9 +496,8 @@ def _request_blocks(
                     "type": "mrkdwn",
                     "text": (
                         f":warning: *This query {kind}.* "
-                        f"Statement type: `{kw}`.\n"
-                        f"If you approve, the bot runs it immediately. "
-                        f"The bot cannot undo the change. {hint}"
+                        f"Statement type: `{kw}`. {hint} "
+                        f"The bot cannot undo the change."
                     ),
                 },
             }
@@ -490,14 +510,6 @@ def _request_blocks(
                 "The Approve button here gives a masked result. To approve "
                 "unmasked data, open the request in QueryHub.")},
         })
-    if request.get("justification"):
-        blocks.append(
-            {
-                "type": "context",
-                "elements": [{"type": "mrkdwn",
-                              "text": f"_justification_: {esc(request['justification'])}"}],
-            }
-        )
     query_text = request.get("query") or ""
     if 0 < len(query_text) <= INLINE_QUERY_MAX_CHARS:
         # Short enough — show inline as a fenced code block.
@@ -595,16 +607,24 @@ def _request_blocks(
     return blocks
 
 
+# A status line up to this length, on one line, shows in the small text of a
+# context block. A longer one (an error text, the manual-run steps) needs the
+# full size of a section to be readable.
+_STATUS_CONTEXT_MAX = 300
+
+
+def _status_block(status_line: str) -> dict:
+    """The last line of a decided card: who decided, and what the run gave."""
+    if len(status_line) <= _STATUS_CONTEXT_MAX and "\n" not in status_line:
+        return {"type": "context",
+                "elements": [{"type": "mrkdwn", "text": status_line}]}
+    return {"type": "section",
+            "text": {"type": "mrkdwn", "text": status_line}}
+
+
 def _resolved_blocks(request: dict, target: targets.TargetServer, status_line: str) -> list[dict]:
-    # Section (not context) — without the colored left bar to convey
-    # decision, the status line needs full-size prominence.
     blocks = _request_blocks(request, target)[:-1]  # drop the action block
-    blocks.append(
-        {
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": status_line},
-        }
-    )
+    blocks.append(_status_block(status_line))
     return blocks
 
 
@@ -614,10 +634,7 @@ def _scheduled_blocks(
     """Variant of _resolved_blocks for scheduled requests: keeps an action
     block with a Cancel button instead of just a status context."""
     blocks = _request_blocks(request, target)[:-1]  # drop original action block
-    blocks.append({
-        "type": "section",
-        "text": {"type": "mrkdwn", "text": status_line},
-    })
+    blocks.append(_status_block(status_line))
     blocks.append(_cancel_action_block(request))
     return blocks
 
@@ -630,10 +647,7 @@ def _dba_manual_blocks(
     buttons (Mark completed / Mark failed) so the DBA can close out
     the request once they've run the query out-of-band."""
     blocks = _request_blocks(request, target)[:-1]
-    blocks.append({
-        "type": "section",
-        "text": {"type": "mrkdwn", "text": status_line},
-    })
+    blocks.append(_status_block(status_line))
     query = request.get("query") or ""
     if query_safety.mask_password_literals(query) != query:
         # Slack never shows the password (see _mask_secrets), and the person
@@ -852,7 +866,8 @@ def _bundle_item_blocks(
     if risk:
         blocks.append({
             "type": "context",
-            "elements": [{"type": "mrkdwn", "text": risk}],
+            "elements": [{"type": "mrkdwn",
+                          "text": pre_flight.risk_summary_short(risk) or risk}],
         })
 
     query_text = (item.get("query") or "").strip()
@@ -1746,7 +1761,7 @@ def notify_admins(
             posted = _post(client,
                 channel=channel_id,
                 blocks=blocks,
-                text=f"SQL request #{request['id']}",
+                text=f"SQL request {request['id']}",
                 **overrides,
             )
             db.execute(
@@ -1855,7 +1870,7 @@ def post_dba_manual_dms(client: WebClient, request: dict, status_line: str) -> i
             posted = _post(client,
                 channel=channel_id,
                 blocks=blocks,
-                text=f"SQL request #{request['id']} needs a DBA to run it manually",
+                text=f"SQL request {request['id']} needs a DBA to run it manually",
                 **overrides,
             )
             db.execute(
@@ -2056,44 +2071,27 @@ def requester_card_blocks(
     body_extra: str | None = None,
     include_query: bool = True,
     with_cancel: bool = False,
+    outcome: str | None = None,
 ) -> list[dict]:
     """Build the requester's status card. Shape:
-        :emoji: *status_text* — request #142  [RO]
-        `target-alias` / `db_name`
-        result: CSV | in QueryHub | ...  (·  scheduled ...)
-        (optional body_extra context line: rejection reason, etc.)
+        :emoji: *status_text*  ·  request `142`  ·  [RO]
+        `target-alias` / `db_name`  ·  result: CSV file  (·  scheduled ...)
+        (optional body_extra line: rejection reason, etc.)
         ```query```
         [Cancel request]  (with_cancel — pending cards only)
+
+    `outcome` is what the run gave, `1 row, 113 ms` for example. It goes at
+    the end of the second line.
     """
     request_id = request.get("id")
-    safety = _safety(request)
-    target_alias = "?"
-    if request.get("target_server_id"):
-        t = targets.get(request["target_server_id"])
-        if t:
-            target_alias = t.alias
-    db_name = request.get("database_name") or "?"
-
     blocks: list[dict] = [
         {"type": "section",
          "text": {"type": "mrkdwn",
-                  "text": (f"{status_emoji} *{status_text}* — request "
-                           f"`#{request_id}`    {_tier_pill(safety.main_tier)}")}},
-        {"type": "section",
-         "text": {"type": "mrkdwn",
-                  "text": f"`{target_alias}` / `{db_name}`"}},
+                  "text": requester_title_md(request, status_emoji, status_text)}},
+        {"type": "context",
+         "elements": [{"type": "mrkdwn",
+                       "text": requester_where_md(request, outcome)}]},
     ]
-
-    meta_bits = [f"result: {_fmt_result_format(request)}"]
-    sched = request.get("scheduled_for")
-    if sched is not None:
-        sched_fallback = f"{display_time.stamp(sched)}"
-        meta_bits.append(f"scheduled: *{_slack_date(sched, sched_fallback)}*")
-    blocks.append({
-        "type": "context",
-        "elements": [{"type": "mrkdwn",
-                      "text": "  ·  ".join(meta_bits)}],
-    })
 
     if body_extra:
         blocks.append({
@@ -2106,20 +2104,58 @@ def requester_card_blocks(
         if 0 < len(q) <= INLINE_QUERY_MAX_CHARS:
             blocks.append({
                 "type": "section",
-                "text": {"type": "mrkdwn", "text": f"```\n{q}\n```"},
+                "text": {"type": "mrkdwn", "text": f"```\n{esc_code(q)}\n```"},
             })
         elif q:
             blocks.append({
                 "type": "context",
                 "elements": [{"type": "mrkdwn",
                               "text": f":page_facing_up: _The query has {len(q)} characters. "
-                                      f"See request #{request_id} for the full text._"}],
+                                      f"See request `{request_id}` for the full text._"}],
             })
 
     if with_cancel:
         blocks.append(pending_actions_block(request_id))
 
     return blocks
+
+
+def requester_title_md(request: dict, status_emoji: str, status_text: str) -> str:
+    """Line 1 of a requester message: status, request, tier."""
+    return "  ·  ".join([
+        f"{status_emoji} *{status_text}*",
+        _request_id_md(request),
+        _tier_pill(_safety(request).main_tier),
+    ])
+
+
+def requester_where_md(request: dict, outcome: str | None = None) -> str:
+    """Line 2 of a requester message: where it ran, where the result goes,
+    the schedule, and what the run gave."""
+    bits = [_where_md(request), f"result: {_fmt_result_format(request)}"]
+    sched_md = _schedule_md(request)
+    if sched_md:
+        bits.append(sched_md)
+    if outcome:
+        bits.append(outcome)
+    return "  ·  ".join(bits)
+
+
+def requester_result_md(request: dict, outcome: str, *,
+                        with_query: bool = True) -> str:
+    """The text of the result message to the requester, for a run that ended
+    well: two lines, then the SQL when it is short. It is text and not
+    blocks, because a file upload takes a comment only.
+
+    The upload does not go through `_post`, so the password mask of that
+    path is applied here."""
+    text = (requester_title_md(request, ":white_check_mark:", "Executed") + "\n"
+            + requester_where_md(request, outcome))
+    q = (request.get("query") or "").strip()
+    if with_query and 0 < len(q) <= INLINE_QUERY_MAX_CHARS:
+        q = query_safety.mask_password_literals(q)
+        text += f"\n```\n{esc_code(q)}\n```"
+    return text
 
 
 def pending_actions_block(request_id: int) -> dict:

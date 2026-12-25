@@ -772,3 +772,54 @@ def risk_summary_text(plan: list | None) -> str | None:
         root = plan[0].get("Plan") or {}
         node_type = root.get("Node Type") or "Plan"
     return f":bar_chart: {node_type} · ~{rows_str} rows (~{size_str}) · size `{band}` ({cost_ref})"
+
+
+# The stored hint lines that this module writes, as patterns. The Slack card
+# shows a short form of each. `rows` is a count as `_fmt_int` writes it.
+_SHORT_PLAN_RE = re.compile(
+    r"^:bar_chart: .*? · ~(?P<rows>[\d.]+[KM]?) rows \(~[^)]*\) · "
+    r"size `(?P<band>[A-Z]+)` \(cost [^)]*\)$")
+_SHORT_SEQ_RE = re.compile(
+    r"^:warning: Seq scan on `(?P<rel>[^`]+)` \(~(?P<rows>[\d.]+[KM]?) rows, "
+    r"~[^)]*\) · size `(?P<band>[A-Z]+)` \(cost [^)]*\)$")
+_SHORT_RISK_RE = re.compile(
+    r"^:warning: ~(?P<rows>[\d.]+[KM]?) rows \(~[^)]*\) · "
+    r"size `(?P<band>[A-Z]+)` \(cost [^)]*\)$")
+_SHORT_WRITE_RE = re.compile(
+    r"^:pencil2: Estimate: ~(?P<rows>[\d.]+[KM]?) rows affected \([A-Za-z]+\)$")
+
+
+def _rows_word(rows: str) -> str:
+    """`~1 row` or `~12 rows`, from a count that `_fmt_int` wrote."""
+    return f"~{rows} row" if rows == "1" else f"~{rows} rows"
+
+
+def risk_summary_short(text: str | None) -> str | None:
+    """The short form of a stored hint, for one line of a Slack card.
+
+    The card drops the plan node, the byte size and the raw cost. It keeps the
+    row estimate, the size band and the name of a large table that the plan
+    scans in full.
+
+      :bar_chart: Sort · ~1 rows (~68 B) · size `XS` (cost 2)   ~1 row, size `XS`
+      :warning: Seq scan on `t` (~5.2M rows, ~340 MB) · ...     :warning: Seq scan on `t`, ~5.2M rows, size `L`
+      :pencil2: Estimate: ~3 rows affected (Update)             ~3 rows affected
+
+    None for a hint that this module did not write, the Athena cost line for
+    example. The caller shows that hint in full."""
+    if not text:
+        return None
+    m = _SHORT_PLAN_RE.match(text)
+    if m:
+        return f"{_rows_word(m['rows'])}, size `{m['band']}`"
+    m = _SHORT_SEQ_RE.match(text)
+    if m:
+        return (f":warning: Seq scan on `{m['rel']}`, {_rows_word(m['rows'])}, "
+                f"size `{m['band']}`")
+    m = _SHORT_RISK_RE.match(text)
+    if m:
+        return f":warning: {_rows_word(m['rows'])}, size `{m['band']}`"
+    m = _SHORT_WRITE_RE.match(text)
+    if m:
+        return f"{_rows_word(m['rows'])} affected"
+    return None
