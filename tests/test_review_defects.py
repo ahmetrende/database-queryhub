@@ -73,6 +73,7 @@ def test_a_reject_does_not_look_at_the_connection(pending):
 
 def test_the_route_answers_409_with_its_own_code(monkeypatch):
     monkeypatch.setattr(ra.admin, "require_admin", lambda c, n, **k: c["sub"])
+    monkeypatch.setattr(ra.admins, "is_super_admin", lambda uid: True)
     monkeypatch.setattr(ra.access_requests, "get", lambda rid: {"id": rid, "status": "pending"})
     asked = {}
 
@@ -91,6 +92,7 @@ def test_the_route_answers_409_with_its_own_code(monkeypatch):
 
 def test_only_a_stored_scope_is_editable(monkeypatch):
     monkeypatch.setattr(ra.admin, "require_admin", lambda c, n, **k: c["sub"])
+    monkeypatch.setattr(ra.admins, "is_super_admin", lambda uid: True)
     monkeypatch.setattr(ra.admin, "admin_block", lambda uid: {})
     monkeypatch.setattr(ra.db, "fetch_all", lambda sql, *a: [{"slack_user_id": "U-SCOPE"}])
     monkeypatch.setattr(ra.admins, "list_active", lambda: [

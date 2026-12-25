@@ -22,6 +22,7 @@ The callers are role rows, the shape `access.roles` returns. The gate runs its
 real code over them, with `access_model_v2` on, as in production.
 """
 import ast
+import inspect
 import itertools
 import json
 import logging
@@ -741,7 +742,11 @@ STAY_SUPER_ADMIN = ("admin_test_new_connection", "admin_create_connection",
 # of the second group decides: only a preview, which writes nothing, is open.
 JR_READS = ("admin_config", "admin_grants", "admin_auto_grants", "admin_scopes",
             "admin_fleet_grants", "admin_teams", "admin_resolve_person",
-            "admin_people_directory", "admin_team_effective_access")
+            "admin_people_directory", "admin_team_effective_access",
+            "admin_endpoint_requests")
+# The decision of an access request. `_check_access_decider` lets a Jr DBA
+# decide a request for RO only.
+JR_DECIDES = ("admin_match_endpoint", "admin_ask_endpoint", "admin_decide_endpoint")
 JR_PREVIEWS = ("admin_add_person", "admin_copy_access", "admin_bulk_create_auto_grants")
 
 
@@ -795,7 +800,10 @@ def test_the_routes_that_stay_super_admin_only(name):
 
 def test_a_jr_dba_reads_and_previews_and_never_writes():
     found = _levels()
-    assert {n for n, lv in found.items() if "read" in lv} == set(JR_READS)
+    assert {n for n, lv in found.items() if "read" in lv} == {*JR_READS, *JR_DECIDES}
+    for name in JR_DECIDES:
+        body = inspect.getsource(getattr(ra, name))
+        assert body.index("_check_access_decider(uid, req)") < body.index('req["status"]'), name
     assert {n for n, lv in found.items()
             if any(str(x).startswith("dryRun") for x in lv)} == set(JR_PREVIEWS)
     reads = {r.endpoint.__name__: r.methods for r in ra.router.routes

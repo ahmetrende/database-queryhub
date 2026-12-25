@@ -2,6 +2,8 @@
 
 The real app answers, so the refusal that the page reads (`askable`) and the
 route that an approval runs are the real ones."""
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -9,7 +11,7 @@ from queryhub import admin_changes, admins, db, grants, teams
 from queryhub.web import app as web_app
 from queryhub.web import deps
 from test_integration_jr_dba_rules import (  # noqa: F401
-    CAPPED, FREE, JR, JR2, PROD, SUPER, pytestmark, world)
+    CAPPED, CLOSED, FREE, JR, JR2, PROD, SUPER, pytestmark, world)
 
 DEV, TEAM = "U0ITCHG001", "it-change-team"
 WHY = "The integration test asks for it."
@@ -20,6 +22,8 @@ def _wipe():
         cur.execute("SET LOCAL app.auth_dm_suppress = 'on'")
         cur.execute("DELETE FROM admin_change_request WHERE requester_id = ANY(%s)",
                     ([JR, JR2],))
+        cur.execute("DELETE FROM access_requests WHERE requester_slack_id = ANY(%s)",
+                    ([DEV, JR, JR2],))
         cur.execute("DELETE FROM user_target_grants WHERE slack_user_id = %s", (DEV,))
         cur.execute("SELECT principal_id FROM principal_identity WHERE external_id = %s", (DEV,))
         pids = [r["principal_id"] for r in cur.fetchall()]
@@ -83,6 +87,68 @@ def test_the_refusal_says_that_the_change_can_be_asked_for(call):
     status, body = call(JR, "POST", "/admin/people-sync/dry-run")
     assert status == 403 and "askable" not in body["error"]
     assert _held() is None
+
+
+def _expires(days):
+    return (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
+
+
+def test_a_jr_dba_gives_read_access_alone(call):
+    status, body = call(JR, "POST", "/admin/grants", _grant(tier="RO", expiresAt=_expires(3)))
+    assert status == 201, body
+    assert _held() == {"mode": "ro", "granted_by": JR}
+    gid = body["id"]
+    # A later end is more read access. An earlier end and a removal wait.
+    assert call(JR, "PATCH", f"/admin/grants/{gid}", {"expiresAt": _expires(9)})[0] == 200
+    for method, body in (("PATCH", {"expiresAt": _expires(1)}), ("DELETE", None)):
+        status, out = call(JR, method, f"/admin/grants/{gid}", body)
+        assert (status, out["error"].get("askable")) == (403, True), out
+    # More than RO waits, and so does RO for a person who has more.
+    assert call(JR, "POST", "/admin/grants", _grant())[1]["error"]["askable"] is True
+    assert call(SUPER, "POST", "/admin/grants", _grant())[0] == 201
+    status, out = call(JR, "POST", "/admin/grants", _grant(tier="RO"))
+    assert (status, out["error"].get("askable")) == (403, True)
+    assert _held()["mode"] == "rw"
+
+
+def test_the_read_access_that_a_jr_dba_cannot_give_alone(call):
+    _team(DEV)
+    for what in ({"subject": JR}, {"subject": JR2}, {"subject": "U0ITNEWONE"},
+                 {"subject": None, "subjects": [DEV, JR2]}, {"connectionId": CLOSED},
+                 {"autoApprove": True, "expiresAt": _expires(3)},
+                 {"subjectType": "team", "subject": TEAM}):
+        status, out = call(JR, "POST", "/admin/grants", {**_grant(tier="RO"), **what})
+        assert status == 403, (what, out)
+    # A capped admin keeps the old rule.
+    assert call(CAPPED, "POST", "/admin/grants", _grant(tier="RO"))[0] == 403
+    assert _held() is None
+
+
+def _request(tier, alias, world, who=DEV):  # noqa: F811
+    return db.insert_returning(
+        "INSERT INTO access_requests (requester_slack_id, requester_name, target_server_id, "
+        " database_name, requested_tier, attempted_query, reason, status) "
+        "VALUES (%s, 'IT Change Dev', %s, 'd', %s, %s, 'it', 'pending') RETURNING id",
+        (who, world[alias].id, tier, "SELECT '" + tier + "'"))["id"]
+
+
+def test_a_jr_dba_decides_a_request_for_ro_only(call, world):  # noqa: F811
+    ids = {k: _request(*k, world) for k in (("ro", PROD), ("rw", PROD), ("ddl", PROD),
+                                            ("ro", CLOSED))}
+    own, other_jr = _request("ro", PROD, world, JR), _request("ro", PROD, world, JR2)
+    listed = call(JR, "GET", "/admin/endpoint-requests")[1]["requests"]
+    assert len(listed) >= 6
+    assert call(CAPPED, "GET", "/admin/endpoint-requests")[0] == 403
+    for rid in (ids["rw", PROD], ids["ddl", PROD], ids["ro", CLOSED], own, other_jr):
+        for approve in (True, False):
+            status, out = call(JR, "POST", f"/admin/endpoint-requests/{rid}/decision",
+                               {"approve": approve})
+            assert status == 403 and "askable" not in out["error"], out
+    assert _held() is None
+    status, out = call(JR, "POST", f"/admin/endpoint-requests/{ids['ro', PROD]}/decision",
+                       {"approve": True})
+    assert status == 200, out
+    assert _held() == {"mode": "ro", "granted_by": JR}
 
 
 def test_ask_approve_apply(call):

@@ -20,6 +20,13 @@ const { useState: useInb, useEffect: useInbEf, useRef: useInbRef } = React;
 const QH_INBOX_CHIPS = [['all', 'All'], ['query', 'Queries'], ['access', 'Access'], ['window', 'Auto-approve'], ['manual', 'Run manually'], ['change', 'Changes']];
 const QH_INBOX_DETAIL_TITLE = { manual: 'Run manually', access: 'Access request', window: 'Auto-approve request', change: 'Change request' };
 
+// Who decides an access request: a super-admin, and a Jr DBA for RO only. The
+// server has the same rule (`_check_access_decider`).
+function qhDecidesAccess(user, er) {
+  if (qhAdminLevel(user) === 'super') return true;
+  return !!(user && user.level === 'jr_dba') && !!er && er.tier === 'RO';
+}
+
 function InboxView({ st, user, role }) {
   // Decisions are optimistic: each decision reloads its list, but that round
   // trip lands AFTER this render. A decided row is hidden at once, so the
@@ -228,7 +235,8 @@ function InboxView({ st, user, role }) {
           <>
             <div className="qh-inbox-dtitle">{QH_INBOX_DETAIL_TITLE[cur.kind]}</div>
             {cur.kind === 'manual' && <QhManualRunCard key={cur.key} st={st} it={cur.src} onClosed={decidedFn('manual')} />}
-            {cur.kind === 'access' && <QhAccessRequestCard key={cur.key} er={cur.src} st={st} user={user} readOnly={!isSuper} onDecided={decidedFn('access')} />}
+            {cur.kind === 'access' && <QhAccessRequestCard key={cur.key} er={cur.src} st={st} user={user} readOnly={!qhDecidesAccess(user, cur.src)} onDecided={decidedFn('access')} />}
+            {cur.kind === 'access' && !qhDecidesAccess(user, cur.src) && <div className="qh-ercard-by">This request asks for more than RO. A super-admin decides it.</div>}
             {cur.kind === 'window' && <QhWindowRequestCard key={cur.key} r={cur.src} st={st} onDecided={decidedFn('window')} />}
             {cur.kind === 'change' && <QhChangeCard key={cur.key} r={cur.src} st={st} onDecided={decidedFn('change')} />}
             <div className="qh-adetail-keys" aria-hidden="true">Keys: <kbd>J</kbd> next · <kbd>K</kbd> previous</div>
@@ -240,4 +248,4 @@ function InboxView({ st, user, role }) {
   );
 }
 
-Object.assign(window, { InboxView, QH_INBOX_CHIPS, QH_INBOX_DETAIL_TITLE });
+Object.assign(window, { InboxView, qhDecidesAccess, QH_INBOX_CHIPS, QH_INBOX_DETAIL_TITLE });

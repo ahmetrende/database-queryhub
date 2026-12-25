@@ -221,7 +221,9 @@ function AdminPanel({ st, user, modeEntry, onOpenSql }) {
             <button className="qh-btn qh-btn-primary qh-btn-sm" disabled={st.loading} onClick={() => st.reload && st.reload()}>{st.loading ? 'Retrying…' : 'Retry'}</button>
           </div>
         )}
-        {qhAsksForChange(curNav, user) && <div className="qh-askbar" role="note">A super-admin approves each change that you make here. Save asks you for a reason and sends the request.</div>}
+        {qhAsksForChange(curNav, user) && <div className="qh-askbar" role="note">{curNav === 'grants'
+          ? 'You give read access (RO) to a person at once. A super-admin approves every other change here. Then Save asks you for a reason and sends the request.'
+          : 'A super-admin approves each change that you make here. Save asks you for a reason and sends the request.'}</div>}
         {curNav === 'inbox' && <InboxView st={st} user={user} role={isSuper ? 'super' : 'dba'} />}
         {curNav === 'kill' && <KillView st={st} user={user} canWrite={qhAdminLevel(user) !== 'admin'} />}
         {curNav === 'effective' && <EffectiveAccessView st={st} user={user} />}

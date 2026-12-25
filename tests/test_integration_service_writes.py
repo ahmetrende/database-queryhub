@@ -99,7 +99,7 @@ def _call(method: str = "PATCH") -> routes_service._Call:
 def people_pass(monkeypatch):
     """The person checks have their own unit tests. Here they pass, so that
     each test reaches the SQL."""
-    monkeypatch.setattr(service_writes, "check_on_behalf_of", lambda obo, s: None)
+    monkeypatch.setattr(service_writes, "check_on_behalf_of", lambda obo, s, **kw: None)
     monkeypatch.setattr(service_writes, "person_name", lambda pid: "IT Approver")
     monkeypatch.setattr(service_writes, "check_approver", lambda obo, **kw: None)
 

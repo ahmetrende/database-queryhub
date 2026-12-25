@@ -132,3 +132,12 @@ test('the reason dialog is drawn after every admin page', () => {
   assert.ok(host > 0);
   assert.ok(host > src.lastIndexOf("{curNav === '"), 'a page is drawn after the reason dialog');
 });
+
+test('a Jr DBA decides an access request for RO only', () => {
+  const jr = { role: 'dba', isDba: true, level: 'jr_dba' };
+  const ui = page(['qh-admin.jsx', 'qh-admin-inbox.jsx']);
+  const says = (u, tier) => ui.win.qhDecidesAccess(u, { tier });
+  assert.deepEqual(['RO', 'RW', 'DDL', null].map(t => says(jr, t)), [true, false, false, false]);
+  assert.deepEqual(['RO', 'DDL'].map(t => says({ role: 'super' }, t)), [true, true]);
+  assert.equal(says({ role: 'dba', isDba: true }, 'RO'), false);
+});

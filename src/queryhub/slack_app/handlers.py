@@ -2539,6 +2539,14 @@ def handle_access_approve(ack: Ack, body: dict, client: WebClient) -> None:
     # requests. An access request grants a tier on a target, so a scoped
     # admin may approve it only within their max_tier + target + team scope.
     ar = access_requests.get(access_request_id)
+    if ar is not None and admins.jr_dba_gives_only_read(
+            user["id"], access_requests.requested_tier_of(ar)):
+        ack()
+        notifications.dm_requester(
+            client, user["id"],
+            f":no_entry: Access request `#{access_request_id}` asks for more than "
+            "RO. Only a super-admin approves it.")
+        return
     if ar is not None and not _admin_in_scope(
             user["id"], tier=access_requests.requested_tier_of(ar),
             target_server_id=ar["target_server_id"],

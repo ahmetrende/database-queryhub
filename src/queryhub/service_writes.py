@@ -194,9 +194,11 @@ def person_name(principal_id: str) -> str | None:
     return (row or {}).get("name")
 
 
-def check_on_behalf_of(on_behalf_of: str, subject: str | None) -> None:
-    """Step 8 of the contract: the approver is a live person, is not the
-    person who gets the change, and is not a Jr DBA."""
+def check_on_behalf_of(on_behalf_of: str, subject: str | None, *,
+                       gives_read: bool = False) -> None:
+    """Step 8 of the contract: the approver is a live person and is not the
+    person who gets the change. A Jr DBA approves only a change that gives RO
+    (`gives_read`). `check_jr_gives_read` then checks that change."""
     if not (requesters.is_allowed(on_behalf_of)
             or admins.holds_approval_role(on_behalf_of)):
         raise Refused(403, "approver_invalid",
@@ -206,12 +208,31 @@ def check_on_behalf_of(on_behalf_of: str, subject: str | None) -> None:
                       "Refused: onBehalfOf and subject are the same person. "
                       "Another person must approve this change.")
     from . import jr_dba
-    if jr_dba.is_jr(on_behalf_of):
-        # The web pages have the same rule (admin_changes.py): a Jr DBA asks
-        # for a change of access. An open power grant does not change it.
+    if not gives_read and jr_dba.is_jr(on_behalf_of):
+        # The web pages have the same rule (admin_changes.py): a Jr DBA gives
+        # RO and asks for every other change of access. An open power grant
+        # does not change it.
         raise Refused(403, "approver_out_of_scope",
                       "Refused: onBehalfOf is a Jr DBA. A super-admin must "
                       "approve this change.")
+
+
+def check_jr_gives_read(on_behalf_of: str | None, subject: str, *, tier: str,
+                        target_id: int, longer: bool = True) -> None:
+    """The rules of the web pages for a Jr DBA who approves here
+    (`admin_changes.check_gives_read`). `longer` is False when the change moves
+    the end of a grant nearer: that takes access away."""
+    from . import admin_changes, jr_dba
+    if on_behalf_of is None or not jr_dba.is_jr(on_behalf_of):
+        return
+    if tier != "ro" or not longer:
+        raise Refused(403, "approver_out_of_scope",
+                      "Refused: onBehalfOf is a Jr DBA. A super-admin must "
+                      "approve this change.")
+    try:
+        admin_changes.check_gives_read(on_behalf_of, [subject], target_id)
+    except admin_changes.Refused as e:
+        raise Refused(403, "approver_out_of_scope", e.message) from e
 
 
 def check_subject(subject: str) -> None:

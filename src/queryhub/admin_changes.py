@@ -15,6 +15,9 @@ person ask. The rules:
    waits for more than `VALID_DAYS` days cannot be approved.
 5. One claim (`status = 'pending'`) starts the run, so two approvals never run
    one request twice.
+6. Read access (RO) is the exception. A Jr DBA gives it to another person, and
+   makes it longer, with no approval (`check_gives_read`). A Jr DBA also decides
+   an access request for RO. Every other change of access waits.
 
 The routes live in the web package. `web/routes_changes.py` gives this module
 what it needs from there.
@@ -112,6 +115,45 @@ def check_people(requester: str, people) -> None:
         raise Refused(403, "own_access",
                       "Refused: this change touches your own access or the access "
                       "of a Jr DBA. A super-admin makes such a change.")
+
+
+def check_gives_read(giver: str, people, target_id: int | None) -> None:
+    """Rule 6: whether this Jr DBA gives RO on this connection to these people
+    alone. `Refused` means that a super-admin decides.
+
+    - Rule 3 holds: not the giver, not another Jr DBA.
+    - QueryHub knows the person, and the person is enabled. A new person is
+      its own request.
+    - The person has no higher access there. A grant of a person replaces the
+      one before it and beats the access of the team, so an RO grant would take
+      the write access away.
+    - The giver can approve RO there (`admins.can_approve`), so a
+      super-admin-only connection stays closed.
+    """
+    from . import grants, service_writes, teams
+    named = [p for p in people if p]
+    if not named:
+        raise Refused(400, "bad_request", "Name at least one person.")
+    check_people(giver, named)
+    if target_id is not None and target_id in grants.control_plane_target_ids():
+        raise Refused(403, "forbidden",
+                      "Refused: that connection is the bot's own database.")
+    for person in named:
+        if service_writes.person_state(person) != "enabled":
+            raise Refused(403, "needs_super_admin",
+                          "Refused: this person is new or disabled. A super-admin decides.")
+        if not admins.can_approve(giver, {"required_tier": "ro",
+                                          "target_server_id": target_id,
+                                          "requester_slack_id": person}):
+            raise Refused(403, "needs_super_admin",
+                          "Refused: only a super-admin gives access on this connection.")
+        if target_id is None:
+            continue
+        held = teams.effective_grant_for_user(person, target_id)
+        if held and held["mode"] != "ro":
+            raise Refused(403, "needs_super_admin",
+                          "Refused: this person has more than RO on this connection. "
+                          "An RO grant would lower it, so a super-admin decides.")
 
 
 def team_people(team_id: int) -> set[str]:

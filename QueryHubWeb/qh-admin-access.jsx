@@ -1502,6 +1502,8 @@ function graAskSteps(steps) {
     const asked = rs.filter(r => r.status === 'rejected' && r.reason && r.reason.asked);
     const bad = rs.map((r, i) => (r.status === 'rejected' && asked.indexOf(r) < 0 ? i : -1)).filter(i => i >= 0);
     if (bad.length) throw { at: bad[0], went: steps.filter((x, i) => bad.indexOf(i) < 0).map(x => x.l.g.id), e: rs[bad[0]].reason };
+    // Read access runs at once and a request waits, so one run can do both.
+    if (asked.length && asked.length < steps.length) return (steps.length - asked.length) + ' done. ' + asked.length + (asked.length === 1 ? ' waits' : ' wait') + ' for a super-admin.';
     return asked.length ? asked[0].reason.message : null;
   });
 }

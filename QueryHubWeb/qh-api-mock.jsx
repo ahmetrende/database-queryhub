@@ -5029,11 +5029,17 @@ function qhScheduleToISO(when, now) {
     adminSaveTeam: ['Change a team', (b) => bodyLines(b)],
     adminDelTeam: ['Delete a team', (id) => [line('Team', id)]],
   };
+  // A Jr DBA gives RO to a person, and makes it longer, with no approval.
+  const readAtOnce = (name, [a, b]) => {
+    if (name === 'adminAddGrant') return (a.subjectType || 'user') === 'user' && (a.tier || 'RO').toUpperCase() === 'RO' && !a.autoApprove;
+    const g = name === 'adminExtendGrant' && ADMIN.grants.find(x => x.id === a);
+    return !!g && g.subjectType === 'user' && g.tier === 'RO' && !!g.expiresAt && (!b.expiresAt || new Date(b.expiresAt) > new Date(g.expiresAt));
+  };
   const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
   const jr = { slackId: 'U09SA', name: 'Selin Arda' };
   ADMIN.changeRequests = [
     { id: '12', title: 'Give access', reason: 'The payments team moved the report to the replica today.', requester: jr, status: 'pending', createdAt: ago(18),
-      lines: [line('Who', 'Deniz Aslan (U07DA)'), line('connectionId', 'svc-prod-billing'), line('databases', 'billing'), line('tier', 'RO'), line('expiresAt', new Date(Date.now() + 14 * 86400000).toISOString())] },
+      lines: [line('Who', 'Deniz Aslan (U07DA)'), line('connectionId', 'svc-prod-billing'), line('databases', 'billing'), line('tier', 'RW'), line('expiresAt', new Date(Date.now() + 14 * 86400000).toISOString())] },
     { id: '11', title: 'Change settings', reason: 'Long reports stop at the limit every morning.', requester: jr, status: 'applied', createdAt: ago(60 * 26), decidedAt: ago(60 * 25), note: 'Fine until the archive is ready.', lines: [] },
   ];
   const view = (r) => { const { run, ...x } = r; return { ...x, mine: r.requester.slackId === (mockUser() || {}).slackId }; };
@@ -5041,7 +5047,7 @@ function qhScheduleToISO(when, now) {
     const real = qhApi[name];
     if (!real) return;
     qhApi[name] = (...args) => {
-      if (!isJr()) return real(...args);
+      if (!isJr() || readAtOnce(name, args)) return real(...args);
       return Promise.resolve(window.qhAskChange ? window.qhAskChange({ mock: { name, args } }) : null).then(said =>
         mockFail(said ? said.message : 'Refused: you need super-admin access.', 403, said ? said.code : 'forbidden', { asked: !!said && said.code === 'change_asked' }));
     };

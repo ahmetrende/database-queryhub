@@ -36,6 +36,7 @@ def world(monkeypatch):
 
     monkeypatch.setattr(ra.admin, "require_admin",
                         lambda claims, need, **kw: claims["sub"])
+    monkeypatch.setattr(ra.admins, "is_super_admin", lambda uid: True)
     monkeypatch.setattr(ra, "_alias_of", lambda tid: "demo-orders")
     monkeypatch.setattr(
         ra.access_requests, "get",
@@ -168,6 +169,7 @@ def listing(monkeypatch):
     seen = []
     monkeypatch.setattr(ra.admin, "require_admin",
                         lambda claims, need, **kw: claims["sub"])
+    monkeypatch.setattr(ra.admins, "is_super_admin", lambda uid: True)
     monkeypatch.setattr(
         ra.db, "fetch_all",
         lambda sql, params=None: seen.append((sql, params)) or [])

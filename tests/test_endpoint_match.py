@@ -214,6 +214,7 @@ TYPED = {
 def routes(monkeypatch, fleet):
     calls = SimpleNamespace(matched=[], audit=[], dms=[])
     monkeypatch.setattr(ra.admin, "require_admin", lambda claims, need, **kw: claims["sub"])
+    monkeypatch.setattr(ra.admins, "is_super_admin", lambda uid: True)
     monkeypatch.setattr(ra, "_alias_of", lambda tid: None)
     monkeypatch.setattr(ra.access_requests, "get",
                         lambda rid: dict(TYPED) if rid == 28 else None)

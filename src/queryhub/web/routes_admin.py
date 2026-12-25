@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 
 from .. import display_time
 from .. import (
+    admin_changes,
     access as access_model,
     access_grant_default,
     access_requests,
@@ -2120,8 +2121,9 @@ def admin_endpoint_requests(status: str | None = None,
                             claims: dict = Depends(deps.current_user)):
     """Access / endpoint provisioning requests (access_requests). Optional
     ?status filter, in either vocabulary: the stored words (pending, approved,
-    rejected) or the screen's (submitted, provisioned, rejected)."""
-    admin.require_admin(claims, "access")
+    rejected) or the screen's (submitted, provisioned, rejected). A Jr DBA
+    reads the list too, and decides the requests for RO."""
+    admin.require_admin(claims, "read")
     cols = ("id, requester_slack_id, requester_name, target_server_id, "
             "database_name, requested_tier, reason, status, created_at, "
             "attempted_query")
@@ -2348,9 +2350,53 @@ def _parse_grant_expiry(value: str | None):
     return expires_at
 
 
+def _jr_gives_read(claims: dict, people, target_id: int | None) -> bool:
+    """Whether the caller is a Jr DBA who gives this read access alone
+    (admin_changes.py, rule 6). False sends the caller to the super-admin
+    check. That check refuses a Jr DBA with `askable`, so the page can send the
+    change as a request."""
+    uid = claims["sub"]
+    if target_id is None or not jr_dba.is_jr(uid):      # is_jr: a live admin role
+        return False
+    try:
+        admin_changes.check_gives_read(uid, people, target_id)
+    except admin_changes.Refused:
+        return False
+    return True
+
+
+def _jr_creates_read(claims: dict, body: GrantIn) -> bool:
+    """POST /grants: RO for named people, with no auto-approve rule. A team
+    grant waits, because it also reaches the people who join later."""
+    return (jr_dba.is_jr(claims["sub"])
+            and (body.subjectType or "user").lower() == "user"
+            and (body.tier or "ro").lower() == "ro" and not body.autoApprove
+            and _jr_gives_read(claims, body.subjects or [body.subject],
+                               _target_id_of(body.connectionId)))
+
+
+def _jr_extends_read(claims: dict, gid: str, body: GrantPatchIn) -> bool:
+    """PATCH /grants/{gid}: a later end for the live RO grant of a person."""
+    parsed = _parse_grant_id(gid)
+    if (parsed is None or parsed["kind"] != "u"
+            or "expiresAt" not in body.model_fields_set
+            or not jr_dba.is_jr(claims["sub"])):
+        return False
+    live = db.fetch_one(
+        "SELECT mode, expires_at FROM user_target_grants "
+        " WHERE slack_user_id = %s AND target_server_id = %s AND revoked_at IS NULL",
+        (parsed["subject"], parsed["target_id"]))
+    if live is None or (live["mode"] or "").lower() != "ro":
+        return False
+    new_end = _future_moment(body.expiresAt) if body.expiresAt else None
+    return (grant_gets_longer(live["expires_at"], new_end)
+            and _jr_gives_read(claims, [parsed["subject"]], parsed["target_id"]))
+
+
 @router.post("/grants", status_code=201)
 def admin_create_grant(body: GrantIn, claims: dict = Depends(deps.current_user)):
-    uid = admin.require_admin(claims, "access")
+    uid = (claims["sub"] if _jr_creates_read(claims, body)
+           else admin.require_admin(claims, "access"))
     stype = (body.subjectType or "user").lower()
     if stype not in ("user", "team"):
         raise deps._error(400, "bad_request", "subjectType must be user or team.")
@@ -3140,11 +3186,16 @@ def _end_text(at) -> str:
     return display_time.stamp(at, "%d %b %Y %H:%M")
 
 
+def grant_gets_longer(old, new) -> bool:
+    """Whether the end `new` gives more time than `old`. None is no end."""
+    return old is not None and (new is None or new > old)
+
+
 def _end_note(gid: str, old, new) -> str:
     """The audit row's sentence: `Extended u:U0EXAMPLE001:12 from 25 Oct 2026
     14:00 UTC to 30 Oct 2026 14:00 UTC`. "Shortened" when the end moves
     nearer: the same endpoint does both, and an auditor reads the verb."""
-    longer = new is None or (old is not None and new > old)
+    longer = new is None or grant_gets_longer(old, new)
     return (f"{'Extended' if longer else 'Shortened'} {gid} "
             f"from {_end_text(old)} to {_end_text(new)}")
 
@@ -3180,7 +3231,8 @@ def admin_extend_grant(gid: str, body: GrantPatchIn,
 
     Returns the grant as GET /admin/grants lists it.
     """
-    uid = admin.require_admin(claims, "access")
+    uid = (claims["sub"] if _jr_extends_read(claims, gid, body)
+           else admin.require_admin(claims, "access"))
     parsed = _parse_grant_id(gid)
     if parsed is None:
         raise deps._error(400, "bad_request", "Bad grant id.")
@@ -6373,6 +6425,27 @@ def _announce_endpoint_decision(row: dict, approved: bool, uid: str,
                       row.get("id"))
 
 
+def _check_access_decider(uid: str, req: dict) -> None:
+    """A Jr DBA decides an access request for RO only (admin_changes.py, rule
+    6). `require_admin(claims, "read")` ran already, so everybody else who
+    comes here is a super-admin."""
+    if admins.is_super_admin(uid):
+        return
+    if access_requests.requested_tier_of(req) != "ro":
+        raise deps._error(403, "forbidden",
+                          "Refused: this request asks for more than RO. "
+                          "A super-admin decides it.")
+    try:
+        admin_changes.check_people(uid, [req["requester_slack_id"]])
+    except admin_changes.Refused as e:
+        raise deps._error(e.status, e.code, e.message) from e
+    if not admins.can_approve(uid, {"required_tier": "ro",
+                                    "target_server_id": req.get("target_server_id"),
+                                    "requester_slack_id": req["requester_slack_id"]}):
+        raise deps._error(403, "forbidden",
+                          "Refused: only a super-admin gives access on this connection.")
+
+
 class EndpointMatchIn(BaseModel):
     # The connection the admin picked: its numeric id (the card's candidates)
     # or its alias (the connection list of this screen). Neither clears it.
@@ -6389,10 +6462,11 @@ def admin_match_endpoint(req_id: int, body: EndpointMatchIn,
     matched. Replicas, deleted connections and the control plane are
     refused. A disabled connection can be matched: the card asks the admin
     to enable it before Provision."""
-    uid = admin.require_admin(claims, "access")
+    uid = admin.require_admin(claims, "read")
     req = access_requests.get(req_id)
     if req is None:
         raise deps._error(404, "not_found", "No such request.")
+    _check_access_decider(uid, req)
     if req["status"] != "pending":
         raise deps._error(409, "conflict", "This request already has a decision.")
     if not access_requests.is_typed(req):
@@ -6449,10 +6523,11 @@ def admin_ask_endpoint(req_id: int, body: EndpointAskIn,
     QueryHub sends them a Slack DM, with the admin's optional message. The
     request stays pending, and the card shows when the requester was asked.
     503 when QueryHub cannot send a Slack DM: then nothing is recorded."""
-    uid = admin.require_admin(claims, "access")
+    uid = admin.require_admin(claims, "read")
     req = access_requests.get(req_id)
     if req is None:
         raise deps._error(404, "not_found", "No such request.")
+    _check_access_decider(uid, req)
     if req["status"] != "pending":
         raise deps._error(409, "conflict", "This request already has a decision.")
     from .routes_queries import _bot_client
@@ -6493,10 +6568,11 @@ def admin_decide_endpoint(req_id: int, body: EndpointDecisionIn,
     skips the grant (flagged in auto_grant) when the target is unknown or
     an active grant exists at a different tier. Afterwards the admins' Slack
     cards are retired and the requester is told, as the Slack buttons do."""
-    uid = admin.require_admin(claims, "access")
+    uid = admin.require_admin(claims, "read")
     req = access_requests.get(req_id)
     if req is None:
         raise deps._error(404, "not_found", "No such request.")
+    _check_access_decider(uid, req)
     if req["status"] != "pending":
         raise deps._error(409, "conflict", "This request already has a decision.")
 

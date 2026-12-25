@@ -309,7 +309,7 @@ def _call(method: str = "POST") -> routes_service._Call:
 def people_pass(monkeypatch):
     """The approver checks and the Slack lookup have their own unit tests.
     Here they pass, so that each test reaches the SQL."""
-    monkeypatch.setattr(service_writes, "check_on_behalf_of", lambda obo, s: None)
+    monkeypatch.setattr(service_writes, "check_on_behalf_of", lambda obo, s, **kw: None)
     monkeypatch.setattr(service_writes, "person_name", lambda pid: "IT Approver")
     monkeypatch.setattr(service_writes, "check_team_approver", lambda obo, a, s: None)
     monkeypatch.setattr(admins, "holds_approval_role", lambda obo: True)
