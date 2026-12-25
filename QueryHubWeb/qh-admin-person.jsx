@@ -242,7 +242,7 @@ function RowLimitBlock({ st, person, eff, canWrite, onSaved }) {
   );
 }
 
-function PersonPage({ st, actor, person, onBack, canWrite }) {
+function PersonPage({ st, actor, person, onBack, canWrite, asks }) {
   const [eff, setEff] = usePer(null);
   const [failed, setFailed] = usePer(false);
   const [src, setSrc] = usePer('');
@@ -378,7 +378,7 @@ function PersonPage({ st, actor, person, onBack, canWrite }) {
             for a bulk change, add a connection. */}
         {(() => {
           const subj = { kind: 'user', id: person.handle, name: person.name, handle: person.handle, enabled: person.enabled, person, teams: [] };
-          return <GraDetail st={st} actor={actor} s={subj} sum={graSummary(st, [], subj, Date.now())} canWrite={!!canWrite}
+          return <GraDetail st={st} actor={actor} s={subj} sum={graSummary(st, [], subj, Date.now())} canWrite={!!canWrite} asks={!!asks}
             emptySay="No grants written directly against this person." onChanged={load} />;
         })()}
       </div>

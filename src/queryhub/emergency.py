@@ -13,7 +13,9 @@ The rules that this module holds:
 4. A close cancels what waits to run. It does not stop a running statement.
 
 An emergency opens and covers a request only in a session that signed in with
-SSO. A program can send a password, so a password session gets neither.
+SSO. A program can send a password, so a password session gets neither. A
+request from the panel counts only when the person drives it there
+(`deps.signed_in_with_sso`).
 """
 from __future__ import annotations
 
@@ -231,7 +233,7 @@ def close(session_id: int, by: str, by_name: str | None) -> bool:
 def _asks(*, jr: bool, sso: bool, origin: str | None, tier: str, unmasked: bool,
           scheduled: bool, target) -> bool:
     """Whether a request is of the kind that an emergency can cover."""
-    return (jr and sso and origins.normalize(origin) == origins.WEB
+    return (jr and sso and origins.normalize(origin) in (origins.WEB, origins.IDP)
             and tier in ("rw", "ddl") and not unmasked and not scheduled
             and target.engine == jr_dba.ENGINE and not jr_dba.is_closed(target)
             and not jr_dba.is_free(target))

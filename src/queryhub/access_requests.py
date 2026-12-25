@@ -491,6 +491,10 @@ def _auto_grant(cur, row: dict, decided_by_slack_id: str,
             "databases": dbs, "expires_at": expires_at}
 
 
+class MatchChanged(Exception):
+    """The request names another connection than the one the admin saw."""
+
+
 def decide(
     access_request_id: int,
     new_status: str,
@@ -500,6 +504,7 @@ def decide(
     *,
     expires_at=None,
     no_end: bool = False,
+    seen_target_id: int | None = None,
 ) -> dict | None:
     """Mark a pending request as approved/rejected. Returns the updated row,
     or None if it was already decided (so a second admin clicking is a no-op).
@@ -510,6 +515,11 @@ def decide(
     takes the default. A bad end raises `access_grant_default.EndRefused`
     before anything is written. `expires_at` and `no_end` mean nothing on a
     reject.
+
+    `seen_target_id` is the connection on the admin's screen. An approval
+    grants on the stored connection, and another admin can have changed it
+    since the screen loaded. A different one raises MatchChanged, and nothing
+    is written.
 
     On APPROVE the per-user grant is auto-created from the request in the
     same transaction (see _auto_grant); the returned row carries the summary
@@ -544,6 +554,9 @@ def decide(
         if row is None:
             return None
         row = dict(row)
+        if (new_status == "approved" and seen_target_id is not None
+                and row["target_server_id"] != seen_target_id):
+            raise MatchChanged()        # rolls the status back too
         if new_status == "approved":
             row["auto_grant"] = _auto_grant(conn, row, decided_by_slack_id,
                                             decided_by_name, end=end,

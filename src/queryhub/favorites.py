@@ -14,9 +14,16 @@ from __future__ import annotations
 from . import db, query_safety
 
 # Keep a user's favorites list bounded so the picker stays usable and the
-# table doesn't grow without limit. When a new favorite pushes past this,
-# the least-recently-used ones are trimmed.
+# table doesn't grow without limit. A new query past this is refused, and the
+# person deletes one first. It used to delete the least recently used one
+# with no message.
 MAX_PER_USER = 50
+FULL_MESSAGE = (f"You have {MAX_PER_USER} saved queries, which is the limit. "
+                "Delete one, then save again.")
+
+
+class FavoritesFull(Exception):
+    """The person has MAX_PER_USER saved queries, and this is a new one."""
 
 # Label shown in the picker when the user didn't give one — a single-line
 # preview of the query, collapsed whitespace, capped.
@@ -36,48 +43,50 @@ def add(*,
         query: str,
         target_server_id: int | None,
         database_name: str | None,
-        label: str | None = None) -> dict:
+        label: str | None = None,
+        default_schema: str | None = None) -> dict:
     """Star a query for one user. Dedup index collapses a repeat star into
     a last_used_at touch (+ use_count bump). Returns the resulting row.
-    Trims the user back to MAX_PER_USER (least-recently-used dropped)."""
-    row = db.insert_returning(
+    Raises FavoritesFull for a new query past MAX_PER_USER."""
+    # Masked: a starred query is stored; running it asks for a password again.
+    stored = query_safety.mask_password_literals(query)
+    if not _has_room(principal_id, stored, target_server_id, database_name):
+        raise FavoritesFull(FULL_MESSAGE)
+    return db.insert_returning(
         """
         INSERT INTO query_favorites
             (slack_user_id, query, target_server_id, database_name, label,
-             last_used_at, use_count)
-        VALUES (%s, %s, %s, %s, %s, NOW(), 1)
+             default_schema, last_used_at, use_count)
+        VALUES (%s, %s, %s, %s, %s, %s, NOW(), 1)
         ON CONFLICT (slack_user_id, md5(query),
                      COALESCE(target_server_id, -1), COALESCE(database_name, ''))
         DO UPDATE SET last_used_at = NOW(),
                       use_count    = query_favorites.use_count + 1,
-                      label        = COALESCE(EXCLUDED.label, query_favorites.label)
+                      label        = COALESCE(EXCLUDED.label, query_favorites.label),
+                      default_schema = EXCLUDED.default_schema
         RETURNING id, slack_user_id, query, target_server_id, database_name,
-                  label, created_at, last_used_at, use_count
+                  label, default_schema, created_at, last_used_at, use_count
         """,
-        # Masked: a starred query is stored; running it asks for a password again.
-        (principal_id, query_safety.mask_password_literals(query),
-         target_server_id, database_name, label),
+        (principal_id, stored, target_server_id, database_name, label,
+         default_schema),
     )
-    _trim(principal_id)
-    return row
 
 
-def _trim(principal_id: str) -> None:
-    """Drop the user's favorites beyond MAX_PER_USER, least-recently-used
-    first (a favorite never used yet sorts by created_at via NULLS LAST)."""
-    db.execute(
+def _has_room(principal_id: str, query: str, target_server_id: int | None,
+              database_name: str | None) -> bool:
+    """Whether this save fits: the person is under the limit, or the query is
+    saved already (the same key as the dedup index)."""
+    row = db.fetch_one(
         """
-        DELETE FROM query_favorites
-         WHERE slack_user_id = %s
-           AND id NOT IN (
-               SELECT id FROM query_favorites
-                WHERE slack_user_id = %s
-                ORDER BY last_used_at DESC NULLS LAST, created_at DESC
-                LIMIT %s
-           )
+        SELECT count(*) AS n,
+               count(*) FILTER (
+                   WHERE md5(query) = md5(%s)
+                     AND COALESCE(target_server_id, -1) = COALESCE(%s::int, -1)
+                     AND COALESCE(database_name, '') = COALESCE(%s, '')) AS same
+          FROM query_favorites WHERE slack_user_id = %s
         """,
-        (principal_id, principal_id, MAX_PER_USER),
-    )
+        (query, target_server_id, database_name, principal_id))
+    return row is None or row["same"] > 0 or row["n"] < MAX_PER_USER
 
 
 def record_use(favorite_id: int) -> None:

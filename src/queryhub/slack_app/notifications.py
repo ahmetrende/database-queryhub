@@ -1289,6 +1289,8 @@ def _bundle_scope_item(bundle: dict, it: dict) -> dict:
         "requester_slack_id": bundle["requester_slack_id"],
         "required_tier": it.get("required_tier"),
         "engine": it.get("engine"),
+        # An item of a batch cannot ask for unmasked data.
+        "unmasked": False,
     }
     return item_for_scope
 

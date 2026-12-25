@@ -64,7 +64,7 @@ function mountQueue(queue) {
   const win = d.window;
   win.React = React;
   win.ReactDOM = require_('react-dom');
-  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx', 'qh-admin-inbox.jsx');
+  loadInto(win, 'qh-data.jsx', 'qh-modal.jsx', 'qh-login.jsx', 'qh-editor.jsx', 'qh-panels.jsx', 'qh-admin-data.jsx', 'qh-admin-effective.jsx', 'qh-admin.jsx', 'qh-admin-inbox.jsx', 'qh-admin-changes.jsx');
   const calls = [];
   const st = { queue, manualRuns: [], endpointReqs: [], autoRequests: [], grants: [], people: [], teams: [],
     killSwitch: { enabled: false }, killHistory: () => Promise.resolve([]), toggleKill: () => Promise.resolve({}),

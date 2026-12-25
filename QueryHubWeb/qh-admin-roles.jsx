@@ -68,7 +68,13 @@ function RoleSentence({ r }) {
   const on = allTargets ? null : (window.qhRoleTargetText ? window.qhRoleTargetText(target, r) : target);
   const team = allTeams ? null : (r.scopeTeamName || r.scopeTeamId);
   let body;
-  if (r.role === 'admin') {
+  if (r.level === 'jr_dba') {
+    // A Jr DBA (migration 240). With an open power grant (migration 242) the
+    // production work of the account does not wait.
+    body = r.powerUntil
+      ? <>Production writes, schema changes and unmasked data run with <b>no approval until {rolDate(r.powerUntil)}</b>. Each run sends a notice.</>
+      : <>Reads run at once, with masking. A <b>production write waits for a super-admin</b>. On a free test server nothing waits.</>;
+  } else if (r.role === 'admin') {
     body = <>Everything, everywhere — approves, grants, imports, and reaches <b>every database</b>.</>;
   } else if (r.role === 'approver') {
     body = <>Approves requests from {team ? <b>{team}</b> : <b>everyone</b>}
@@ -94,6 +100,7 @@ function RoleSentence({ r }) {
 function RoleRow({ r, people, canWrite, enforced, onRevoke, onEdit }) {
   const mirrored = r.source === 'mirrored';
   const off = r.enabled === false;
+  const jr = r.level === 'jr_dba';
   const p = (people || []).find(x => x.handle === r.subject || x.id === r.subject);
   return (
     <div className={'qh-rolerow' + (mirrored ? ' is-mirrored' : '') + (off ? ' is-off' : '')}>
@@ -103,7 +110,8 @@ function RoleRow({ r, people, canWrite, enforced, onRevoke, onEdit }) {
           {/* The handle stays on its own line below (`qh-rolerow-h`), so the
               name is read as a name here (qh-data.jsx, 2026-09-17). */}
           <span className="qh-rolerow-name">{qhPersonName(r.name || r.subject)}</span>
-          <span className={'qh-rolechip is-' + r.role}>{(QH_ROLE_DEFS[r.role] || {}).label || r.role}</span>
+          <span className={'qh-rolechip is-' + r.role}>{jr ? 'Jr DBA' : (QH_ROLE_DEFS[r.role] || {}).label || r.role}</span>
+          {jr && r.powerUntil && <span className="qh-rolechip is-danger">power grant</span>}
           {mirrored && <span className="qh-rolechip is-src">mirrored</span>}
           {/* While the fleet is on the old code path a DIRECT row decides
               nothing, so the row says so rather than leaving the banner to
@@ -121,7 +129,9 @@ function RoleRow({ r, people, canWrite, enforced, onRevoke, onEdit }) {
         {/* Why the row cannot be edited here is part of the row, not a tooltip:
             an admin who has to click to find out will instead try Revoke and
             collect a 409. */}
-        {mirrored
+        {jr
+          ? <div className="qh-role-why">An edit here would remove the level. Change it with <code>scripts/jr_dba_admin.py</code> on the QueryHub host.</div>
+          : mirrored
           ? <div className="qh-role-why">From the admins table — change it in Admin scopes. QueryHub mirrors it and cannot revoke it here.</div>
           : r.reason ? <div className="qh-role-why">“{r.reason}”</div> : null}
       </div>
@@ -129,7 +139,7 @@ function RoleRow({ r, people, canWrite, enforced, onRevoke, onEdit }) {
         {mirrored
           ? <span className="qh-rolelock"><RolIcon.lock />read-only</span>
           : canWrite
-            ? <>{onEdit && <button className="qh-rowbtn" onClick={() => onEdit(r)}>Edit</button>}<button className="qh-revoke" onClick={() => onRevoke(r)}>Revoke</button></>
+            ? <>{onEdit && !jr && <button className="qh-rowbtn" onClick={() => onEdit(r)}>Edit</button>}<button className="qh-revoke" onClick={() => onRevoke(r)}>Revoke</button></>
             : null}
       </div>
     </div>
@@ -392,7 +402,7 @@ function RolesView({ st, user, canWrite }) {
   const match = (r) => {
     const t = q.trim().toLowerCase();
     if (!t) return true;
-    return [r.name, r.subject, r.role, r.scopeTeamName, r.scopeTargetName, r.maxTier, r.reason]
+    return [r.name, r.subject, r.role, r.level === 'jr_dba' ? 'jr dba' : null, r.scopeTeamName, r.scopeTargetName, r.maxTier, r.reason]
       .filter(Boolean).join(' ').toLowerCase().includes(t);
   };
   const rows = direct.filter(r => (roleF === 'all' || r.role === roleF)).filter(match);
@@ -401,7 +411,7 @@ function RolesView({ st, user, canWrite }) {
   // The first click opens an inline row. A second click on the same button closes it.
   const [revokeId, setRevokeId] = useRol(null);
   const revoke = (r) => setRevokeId(x => (x === r.id ? null : r.id));
-  const revokeSay = (r) => 'Revoke ' + (r.name || r.subject) + '’s ' + (QH_ROLE_DEFS[r.role] || {}).label + ' role? They keep their own database access. They lose only what they may do to other people’s changes.';
+  const revokeSay = (r) => 'Revoke ' + (r.name || r.subject) + '’s ' + (r.level === 'jr_dba' ? 'Jr DBA' : (QH_ROLE_DEFS[r.role] || {}).label) + ' role? They keep their own database access. They lose only what they may do to other people’s changes.';
   // Local helper: the row that replaces the browser confirm.
   const revokeRow = (r) => revokeId === r.id && (
     <div key={'rc-' + r.id} className="qh-revokeconfirm" role="group" aria-label="Confirm revoke">

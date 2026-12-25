@@ -84,7 +84,7 @@ test('a missing list or field gives no row and no crash', () => {
 test('the badge counts every row, the chips count each kind', () => {
   assert.equal(pure.qhInboxCount(ST), 5);
   assert.equal(pure.qhInboxCount({}), 0);
-  assert.deepEqual(pure.qhInboxKindCounts(pure.qhInboxRows(ST)), { all: 5, query: 2, manual: 1, access: 1, window: 1 });
+  assert.deepEqual(pure.qhInboxKindCounts(pure.qhInboxRows(ST)), { all: 5, query: 2, manual: 1, access: 1, window: 1, change: 0 });
 });
 
 test('the default sort puts the longest wait first', () => {

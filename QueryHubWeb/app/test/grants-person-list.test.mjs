@@ -32,7 +32,7 @@ const GRANTS = [
   grant('g4', 'user', P4, 'stage-db', 'RO', at(3 * DAY), ['orders']),
 ];
 
-function mount({ fleet = [], grants = GRANTS, stExtra = {} } = {}) {
+function mount({ fleet = [], grants = GRANTS, stExtra = {}, user = { name: 'Example Admin', role: 'super' } } = {}) {
   const ui = page(FILES, { prep: (win) => { win.qhApi = { adminFleetGrants: () => Promise.resolve({ grants: fleet }) }; } });
   const revoked = [];
   const st = {
@@ -41,7 +41,7 @@ function mount({ fleet = [], grants = GRANTS, stExtra = {} } = {}) {
     revokeGrant: (...a) => { revoked.push(a); },
     ...stExtra,
   };
-  ui.render(ui.React.createElement(ui.win.GrantsView, { st, user: { name: 'Example Admin', role: 'super' } }));
+  ui.render(ui.React.createElement(ui.win.GrantsView, { st, user }));
   const names = () => ui.all('.qh-gra-row .qh-gra-name').map(n => n.textContent);
   const row = (name) => ui.all('.qh-gra-row').find(r => r.querySelector('.qh-gra-name').textContent === name);
   const button = (text, from) => {
@@ -351,8 +351,8 @@ test('the Ends filter offers the end buckets and keeps the picked ones', opts, a
 function mountLines(extra = {}, grants = LINES) {
   const calls = [];
   const rec = (name, fail) => (...a) => { calls.push([name, ...a]); return fail && fail(...a) ? Promise.reject(fail(...a)) : Promise.resolve({}); };
-  const ui = mount({ grants, stExtra: {
-    extendGrant: rec('extend', extra.failExtend), changeGrant: rec('change', extra.failChange), removeGrant: rec('remove'),
+  const ui = mount({ grants, user: extra.user, stExtra: {
+    extendGrant: rec('extend', extra.failExtend), changeGrant: rec('change', extra.failChange), removeGrant: rec('remove', extra.failRemove),
     pushToast: (m) => calls.push(['toast', m]), ...(extra.st || {}),
   } });
   const open = () => ui.click(ui.row('Jordan Ray').querySelector('.qh-gra-rowbtn'));
@@ -518,6 +518,11 @@ test('a bulk change stops at the first refusal and names the line', opts, async 
   await ui.flush();
   const msg = ui.detail().querySelector('.qh-roleform-err').textContent;
   assert.match(msg, /^Stopped at pay-ledger: Refused\. 1 of 3 done\.$/);
+  const done = ui.calls.find(x => x[0] === 'extend' && x[1] !== 'h4')[1];
+  const on = (srv) => ui.line(srv).querySelector('input[type=checkbox]').checked;
+  const first = LINES.find(g => g.id === done).connectionId;
+  assert.equal(on(first), false, 'the grant that is done is not picked, so a second run does not add the days again');
+  for (const srv of ['report-dwh', 'pay-ledger', 'user-core'].filter(x => x !== first)) assert.equal(on(srv), true, srv + ' stays picked');
   assert.equal(ui.calls.filter(x => x[0] === 'extend').length, 2, 'user-core was not written');
 });
 
@@ -534,6 +539,69 @@ test('a bulk Remove names the servers and revokes each picked grant', opts, asyn
   await ui.flush();
   await ui.flush();
   assert.deepEqual(ui.calls.filter(x => x[0] === 'remove').map(x => x[1]).sort(), ['h3', 'h4']);
+});
+
+// A Jr DBA changes nothing: the server refuses each call and the dialog sends
+// it as a request (qh-admin-changes.jsx). One refusal must not stop the rest.
+const JR = { name: 'Selin Arda', role: 'dba', isDba: true, level: 'jr_dba' };
+const ASKED = { message: 'Not changed yet. Your request waits for a super-admin.', code: 'change_asked', asked: true };
+const CANCELLED = { message: 'Nothing changed. You did not send a request.', code: 'change_cancelled', asked: false };
+async function bulkRemove(ui) {
+  await ui.flush();
+  ui.open();
+  ui.click(ui.line('report-dwh').querySelector('input[type=checkbox]'));
+  ui.click(ui.line('pay-ledger').querySelector('input[type=checkbox]'));
+  ui.click(ui.button('Remove', ui.detail().querySelector('.qh-gra-bulk')));
+  ui.click(ui.button('Revoke 2 grants', ui.detail().querySelector('.qh-revokeconfirm')));
+}
+
+test('a bulk change of a Jr DBA asks for every picked grant at once', opts, async () => {
+  const waits = [];
+  const ui = mountLines({ user: JR, st: { removeGrant: (id) => new Promise((ok, no) => { waits.push({ id, no }); }) } });
+  await bulkRemove(ui);
+  await ui.flush();
+  assert.deepEqual(waits.map(w => w.id).sort(), ['h3', 'h4'], 'both calls wait for the one dialog');
+  waits.forEach(w => w.no(ASKED));
+  await ui.flush();
+  await ui.flush();
+  assert.equal(ui.detail().querySelector('.qh-roleform-err'), null, 'a sent request is no error');
+  assert.deepEqual(ui.calls.filter(x => x[0] === 'toast').map(x => x[1]), [ASKED.message]);
+  assert.match(ui.detail().querySelector('.qh-gra-bulkall').textContent, /Select all/, 'nothing stays picked');
+});
+
+test('a bulk change of a Jr DBA keeps only the grant that no request went out for', opts, async () => {
+  const ui = mountLines({ user: JR, failRemove: (id) => (id === 'h4' ? CANCELLED : ASKED) });
+  await bulkRemove(ui);
+  await ui.flush();
+  await ui.flush();
+  assert.equal(ui.detail().querySelector('.qh-roleform-err').textContent, 'Stopped at pay-ledger: ' + CANCELLED.message + ' 1 of 2 done.');
+  assert.equal(ui.line('pay-ledger').querySelector('input[type=checkbox]').checked, true);
+  assert.equal(ui.line('report-dwh').querySelector('input[type=checkbox]').checked, false, 'a second run does not ask twice');
+});
+
+test('a super-admin bulk change still runs one call after another', opts, async () => {
+  const waits = [];
+  const ui = mountLines({ st: { removeGrant: (id) => new Promise((ok) => { waits.push(ok); }) } });
+  await bulkRemove(ui);
+  await ui.flush();
+  assert.equal(waits.length, 1);
+  waits[0]({});
+  await ui.flush();
+  assert.equal(waits.length, 2);
+});
+
+test('the person page sends the bulk change of a Jr DBA the same way', opts, async () => {
+  const removed = [];
+  const ui = page(FILES, { prep: (win) => { win.qhApi = { adminEffectiveAccess: () => new Promise(() => {}) }; } });
+  const st = { connections: CONNS, people: PEOPLE, teams: TEAMS, grants: LINES, grantsState: 'ok', autoGrants: [], autoRequests: [],
+    resolvePerson: () => Promise.resolve(null), effectiveAccess: () => new Promise(() => {}), removeGrant: (id) => { removed.push(id); return new Promise(() => {}); } };
+  ui.render(ui.React.createElement(ui.win.PersonPage, { st, actor: 'dba.example', person: PEOPLE[0], canWrite: true, asks: true, onBack() {} }));
+  await ui.flush();
+  ui.click(ui.doc.querySelector('.qh-gra-bulkall input'));
+  ui.click([...ui.doc.querySelectorAll('.qh-gra-bulk button')].find(b => b.textContent === 'Remove'));
+  ui.click([...ui.doc.querySelectorAll('.qh-revokeconfirm button')].find(b => /^Revoke/.test(b.textContent)));
+  await ui.flush();
+  assert.equal(removed.length, 5);
 });
 
 test('removing their own grant says when a team grant applies again', opts, async () => {

@@ -3265,15 +3265,16 @@ function qhWsKeepLive(prev, next, activeId) {
 }
 
 // ---------- Requests and approvals: one row model (2026-12-07) ----------
-// The admin inbox lists four kinds of pending work in one standard table:
+// The admin inbox lists five kinds of pending work in one standard table:
 //   query   a query that waits for approval (GET /admin/queue)
 //   manual  approved DDL that a DBA must run by hand (GET /admin/manual-runs)
 //   access  an access request for a connection (GET /admin/endpoint-requests)
 //   window  an auto-approve window request (GET /admin/auto-approve-requests)
+//   change  a change that a Jr DBA asked for (GET /admin/change-requests)
 // Each list already holds only the rows that this admin may decide. The server
 // filters them, so the inbox merges them on the client and adds no rule.
-const QH_INBOX_KINDS = ['query', 'manual', 'access', 'window'];
-const QH_INBOX_KIND_LABEL = { query: 'Query', manual: 'Run manually', access: 'Access', window: 'Auto-approve' };
+const QH_INBOX_KINDS = ['query', 'manual', 'access', 'window', 'change'];
+const QH_INBOX_KIND_LABEL = { query: 'Query', manual: 'Run manually', access: 'Access', window: 'Auto-approve', change: 'Change' };
 const QH_INBOX_WAITING = 'Waiting for a decision';
 
 // The server and the tier ride in front of the stored reason of an access
@@ -3295,16 +3296,15 @@ function qhInboxRow(kind, src, p) {
   return {
     key: kind + ':' + src.id, kind, kindLabel: QH_INBOX_KIND_LABEL[kind], id: src.id, src,
     who: p.who || '', whoHandle: p.whoHandle || '', conn: p.conn || '', db: p.db || '',
-    target: (p.conn || '?') + ' / ' + (p.db || 'all databases'),
+    target: p.target || (p.conn || '?') + ' / ' + (p.db || 'all databases'),
     tier: p.tier || '', tierLabel: p.tierLabel || p.tier || '', at: p.at || null,
     status: p.status || QH_INBOX_WAITING, reason: p.reason || '', summary: p.summary || '',
     ddl: !!p.ddl, bundle: p.bundle || null,
   };
 }
 
-// The four lists as one list of rows. `st` is the admin state hook (or any
-// object with the four arrays). Only access requests carry a status. The other
-// three lists hold pending rows only.
+// The lists as one list of rows. `st` is the admin state hook (or any object
+// with the same arrays).
 function qhInboxRows(st) {
   const s = st || {};
   const out = [];
@@ -3342,6 +3342,14 @@ function qhInboxRows(st) {
       at: r.requestedAt, reason: r.reason, summary: r.reason,
     }));
   });
+  // The person's own requests are not theirs to decide (QhMyChanges shows them).
+  (s.changeRequests || []).filter(r => r.status === 'pending' && !r.mine).forEach(r => {
+    const rq = r.requester || {};
+    out.push(qhInboxRow('change', r, {
+      who: qhPersonName(rq.name) || rq.slackId, whoHandle: rq.name || rq.slackId,
+      target: r.title, at: r.createdAt, reason: r.reason, summary: r.reason,
+    }));
+  });
   return out;
 }
 
@@ -3350,7 +3358,7 @@ function qhInboxCount(st) { return qhInboxRows(st).length; }
 
 // The count of each kind, and `all`, for the Kind chips.
 function qhInboxKindCounts(rows) {
-  const n = { all: 0, query: 0, manual: 0, access: 0, window: 0 };
+  const n = { all: 0, query: 0, manual: 0, access: 0, window: 0, change: 0 };
   (rows || []).forEach(r => { n.all++; if (r.kind in n) n[r.kind]++; });
   return n;
 }

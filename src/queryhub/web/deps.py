@@ -107,8 +107,11 @@ def assertion_claims(raw: str, method: str, target: str, body: bytes) -> dict:
     # render a person rather than a raw principal id. It comes from the
     # requesters/admins row, not from the token's `name` claim: the panel
     # says who is acting, this service says what it knows about them.
+    # `panel_login` is in the claims only when the panel says that the person
+    # drives the request in an SSO session (`own_session`).
     return {"sub": principal.id, "name": principal.name,
-            "provider": "idp", "sid": None}
+            "provider": "idp", "sid": None,
+            **({"panel_login": "sso"} if principal.own_login else {})}
 
 
 def current_user(conn: HTTPConnection) -> dict:
@@ -463,12 +466,21 @@ def employment_verdict(principal_id: str) -> str:
     return state
 
 
+def _panel_login(claims: dict) -> bool:
+    """True when the panel (`idp`) says that the person drives this request,
+    in a panel session that the person opened with SSO. The claim is in the
+    signed assertion (AUTH.md section 1.2). A personal access token, an API
+    key, an AI agent and the MCP door get no such claim."""
+    return claims.get("panel_login") == "sso"
+
+
 def signed_in_with_sso(claims: dict) -> bool:
     """True when a person signed in through a browser redirect, and not with a
     password that a program can send. An emergency session of a Jr DBA opens
     only in such a session (emergency.py)."""
-    # The panel (`idp`) calls for the person, so it is not such a session.
-    return claims.get("provider") not in (None, "", "local", "idp")
+    if claims.get("provider") == "idp":
+        return _panel_login(claims)
+    return claims.get("provider") not in (None, "", "local")
 
 
 def own_session(claims: dict) -> bool:
@@ -476,11 +488,13 @@ def own_session(claims: dict) -> bool:
     with a password in the browser. The rows of a Jr DBA's unmasked result go
     only to such a session (jr_dba.py).
 
-    False for the panel (`idp`), which calls for the person. False for a `qh`
-    session with a password too: a program holds that password, and a model
-    can read along."""
+    True for the panel (`idp`) only when the person drives the request
+    (`_panel_login`). False for a `qh` session with a password: a program
+    holds that password, and a model can read along."""
     provider = claims.get("provider")
-    if provider in (None, "", "idp"):
+    if provider == "idp":
+        return _panel_login(claims)
+    if provider in (None, ""):
         return False
     return provider != "local" or claims.get("client") != "cli"
 

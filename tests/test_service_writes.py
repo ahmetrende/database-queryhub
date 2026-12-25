@@ -593,6 +593,19 @@ def test_the_approver_check_gets_the_tier_target_and_person(st, monkeypatch):
                                 "requester_slack_id": SUBJECT})]
 
 
+def test_a_jr_dba_never_approves(st, monkeypatch):
+    """The web pages make a Jr DBA ask for a change of access. The service door
+    is no way around that, also when `can_approve` says yes (a power grant)."""
+    from queryhub import jr_dba
+    monkeypatch.setattr(jr_dba, "is_jr", lambda p: p == APPROVER)
+    _live(st)
+    for r in (_post_grant(st),
+              _send(st, "DELETE", f"/grants/u:{SUBJECT}:1", _side(), key="k-2")):
+        assert r.status_code == 403 and _code(r) == "approver_out_of_scope", r.text
+        assert "Jr DBA" in r.json()["error"]["message"]
+    assert _wrote(st) == [] and st["dms"] == []
+
+
 # ---- 4. PATCH and DELETE a grant ---------------------------------------------------
 
 def _live(st, ends_in=3.0, ended=False, mode="ro", tid=1):

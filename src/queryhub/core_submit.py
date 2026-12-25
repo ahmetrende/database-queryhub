@@ -145,6 +145,9 @@ class Prepared:
     # The requester holds the Jr DBA level (jr_dba.py). No waiver and no
     # approval cache decides for them.
     jr: bool = False
+    # An admin with a DDL ceiling asks for unmasked data (capped_admin.py). A
+    # super-admin decides, so nothing skips the wait.
+    capped_unmask: bool = False
     # The session signed in with the company SSO. An emergency session covers
     # only such a request (emergency.py).
     sso: bool = False
@@ -163,6 +166,18 @@ class Outcome:
 
 
 # ---- Step 1: validation ---------------------------------------------------
+
+def unmask_waits(user_id: str, target, *, jr: bool, capped: bool) -> bool:
+    """Whether a request for unmasked data waits for a super-admin, a read
+    included. For a Jr DBA it does, except on a free server and on a power
+    grant. For an admin with a DDL ceiling it always does."""
+    from . import jr_dba
+    if capped:
+        return True
+    if not jr or jr_dba.is_free(target):
+        return False
+    return jr_dba.is_closed(target) or jr_dba.power(user_id) is None
+
 
 def needs_justification(required_mode: str, will_auto_approve: bool) -> bool:
     """Will the submit path demand a justification for this request?
@@ -355,17 +370,24 @@ def validate_submission(
     # needed in both cases: the approver or the notice shows it. The rows
     # open only in a session of the person, so an ask from another door
     # would run and then show nothing.
-    if unmasked and not unrestricted and not jr:
+    #
+    # An admin with a DDL ceiling may ask too (capped_admin.py). A super-admin
+    # decides on every server, so the reason is always needed.
+    from . import capped_admin
+    capped_unmask = (unmasked and not unrestricted and not jr
+                     and capped_admin.is_capped(user_id))
+    if unmasked and not unrestricted and not jr and not capped_unmask:
         return Rejection(
             "unmasked",
             "Only a super-admin can get unmasked data.",
             reason="not_super_admin")
-    if unmasked and jr and not own_session:
+    if unmasked and (jr or capped_unmask) and not own_session:
         return Rejection(
             "unmasked",
             "Sign in to QueryHub in the browser to ask for unmasked data.",
             reason="unmasked_own_session")
-    if unmasked and jr and not jr_free and not (justification or "").strip():
+    if (unmasked and (capped_unmask or (jr and not jr_free))
+            and not (justification or "").strip()):
         return Rejection(
             "justification",
             "Write why you need unmasked data. A super-admin "
@@ -760,6 +782,7 @@ def validate_submission(
         ddl_dependents=ddl_deps,
         session_key=session_key,
         jr=jr,
+        capped_unmask=capped_unmask,
         sso=sso,
     )
 
@@ -1059,8 +1082,8 @@ def create_request(
     # power grant (migration 242).
     jr_power = (prep.jr and not jr_dba.is_closed(prep.target)
                 and jr_dba.power(prep.user_id) is not None)
-    if (prep.jr and prep.unmasked and not jr_power
-            and not jr_dba.is_free(prep.target)):
+    if prep.unmasked and unmask_waits(prep.user_id, prep.target, jr=prep.jr,
+                                      capped=prep.capped_unmask):
         human_only = True
     refused: list[dict] = []
     aa_now = (None if human_only else
@@ -1130,7 +1153,8 @@ def create_request(
                 query_fingerprint = query_fingerprint + "|schema=" + prep.default_schema
             if canonical_fp:
                 canonical_fp = canonical_fp + "|schema=" + prep.default_schema
-        if (not super_auto and not prep.jr and aa_grant is None
+        if (not super_auto and not prep.jr and not prep.capped_unmask
+                and aa_grant is None
                 and query_fingerprint and cache_allowed):
             fp_hit = auto_approve.fingerprint_cache_hit(
                 prep.user_id, prep.target.id, prep.database, query_fingerprint,

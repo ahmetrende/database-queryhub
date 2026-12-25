@@ -87,6 +87,7 @@ import './qh-admin.jsx';
 // InboxView. It needs the app/src symlink beside it. Without the import the
 // build succeeds and the default admin screen renders nothing.
 import './qh-admin-inbox.jsx';
+import './qh-admin-changes.jsx';
 import './qh-whatsnew.jsx';
 // Import data (2026-12-10). Before qh-app.jsx, which renders ImportDataDialog
 // and calls qhImportCanShow. It needs the app/src symlink beside it.

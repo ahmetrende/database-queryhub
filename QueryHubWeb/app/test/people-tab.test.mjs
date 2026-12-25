@@ -23,6 +23,7 @@ const admin = (extra) => ({ role: 'admin', enabled: true, allTeams: true, allTar
 test('role of a row: super, dba, limited, scoped, granter, developer', () => {
   assert.equal(H.qhRoleOfRow(admin()), 'super');
   assert.equal(H.qhRoleOfRow(admin({ anyTier: false, maxTier: 'RW' })), 'dba', 'a tier ceiling still reads as DBA');
+  assert.equal(H.qhRoleOfRow(admin({ anyTier: false, maxTier: 'DDL', level: 'jr_dba' })), 'jr', 'the Jr DBA level');
   assert.equal(H.qhRoleOfRow(admin({ allTeams: false, scopeTeamId: 't1' })), 'limited', 'one team');
   assert.equal(H.qhRoleOfRow(admin({ allTargets: false, scopeTargetId: 'prod-main' })), 'limited', 'one connection');
   assert.equal(H.qhRoleOfRow(admin({ validUntil: '2026-12-31T00:00:00Z' })), 'limited', 'an end date');
@@ -58,6 +59,7 @@ test('role of a person: the highest enabled row, matched on handle or id', () =>
 test('role labels and the Role cell', () => {
   assert.equal(H.qhRoleLabel('super'), 'Super-admin');
   assert.equal(H.qhRoleLabel('dba'), 'DBA');
+  assert.equal(H.qhRoleLabel('jr'), 'Jr DBA');
   assert.equal(H.qhRoleLabel('limited'), 'Limited admin');
   assert.equal(H.qhRoleLabel('scoped'), H.QH_ROLE_DEFS.approver.label);
   assert.equal(H.qhRoleLabel('granter'), H.QH_ROLE_DEFS.granter.label);

@@ -99,7 +99,7 @@ def list_open_for(admin_id: str) -> list[dict]:
         "       r.target_server_id, r.database_name, r.query, "
         "       r.required_tier, r.engine, r.error_message, r.justification, "
         "       r.created_at, "
-        "       r.executed_at, r.bundle_id, t.alias AS target_alias "
+        "       r.executed_at, r.bundle_id, r.unmasked, t.alias AS target_alias "
         "  FROM requests r JOIN target_servers t ON t.id = r.target_server_id "
         " WHERE r.status = 'awaiting_dba_manual' "
         " ORDER BY r.id")

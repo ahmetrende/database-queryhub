@@ -207,9 +207,9 @@ def test_an_unknown_level_fails_closed(personas, level):
         web_admin.require_admin({"sub": SUPER}, level)
 
 
-def test_the_levels_are_the_four_known_ones():
+def test_the_levels_are_the_five_known_ones():
     """`approve` is the approval routes' level (tests/test_approver_queue_gate.py)."""
-    assert web_admin.LEVELS == ("review", "approve", "dba", "access")
+    assert web_admin.LEVELS == ("review", "approve", "dba", "read", "access")
 
 
 # ---------------------------------------------------------------------------
@@ -735,12 +735,19 @@ DBA_ROUTES = {
 # Routes that the request named and that stay where they are.
 STAY_SUPER_ADMIN = ("admin_test_new_connection", "admin_create_connection",
                     "admin_update_connection", "admin_delete_connection",
-                    "admin_bulk_update_connections", "admin_config",
-                    "admin_save_config", "admin_team_effective_access")
+                    "admin_bulk_update_connections", "admin_save_config")
+
+# A Jr DBA reads these pages to ask for a change (admin_changes.py). The body
+# of the second group decides: only a preview, which writes nothing, is open.
+JR_READS = ("admin_config", "admin_grants", "admin_auto_grants", "admin_scopes",
+            "admin_fleet_grants", "admin_teams", "admin_resolve_person",
+            "admin_people_directory", "admin_team_effective_access")
+JR_PREVIEWS = ("admin_add_person", "admin_copy_access", "admin_bulk_create_auto_grants")
 
 
 def _levels() -> dict[str, list]:
-    """{function name: [level of each require_admin call in it]}, parsed."""
+    """{function name: [level of each require_admin call in it]}, parsed.
+    `"read" if body.dryRun else "access"` is written as `dryRun:read/access`."""
     out: dict[str, list] = {}
     for fn in ast.walk(ast.parse(ROUTES_ADMIN.read_text(encoding="utf-8"))):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -751,7 +758,9 @@ def _levels() -> dict[str, list]:
                 continue
             level = "review"                       # the default
             if len(call.args) > 1:
-                level = getattr(call.args[1], "value", call.args[1])
+                arg = call.args[1]
+                level = (f"{arg.test.attr}:{arg.body.value}/{arg.orelse.value}"
+                         if isinstance(arg, ast.IfExp) else getattr(arg, "value", arg))
             for kw in call.keywords:
                 if kw.arg == "need":
                     level = getattr(kw.value, "value", kw.value)
@@ -774,6 +783,8 @@ def test_every_level_in_the_admin_routes_is_a_known_literal():
     """A level held in a variable would hide a route from the check above."""
     for name, levels in _levels().items():
         for level in levels:
+            if name in JR_PREVIEWS and level == "dryRun:read/access":
+                continue
             assert level in web_admin.LEVELS, f"{name}: require_admin level {level!r}"
 
 
@@ -782,13 +793,23 @@ def test_the_routes_that_stay_super_admin_only(name):
     assert _levels()[name] == ["access"], name
 
 
+def test_a_jr_dba_reads_and_previews_and_never_writes():
+    found = _levels()
+    assert {n for n, lv in found.items() if "read" in lv} == set(JR_READS)
+    assert {n for n, lv in found.items()
+            if any(str(x).startswith("dryRun") for x in lv)} == set(JR_PREVIEWS)
+    reads = {r.endpoint.__name__: r.methods for r in ra.router.routes
+             if r.endpoint.__name__ in JR_READS}
+    assert all(m <= {"GET", "HEAD"} for m in reads.values()) and len(reads) == len(JR_READS)
+
+
 def test_reading_the_kill_switch_stays_open_to_every_admin():
     assert _levels()["get_kill"] == ["review"]
 
 
 # The check in `admins` that answers each level of `require_admin`.
 LEVEL_CHECK = {"review": "is_admin", "approve": "holds_approval_role",
-               "dba": "is_dba", "access": "is_super_admin"}
+               "dba": "is_dba", "read": "is_super_admin", "access": "is_super_admin"}
 
 
 def _slack_kill_checks() -> set[str]:

@@ -33,10 +33,10 @@ def _keypair():
 
 
 def _token(priv, *, kid="k1", sub="dev@example.com", iss="idp", aud="queryhub",
-           exp_delta=60, iat_delta=0, jti="j-1", bh=None, alg="EdDSA"):
+           exp_delta=60, iat_delta=0, jti="j-1", bh=None, alg="EdDSA", **extra):
     now = int(time.time())
     claims = {"iss": iss, "aud": aud, "sub": sub, "jti": jti,
-              "iat": now + iat_delta, "exp": now + exp_delta}
+              "iat": now + iat_delta, "exp": now + exp_delta, **extra}
     if bh is not None:
         claims["bh"] = bh
     return pyjwt.encode(claims, priv, algorithm=alg, headers={"kid": kid})
@@ -400,3 +400,12 @@ def test_one_person_in_both_tables_is_not_ambiguous(configured, monkeypatch):
     _people(monkeypatch, [_person("U0BOTH0001")], [_person("U0BOTH0001")])
     tok = _token(configured, bh=_BH)
     assert idp_assertion.verify(tok, "GET", "/api/admin/queue", b"").id == "U0BOTH0001"
+
+
+@pytest.mark.parametrize("extra, own", [
+    ({}, False), ({"login": "sso"}, True), ({"login": "password"}, False),
+    ({"login": "SSO"}, False), ({"login": True}, False), ({"login": ["sso"]}, False),
+])
+def test_only_the_exact_login_claim_marks_the_own_session(configured, extra, own):
+    tok = _token(configured, bh=idp_assertion.body_hash("GET", "/api/me", b""), **extra)
+    assert idp_assertion.verify(tok, "GET", "/api/me", b"").own_login is own

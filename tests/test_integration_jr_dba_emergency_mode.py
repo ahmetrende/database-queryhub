@@ -68,8 +68,17 @@ def test_an_open_session_runs_a_production_write_at_once(on):
     assert jr_dba.at_run(jr_dba.run_facts(row["id"]), t[PROD]).basis == "emergency"
 
 
+def test_an_open_session_covers_a_write_that_the_person_sends_from_the_panel(on):
+    t, _ = on
+    s = emergency.open_session(JR, "IT Jr One", WHY)
+    row, _ = _submit(t[PROD], origin="idp")
+    assert (row["status"], row["jr_basis"], row["emergency_id"]) == (
+        "approved", "emergency", s["id"])
+
+
 @pytest.mark.parametrize("over", [
     {"sso": False}, {"origin": "cli"}, {"origin": "mcp"},
+    {"sso": False, "origin": "idp"},
     {"sql": "CREATE EXTENSION pg_trgm"}, {"sql": "CREATE ROLE it_x LOGIN"},
     {"sql": "CREATE TABLE it_c AS SELECT query_to_xml('select pg_drop_repl' || 'x()', true, "
             "false, '') AS a"},

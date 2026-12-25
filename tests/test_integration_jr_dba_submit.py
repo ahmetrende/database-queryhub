@@ -98,8 +98,13 @@ def test_who_may_ask_for_an_unmasked_result(ready):
                       core_submit.Prepared)
     assert _prep(ready[PROD], READ, unmasked=True, own_session=True,
                  justification=" ").field == "justification"
-    assert _prep(ready[PROD], READ, who=CAPPED, unmasked=True,
-                 own_session=True).reason == "not_super_admin"
+    # An admin with a DDL ceiling may ask too (capped_admin.py), with a reason.
+    assert isinstance(_prep(ready[PROD], READ, who=CAPPED, unmasked=True,
+                            own_session=True), core_submit.Prepared)
+    assert _prep(ready[PROD], READ, who=CAPPED,
+                 unmasked=True).reason == "unmasked_own_session"
+    assert _prep(ready[FREE], READ, who=CAPPED, unmasked=True, own_session=True,
+                 justification=" ").field == "justification"
     free = _send(ready[FREE], READ, unmasked=True, own_session=True, justification=None)
     assert (free["status"], free["unmasked"]) == ("approved", True)
 
@@ -135,3 +140,30 @@ def test_the_editor_hears_about_a_shared_login_before_the_submit(ready, monkeypa
         claims={"sub": JR, "provider": "local"})
     assert got["blocked"] and jr_dba.LOGIN_MESSAGE in got["blockers"]
     assert got["willAutoApprove"] is False and got["freeServer"] is True
+
+
+@pytest.mark.parametrize("where, sql, status", [
+    (PROD, READ, "approved"), (PROD, WRITE, "pending"),
+    (FREE, WRITE, "approved"), (FREE, "CREATE TABLE it_cap_x (a int)", "pending"),
+    (CLOSED, READ, None)])
+def test_an_admin_with_a_ddl_ceiling(ready, where, sql, status):
+    """capped_admin.py: a read runs at once, and a write only in test."""
+    prep = _prep(ready[where], sql, who=CAPPED)
+    if status is None:
+        assert (isinstance(prep, core_submit.Rejection)
+                or core_submit.create_request(prep).row["status"] == "pending")
+        return
+    row = core_submit.create_request(prep).row
+    assert row["status"] == status
+    assert row.get("jr_basis") is None
+
+
+@pytest.mark.parametrize("where", [FREE, PROD])
+def test_an_unmasked_ask_of_that_admin_waits_everywhere(ready, where, monkeypatch):
+    monkeypatch.setattr(auto_approve, "fingerprint_cache_hit",
+                        lambda *a, **k: {"id": 1, "layer": "exact"})
+    row = core_submit.create_request(
+        _prep(ready[where], READ, who=CAPPED, unmasked=True, own_session=True)).row
+    assert (row["status"], row["unmasked"]) == ("pending", True)
+    assert not admins.can_approve(CAPPED, row)
+    assert admins.can_approve(SUPER, row)

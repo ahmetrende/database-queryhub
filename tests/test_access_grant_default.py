@@ -337,19 +337,19 @@ def _approve(**body):
 
 def test_the_route_passes_no_choice_and_answers_the_end(web):
     out = _approve()
-    assert web.kw == {"expires_at": None, "no_end": False}
+    assert web.kw == {"expires_at": None, "no_end": False, "seen_target_id": None}
     assert out["expiresAt"] == web.end.isoformat()
 
 
 def test_the_route_passes_an_explicit_end(web):
     _approve(expiresAt="2027-03-01T00:00:00Z")
-    assert web.kw == {"expires_at": "2027-03-01T00:00:00Z", "no_end": False}
+    assert web.kw == {"expires_at": "2027-03-01T00:00:00Z", "no_end": False, "seen_target_id": None}
 
 
 def test_the_route_passes_no_end_and_answers_null(web):
     web.end = None
     out = _approve(noEnd=True)
-    assert web.kw == {"expires_at": None, "no_end": True}
+    assert web.kw == {"expires_at": None, "no_end": True, "seen_target_id": None}
     assert "expiresAt" in out and out["expiresAt"] is None
 
 
@@ -366,7 +366,7 @@ def test_a_reject_sends_no_end_even_if_the_body_has_one(web):
     out = ra.admin_decide_endpoint(
         17, ra.EndpointDecisionIn(approve=False, expiresAt="2027-03-01T00:00:00Z", noEnd=True),
         CLAIMS)
-    assert web.kw == {"expires_at": None, "no_end": False}
+    assert web.kw == {"expires_at": None, "no_end": False, "seen_target_id": None}
     assert "expiresAt" not in out
 
 

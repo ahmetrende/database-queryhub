@@ -370,9 +370,26 @@ def jr_dba_refuses(principal_id: str, request: dict) -> bool:
         return True
     if not jr_dba.is_jr(principal_id):
         return False
-    if request.get("unmasked"):
-        return True
     return request_tier(request) != "ro" and jr_dba.power(principal_id) is None
+
+
+def unmasked_needs_super_admin(principal_id: str, request: dict) -> bool:
+    """Whether this request asks for unmasked data and this person is not a
+    super-admin.
+
+    Only a super-admin can take the mask off, so only a super-admin decides
+    such a request (operator decision, 2026-12-25). Some callers pass a row
+    without `unmasked`. Then this function reads the stored value, so a short
+    row cannot skip the rule."""
+    if "unmasked" in request:
+        asked = request["unmasked"]
+    elif request.get("id") is not None and "query" in request:
+        row = db.fetch_one("SELECT unmasked FROM requests WHERE id = %s",
+                           (request["id"],))
+        asked = (row or {}).get("unmasked")
+    else:
+        return False        # not a query request
+    return bool(asked) and not is_super_admin(principal_id)
 
 
 def can_approve(admin_slack_id: str, request: dict) -> bool:
@@ -380,11 +397,12 @@ def can_approve(admin_slack_id: str, request: dict) -> bool:
     temp) that admits this request. Out-of-scope candidates don't
     veto — only the absence of any in-scope candidate does.
 
-    Four exceptions come first, in both models: nobody approves their own
+    Five exceptions come first, in both models: nobody approves their own
     write from the MCP door (`own_mcp_write`), only a super-admin approves
     their own write from any other door (`own_write_needs_another`), only a
     super-admin approves on a super-admin-only target
-    (`flagged_target_needs_super_admin`), and the Jr DBA rules
+    (`flagged_target_needs_super_admin`), only a super-admin decides on
+    unmasked data (`unmasked_needs_super_admin`), and the Jr DBA rules
     (`jr_dba_refuses`)."""
     if not request:
         return False
@@ -393,6 +411,8 @@ def can_approve(admin_slack_id: str, request: dict) -> bool:
     if own_write_needs_another(admin_slack_id, request):
         return False
     if flagged_target_needs_super_admin(admin_slack_id, request):
+        return False
+    if unmasked_needs_super_admin(admin_slack_id, request):
         return False
     if jr_dba_refuses(admin_slack_id, request):
         return False

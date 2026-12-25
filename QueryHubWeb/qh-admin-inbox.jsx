@@ -13,23 +13,25 @@
 //   manual  QhManualRunCard (qh-admin.jsx)
 //   access  QhAccessRequestCard + EndpointMatch (qh-admin-access.jsx)
 //   window  QhWindowRequestCard (qh-admin-access.jsx)
+//   change  QhChangeCard (qh-admin-changes.jsx)
 const { useState: useInb, useEffect: useInbEf, useRef: useInbRef } = React;
 
 // The Kind chips. They and the Kind column filter are one state.
-const QH_INBOX_CHIPS = [['all', 'All'], ['query', 'Queries'], ['access', 'Access'], ['window', 'Auto-approve'], ['manual', 'Run manually']];
-const QH_INBOX_DETAIL_TITLE = { manual: 'Run manually', access: 'Access request', window: 'Auto-approve request' };
+const QH_INBOX_CHIPS = [['all', 'All'], ['query', 'Queries'], ['access', 'Access'], ['window', 'Auto-approve'], ['manual', 'Run manually'], ['change', 'Changes']];
+const QH_INBOX_DETAIL_TITLE = { manual: 'Run manually', access: 'Access request', window: 'Auto-approve request', change: 'Change request' };
 
 function InboxView({ st, user, role }) {
   // Decisions are optimistic: each decision reloads its list, but that round
   // trip lands AFTER this render. A decided row is hidden at once, so the
   // detail never shows it with live buttons. A reload of a list clears the
   // hidden rows of that kind: the server has the last word.
-  const [hidden, setHidden] = useInb({ query: [], manual: [], access: [], window: [] });
+  const [hidden, setHidden] = useInb({ query: [], manual: [], access: [], window: [], change: [] });
   const clearKind = (k) => setHidden(h => (h[k].length ? { ...h, [k]: [] } : h));
   useInbEf(() => clearKind('query'), [st.queue]);
   useInbEf(() => clearKind('manual'), [st.manualRuns]);
   useInbEf(() => clearKind('access'), [st.endpointReqs]);
   useInbEf(() => clearKind('window'), [st.autoRequests]);
+  useInbEf(() => clearKind('change'), [st.changeRequests]);
   const rows = qhInboxRows(st).filter(r => hidden[r.kind].indexOf(r.id) < 0);
   const queueItems = (st.queue || []).filter(x => hidden.query.indexOf(x.id) < 0);
 
@@ -150,6 +152,7 @@ function InboxView({ st, user, role }) {
             <div className="qh-aview-sub">{qhCount(n, 'request')} {n === 1 ? 'waits' : 'wait'} for your decision · you approve as {role === 'super' ? 'super-admin' : 'DBA'}</div>
           </div>
         </div>
+        {!isSuper && <QhMyChanges st={st} />}
         <div className="qh-qfilter qh-inbox-filter">
           <div className="qh-seg qh-seg-sm">
             <button className={'qh-seg-opt' + (!showHist ? ' is-active' : '')} onClick={() => setShowHist(false)}>Pending · {n}</button>
@@ -157,7 +160,7 @@ function InboxView({ st, user, role }) {
           </div>
           {!showHist && (
             <div className="qh-inbox-chips" role="group" aria-label="Kind">
-              {QH_INBOX_CHIPS.map(([k, label]) => (
+              {QH_INBOX_CHIPS.filter(([k]) => k !== 'change' || isSuper).map(([k, label]) => (
                 <button key={k} type="button" className={'qh-chip' + (chipOn(k) ? ' is-active' : '')} aria-pressed={chipOn(k)} onClick={() => pickChip(k)}>
                   {label}<span className="qh-chipn">{counts[k]}</span>
                 </button>
@@ -227,6 +230,7 @@ function InboxView({ st, user, role }) {
             {cur.kind === 'manual' && <QhManualRunCard key={cur.key} st={st} it={cur.src} onClosed={decidedFn('manual')} />}
             {cur.kind === 'access' && <QhAccessRequestCard key={cur.key} er={cur.src} st={st} user={user} readOnly={!isSuper} onDecided={decidedFn('access')} />}
             {cur.kind === 'window' && <QhWindowRequestCard key={cur.key} r={cur.src} st={st} onDecided={decidedFn('window')} />}
+            {cur.kind === 'change' && <QhChangeCard key={cur.key} r={cur.src} st={st} onDecided={decidedFn('change')} />}
             <div className="qh-adetail-keys" aria-hidden="true">Keys: <kbd>J</kbd> next · <kbd>K</kbd> previous</div>
           </>
         )}

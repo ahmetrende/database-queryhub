@@ -856,6 +856,9 @@ class ClassifyIn(BaseModel):
     connectionId: str
     databaseId: str | None = None
     sql: str = Field(min_length=1, max_length=200_000)
+    # The tab asks for unmasked data. For a Jr DBA and for an admin with a DDL
+    # ceiling that can wait for a super-admin, also on a read.
+    unmasked: bool = False
 
 
 @router.post("/classify")
@@ -934,6 +937,10 @@ def classify_query(body: ClassifyIn, claims: dict = Depends(deps.current_user)):
                 will_auto, note = emergency.preview(
                     uid, sql, tier=required, sso=deps.signed_in_with_sso(claims),
                     origin=_origin_for(claims), target=t, database=database)
+            if will_auto and body.unmasked:
+                from .. import capped_admin
+                will_auto = not core_submit.unmask_waits(
+                    uid, t, jr=jr, capped=not jr and capped_admin.is_capped(uid))
 
     return {
         "tier": required.upper(),
@@ -1902,7 +1909,8 @@ def query_seen(request_id: int, claims: dict = Depends(deps.current_user)):
 def _require_unmasked_session(row: dict, claims: dict) -> None:
     """The rows of an unmasked result open only in a session that the person
     opened (`deps.own_session`): with SSO or Slack, or with a password in the
-    browser. The panel and a `qh` session with a password get a 403 for them.
+    browser. In the panel they open only when the person drives the request.
+    A `qh` session with a password gets a 403 for them.
     A super-admin reads them in any browser session, as before.
 
     `requests.unmasked` is asked first: nothing runs unmasked without it."""

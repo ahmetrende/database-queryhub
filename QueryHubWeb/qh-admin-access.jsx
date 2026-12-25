@@ -1485,11 +1485,25 @@ function graBulkPlan(st, s, sum, lines, b) {
     say, label: 'Extend ' + graPlural(go.length, 'grant'), done: 'Extended ' + graPlural(go.length, 'grant') + '.',
   };
 }
-// Runs the steps one after another and stops at the first refusal.
+// Runs the steps one after another and stops at the first refusal. `went` has
+// the ids of the grants that are done.
 function graRunSteps(steps, i) {
   if (i >= steps.length) return Promise.resolve(i);
   return Promise.resolve().then(() => steps[i].run())
-    .then(() => graRunSteps(steps, i + 1), e => { throw { at: i, e }; });
+    .then(() => graRunSteps(steps, i + 1), e => { throw { at: i, went: steps.slice(0, i).map(x => x.l.g.id), e }; });
+}
+// The same steps side by side, for a Jr DBA. The server refuses each call and
+// the call becomes a change request (qh-admin-changes.jsx), so one refusal
+// must not stop the rest: one dialog takes them all with one reason. Resolves
+// to the sentence of a sent request, or to null when each step ran. `went` has
+// the ids of the grants that are done or that a request went out for.
+function graAskSteps(steps) {
+  return Promise.allSettled(steps.map(x => Promise.resolve().then(() => x.run()))).then(rs => {
+    const asked = rs.filter(r => r.status === 'rejected' && r.reason && r.reason.asked);
+    const bad = rs.map((r, i) => (r.status === 'rejected' && asked.indexOf(r) < 0 ? i : -1)).filter(i => i >= 0);
+    if (bad.length) throw { at: bad[0], went: steps.filter((x, i) => bad.indexOf(i) < 0).map(x => x.l.g.id), e: rs[bad[0]].reason };
+    return asked.length ? asked[0].reason.message : null;
+  });
 }
 
 // The end of a direct line as a button, and the picks under it.
@@ -1533,7 +1547,8 @@ function GraDbsEdit({ st, l, busy, onSave, onClose }) {
 // `emptySay`: the words when the subject has no line (the person page says
 // "No grants written directly against this person."). `onChanged`: called
 // after a write, for a caller that holds its own copy (the person page).
-function GraDetail({ st, actor, s, sum, canWrite, onPage, emptySay, onChanged }) {
+// `asks`: a Jr DBA looks at it, and each write goes out as a request.
+function GraDetail({ st, actor, s, sum, canWrite, asks, onPage, emptySay, onChanged }) {
   const [open, setOpen] = useAcc(null);       // { id, kind: 'end' | 'dbs' | 'tier' | 'remove' | 'again' | 'noend', tier, iso }
   const [busy, setBusy] = useAcc(null);
   const [err, setErr] = useAcc(null);         // { id, text }
@@ -1564,12 +1579,14 @@ function GraDetail({ st, actor, s, sum, canWrite, onPage, emptySay, onChanged })
   const runBulk = () => {
     if (!plan || !plan.steps.length) return;
     setBusy('bulk'); setBulkMsg(null);
-    graRunSteps(plan.steps, 0).then(() => {
+    (asks ? graAskSteps(plan.steps) : graRunSteps(plan.steps, 0).then(() => null)).then(sent => {
       setBusy(null); setBulk(null); setSel([]); onChanged && onChanged();
-      st.pushToast && st.pushToast(plan.done);
+      st.pushToast && st.pushToast(sent || plan.done);
     }, x => {
       setBusy(null); setBulk(null); onChanged && onChanged();
-      setBulkMsg('Stopped at ' + graServerSay(plan.steps[x.at].l) + ': ' + graErrSay(x.e) + ' ' + x.at + ' of ' + plan.steps.length + ' done.');
+      // A second run must not add the days again to a grant that is done.
+      setSel(v => v.filter(id => x.went.indexOf(id) < 0));
+      setBulkMsg('Stopped at ' + graServerSay(plan.steps[x.at].l) + ': ' + graErrSay(x.e) + ' ' + x.went.length + ' of ' + plan.steps.length + ' done.');
     });
   };
   const taken = sum.lines.filter(l => l.source === 'direct').map(l => l.g.connectionId);
@@ -1797,7 +1814,7 @@ function qhAccPeopleCols(teamsOf, roles, rolesState) {
 }
 
 // The list itself: chips, search, People or Teams, one row per subject.
-function GraList({ st, actor, canWrite, fleet, fleetErr, onFleetRetry, onFleetRows, onPage }) {
+function GraList({ st, actor, canWrite, asks, fleet, fleetErr, onFleetRetry, onFleetRows, onPage }) {
   const [tab, setTab] = useAcc('people');
   const [on, setOn] = useAcc(GRA_DEFAULT);
   const [q, setQ] = useAcc('');
@@ -1888,7 +1905,7 @@ function GraList({ st, actor, canWrite, fleet, fleetErr, onFleetRetry, onFleetRo
                   {sum.nearest !== null ? graDays(sum.nearest - now) : sum.live.length ? 'No end' : '—'}
                 </span>
               </button>
-              {isOpen && <GraDetail st={st} actor={actor} s={s} sum={sum} canWrite={canWrite} onPage={() => onPage(s.handle)} />}
+              {isOpen && <GraDetail st={st} actor={actor} s={s} sum={sum} canWrite={canWrite} asks={asks} onPage={() => onPage(s.handle)} />}
             </div>
           );
         })}
@@ -1921,7 +1938,8 @@ function GraList({ st, actor, canWrite, fleet, fleetErr, onFleetRetry, onFleetRo
 
 function GrantsView({ st, user }) {
   const actor = 'dba.' + user.name.split(' ')[0].toLowerCase();
-  const canWrite = !!(user && user.role === 'super');
+  const asks = !!(user && user.level === 'jr_dba');
+  const canWrite = asks || !!(user && user.role === 'super');
   // Layout A is the DEFAULT (2026-11-13). By subject and By grant stay for the
   // bulk work they are good at.
   const [mode, setMode] = useAcc('list');
@@ -1990,8 +2008,8 @@ function GrantsView({ st, user }) {
         <>
           {bulk && !pagePerson && <BulkGrantPanel st={st} actor={actor} onDone={() => setBulk(false)} />}
           {pagePerson
-            ? <PersonPage st={st} actor={actor} person={pagePerson} canWrite={canWrite} onBack={() => setPageHandle(null)} />
-            : <GraList st={st} actor={actor} canWrite={canWrite} fleet={fleet} fleetErr={fleetErr} onFleetRetry={loadFleet}
+            ? <PersonPage st={st} actor={actor} person={pagePerson} canWrite={canWrite} asks={asks} onBack={() => setPageHandle(null)} />
+            : <GraList st={st} actor={actor} canWrite={canWrite} asks={asks} fleet={fleet} fleetErr={fleetErr} onFleetRetry={loadFleet}
                 onFleetRows={(rows) => { setFleet(rows); setFleetErr(null); }} onPage={setPageHandle} />}
           {addPersonOpen && <AddPersonDialog st={st} onClose={() => setAddPersonOpen(false)} onAdded={(p) => setPageHandle(p)} />}
         </>
@@ -2677,9 +2695,10 @@ function ScopesView({ st, user }) {
         <td><div className="qh-tierrow">{s.canApprove.map(t => <TierBadge key={t} tier={t} sm />)}</div></td>
         <td className="qh-mono">{s.connections.join(', ')}</td>
         <td><EndChip iso={s.expiresAt} none="Permanent" /></td>
-        {/* A temporary elevation has no Edit and no Remove: an edit would write a
-            permanent admin row with no end, and the server refuses the removal. */}
-        <td className="qh-tright"><div className="qh-rowacts">{s.source === 'temp' ? <span className="qh-muted">Temporary. It ends by itself.</span> : <>{formOpen
+        {/* A short grant from Slack has no Edit and no Remove: an edit would write a
+            permanent admin row with no end, and the server refuses the removal. A
+            scope with an end is `temp` too, and it has both (`editable`). */}
+        <td className="qh-tright"><div className="qh-rowacts">{s.source === 'temp' && s.editable !== true ? <span className="qh-muted">Temporary. It ends by itself.</span> : <>{formOpen
           ? <span title={QH_SCOPE_FORM_OPEN}><button className="qh-rowbtn" disabled><AIcon.edit />Edit</button></span>
           : <button className="qh-rowbtn" onClick={() => setEditId(s.id)}><AIcon.edit />Edit</button>}{st.scopes.length > 1 && <button className="qh-revoke" onClick={() => setRemoveId(x => (x === s.id ? null : s.id))}>Remove</button>}</>}</div></td>
       </tr>
@@ -2912,11 +2931,11 @@ function TeamIdpGroups({ teamId }) {
 // Ported from the IdP app (qhRoles.ts and DuplicateAddresses.tsx, 2026-11-19).
 
 // Lowest to highest. A person shows the highest role of their enabled rows.
-const QH_PEOPLE_ROLE_RANK = ['developer', 'granter', 'scoped', 'limited', 'dba', 'super'];
+const QH_PEOPLE_ROLE_RANK = ['developer', 'granter', 'scoped', 'limited', 'jr', 'dba', 'super'];
 
 // The role word of one GET /admin/roles row.
 // super = enabled admin over every team and target, any tier, no end date.
-// dba = the same with a tier ceiling. limited = any other admin row.
+// dba = the same with a tier ceiling. jr = a dba row with the Jr DBA level. limited = any other admin row.
 // scoped = approver. granter = granter. Any other role (the removed importer
 // role included) is no authority this screen knows, so it reads as developer.
 // The server sends allTeams / allTargets / anyTier as booleans. An older row
@@ -2924,6 +2943,7 @@ const QH_PEOPLE_ROLE_RANK = ['developer', 'granter', 'scoped', 'limited', 'dba',
 function qhRoleOfRow(r) {
   if (!r) return 'developer';
   if (r.role === 'admin') {
+    if (r.level === 'jr_dba') return r.enabled !== false ? 'jr' : 'limited';
     const allTeams = r.allTeams != null ? !!r.allTeams : !r.scopeTeamId;
     const allTargets = r.allTargets != null ? !!r.allTargets : !r.scopeTargetId;
     const anyTier = r.anyTier != null ? !!r.anyTier : !r.maxTier;
@@ -2957,7 +2977,7 @@ function qhRoleLabel(role) {
   const defs = window.QH_ROLE_DEFS || {};
   if (role === 'scoped') return (defs.approver && defs.approver.label) || 'Approver';
   if (role === 'granter') return (defs.granter && defs.granter.label) || 'Granter';
-  return { super: 'Super-admin', dba: 'DBA', limited: 'Limited admin' }[role] || 'Developer';
+  return { super: 'Super-admin', dba: 'DBA', jr: 'Jr DBA', limited: 'Limited admin' }[role] || 'Developer';
 }
 
 // The Role cell text. '—' while the roles are not loaded (or the read failed),
@@ -4126,11 +4146,14 @@ function QhAccessRequestCard({ er, st, user, readOnly, onDecided }) {
     const f = end;
     const pick = !f ? null : f.ttl === 'none' ? { noEnd: true } : { expiresAt: expIso(f) };
     // An exact match the admin did not pick by hand is saved first, so that
-    // Provision grants on it.
+    // Provision grants on it. The row goes away only when the server decided:
+    // it refuses when another admin changed the connection meanwhile.
     const m = er.match;
-    if (!(m && m.exact && !m.saved && st.matchEndpoint)) { st.decideEndpoint(er.id, true, act, pick); onDecided && onDecided(er.id); return; }
-    Promise.resolve(st.matchEndpoint(er.id, m.exact.id))
-      .then(() => { st.decideEndpoint(er.id, true, act, pick); onDecided && onDecided(er.id); }).catch(() => {});
+    const seen = qhErTarget(er);
+    const decide = () => Promise.resolve(st.decideEndpoint(er.id, true, act, pick, seen ? seen.id : null))
+      .then(ok => { if (ok !== false && onDecided) onDecided(er.id); });
+    if (!(m && m.exact && !m.saved && st.matchEndpoint)) { decide(); return; }
+    Promise.resolve(st.matchEndpoint(er.id, m.exact.id)).then(decide).catch(() => {});
   };
   const deny = () => { st.decideEndpoint(er.id, false, act); onDecided && onDecided(er.id); };
   return (

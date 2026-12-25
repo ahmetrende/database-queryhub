@@ -179,6 +179,16 @@ It also checks the request and the address:
   never creates a row for it. It also refuses an address that rows of two
   different people share (`ambiguous_address`).
 
+**The person's own session.** The portal adds the claim `login: "sso"` when the
+person drives the request, in a portal session that the person opened with SSO.
+It leaves the claim out for a personal access token, an API key and an AI agent.
+It also leaves it out for the replay of an approved request and for every call to
+the MCP door. Only the exact
+value `sso` counts. With the claim, the request counts as a session of the
+person (`deps.own_session`, `deps.signed_in_with_sso`). Only the rules of a Jr
+DBA read it (section 3.2). The claim gives no other right. An older portal sends
+no claim, and nothing changes for it.
+
 **Refusals.** QueryHub answers a refused assertion with `401`. Three
 refusals concern the person, not the portal. For these, `error.code` names
 the cause, and `error.message` tells the person what to do:
@@ -414,7 +424,7 @@ the token window, even if nothing else fires.
 ### 3.1 Admin levels
 
 Every `/api/admin/*` route calls `require_admin(claims, level)` before it
-does anything else. There are four levels (`LEVELS` in `web/admin.py`). An
+does anything else. There are five levels (`LEVELS` in `web/admin.py`). An
 unknown level raises `ValueError`, so a typo fails closed:
 
 | Level | Who passes |
@@ -422,6 +432,7 @@ unknown level raises `ValueError`, so a typo fails closed:
 | `review` | Any admin: a live `admin` role row. A temporary row and a row with a tier ceiling also pass. |
 | `approve` | Any admin, and also an approver such as a pod lead (`admins.holds_approval_role`). With `access_model_v2` off, there is no approver role, so only an admin passes. |
 | `dba` | A PERMANENT (no end date) and UNSCOPED (all teams, all targets) `admin` role row. A tier ceiling is allowed. A super-admin passes too. A temporary admin and a scoped admin do not pass. An approver-only role does not pass. |
+| `read` | A super-admin or a Jr DBA. It opens reads and previews of the pages where a Jr DBA asks for a change (section 3.3). It never opens a write. |
 | `access` | A super-admin only: a permanent and unscoped `admin` role row with no tier ceiling. |
 
 Four routes take the `approve` level: the approval queue
@@ -473,6 +484,24 @@ passes the `dba` level. `admin.isDba` does: it is true for a super-admin and
 for a permanent, unscoped admin, and false for any other admin. It follows
 the same rule as the gate.
 
+### 3.1.1 The admin with a DDL ceiling
+
+This is a permanent, fleet-wide admin role with `max_tier = 'ddl'` and no
+level. `src/queryhub/capped_admin.py` holds the rules:
+
+- A read runs at once and is masked.
+- A write runs at once on a server with `target_servers.free_for_jr`. On every
+  other server another admin approves it.
+- Another admin approves a schema change on every server.
+- The person may ask for unmasked data, with a written reason, in a session
+  that they opened (`deps.own_session`). The request waits on every server. Only
+  a super-admin approves it, and only "Approve unmasked data" takes the mask
+  off. The executor checks the role and the approver again when it runs.
+- The Roles page is closed (`GET /admin/roles` answers 403).
+
+`GET /api/me` says `admin.level: "capped"` for this role. A temporary admin and
+an admin with a lower ceiling do not get these rules.
+
 ---
 
 ### 3.2 The Jr DBA level
@@ -494,8 +523,9 @@ A Jr DBA is a permanent admin with a DDL ceiling and `role_assignment.level =
 
 **A result without masking.** The Jr DBA asks for it in a session that the
 person opened: with SSO, with Slack, or with a password in the browser
-(`deps.own_session`). The panel and a `qh` session cannot ask. The request needs
-a written reason. A plain approve masks the result. "Approve unmasked data" is
+(`deps.own_session`). A portal request counts when it has the claim
+`login: "sso"` (section 1.2). A `qh` session with a password cannot ask. The
+request needs a written reason. A plain approve masks the result. "Approve unmasked data" is
 a separate decision (`unmasked: true` on the decision route). The rows open only
 in a session of the same kind. They never go to Slack.
 
@@ -530,6 +560,33 @@ a Slack notice for every super-admin.
 **The `qh` command.** `cli/qh.py` signs in with a local account. The session has
 `client = 'cli'`, so its requests have the origin `cli`. An emergency session
 does not cover them.
+
+### 3.3 Changes that a Jr DBA asks for
+
+A Jr DBA asks for a change of settings, access, teams, people or roles. A
+super-admin approves it (migration 245, `src/queryhub/admin_changes.py`):
+
+- The page sends the normal call. The server refuses it with 403 and `askable:
+  true`. The page asks for a reason and sends the call to
+  `POST /api/admin/change-requests`.
+- `admin_changes.ROUTES` lists the calls that a person can ask for. Connections,
+  masking exemptions, people sync and the kill switch are not in the list.
+- An approval runs the same route function as the super-admin. The route makes
+  its own checks and writes its own audit row. The requester gets no power.
+- A request cannot touch the requester, another Jr DBA or the bot's own
+  database. A team counts when a Jr DBA is a member.
+- A request cannot change a setting for logs, audit, emergency mode, sign-in,
+  the service door or the kill switch. A setting that the screen does not list
+  by name is closed too.
+- QueryHub makes these checks at the request and again at the approval. A
+  request that waits for more than 7 days cannot be approved.
+- The Jr DBA does not see the value of a token, a password or a key on System
+  configuration.
+- The audit log has `admin_change_asked`, `_approved`, `_denied`, `_failed` and
+  `_withdrawn`. Each super-admin gets one Slack message for each request.
+  QueryHub edits that message after the decision.
+- The service door has the same rule: a Jr DBA is never the approver of a change
+  (section 10.6, step 7).
 
 ## 4. Refresh = the re-verification checkpoint
 

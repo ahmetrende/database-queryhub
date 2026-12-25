@@ -17,6 +17,7 @@ function piece(re, what) {
   return m[0];
 }
 const rules = piece(/function qhNeedsWhy\([\s\S]*?\n}\n/, 'qhNeedsWhy')
+  + piece(/const qhAsksUnmasked = [^\n]*\n/, 'qhAsksUnmasked')
   + piece(/function qhJrAsksReal\([\s\S]*?\n}\n/, 'qhJrAsksReal');
 const { qhNeedsWhy, qhJrAsksReal } = new Function(rules + '\nreturn { qhNeedsWhy, qhJrAsksReal };')();
 
@@ -97,4 +98,11 @@ test('no text on the page says "real values"', () => {
     const said = text.split('\n').filter(l => /real values/.test(l) && !/^\s*\/\//.test(l));
     assert.deepEqual(said, [], f);
   }
+});
+
+test('an admin with a DDL ceiling asks for unmasked data with a reason too', () => {
+  const CAPPED = { level: 'capped' };
+  assert.equal(qhJrAsksReal(READ, CAPPED, { unmasked: true }), true);
+  assert.equal(qhNeedsWhy(READ, CAPPED, { unmasked: true }), true);
+  assert.equal(qhNeedsWhy(READ, CAPPED, { unmasked: false }), false);
 });

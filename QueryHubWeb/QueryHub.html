@@ -1373,7 +1373,7 @@
   /* Master-detail: the request stays beside the list that picked it, capped so
      a wide monitor does not stretch the SQL and the stats to the window edge. */
   .qh-adetail > * { max-width: 1120px; }
-  .qh-adetail-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-bottom: 18px; border-bottom: 1px solid var(--stroke-light); }
+  .qh-adetail-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; padding-bottom: 18px; border-bottom: 1px solid var(--stroke-light); }
   .qh-adetail-who { display: flex; align-items: center; gap: 12px; }
   .qh-adetail-name { font-size: 16px; font-weight: 600; color: var(--fg-primary); }
   .qh-adetail-slack { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--fg-tertiary); font-family: var(--qh-mono); margin-top: 2px; }
@@ -1383,7 +1383,7 @@
   .qh-adetail-host { display: inline-flex; align-items: center; gap: 6px; font-family: inherit; font-size: 12px;
     color: var(--fg-secondary); background: var(--adaptive-light); padding: 3px 9px 3px 7px; border-radius: var(--r-xs); }
   .qh-adetail-conn { font-weight: 600; color: var(--fg-primary); }
-  .qh-adetail-analysis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 18px 0; }
+  .qh-adetail-analysis { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px; margin: 18px 0; }
   .qh-astat { background: var(--bg-light); border: 1px solid var(--stroke-light); border-radius: var(--r-md); padding: 12px 14px; }
   .qh-astat-k { font-size: 11px; color: var(--fg-tertiary); font-weight: 500; margin-bottom: 6px; }
   .qh-astat-v { font-size: 15px; font-weight: 600; color: var(--fg-primary); font-family: var(--qh-mono); }
@@ -1396,7 +1396,7 @@
   .qh-adetail-reason { font-size: 13px; color: var(--fg-secondary); line-height: 1.5; margin-bottom: 18px; }
   .qh-reason-k { display: block; }
   .qh-notebox { margin-bottom: 14px; }
-  .qh-adetail-actions { display: flex; align-items: center; gap: 10px; padding-top: 16px; border-top: 1px solid var(--stroke-light); }
+  .qh-adetail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-top: 16px; border-top: 1px solid var(--stroke-light); }
   .qh-escalate-tag { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; color: var(--fg-danger); }
 
   .qh-aempty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 60px 20px; color: var(--fg-tertiary); font-size: 13px; text-align: center; }
@@ -2593,6 +2593,25 @@
   .qh-conntable td.qh-conn-name-td { max-width: 340px; }
   .qh-conn-namecell b { overflow-wrap: anywhere; }
   .qh-conn-host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Change requests of a Jr DBA (qh-admin-changes.jsx). */
+  .qh-chg { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--stroke-medium); border-radius: var(--r-md); }
+  .qh-chg-title { font-size: 14px; font-weight: 600; color: var(--fg-primary); }
+  .qh-chg-lines { display: grid; grid-template-columns: minmax(90px, max-content) minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: 13px; }
+  .qh-chg-lines dt { color: var(--fg-tertiary); }
+  .qh-chg-lines dd { margin: 0; color: var(--fg-primary); overflow-wrap: anywhere; }
+  .qh-chg-note { margin: 0; }
+  .qh-chg-acts { display: flex; gap: 8px; }
+  .qh-chg-why { width: 100%; height: auto; min-height: 84px; padding-top: 9px; padding-bottom: 9px; resize: vertical; }
+  .qh-chg-hint { margin-top: 6px; font-size: 12px; color: var(--fg-tertiary); }
+  .qh-chg-mine { margin: 0 12px 14px; border: 1px solid var(--stroke-medium); border-radius: var(--r-md); }
+  .qh-chg-minehead { padding: 9px 14px; font-size: 12px; font-weight: 600; color: var(--fg-secondary); border-bottom: 1px solid var(--stroke-medium); }
+  .qh-chg-minerow { display: flex; align-items: center; gap: 12px; padding: 9px 14px; font-size: 13px; color: var(--fg-primary); }
+  .qh-chg-minerow + .qh-chg-minerow { border-top: 1px solid var(--stroke-medium); }
+  .qh-chg-minemain { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .qh-chg-minewhat { color: var(--fg-secondary); }
+  .qh-chg-st { font-weight: 600; color: var(--fg-secondary); }
+  .qh-chg-st.is-bad { color: var(--fg-danger); }
+  .qh-askbar { margin: 14px 28px 0; padding: 9px 14px; border: 1px solid var(--warning-solid-light); background: var(--warning-adaptive-light); border-radius: var(--r-sm); font-size: 13px; color: var(--fg-primary); }
   .qh-load-error { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; padding: 10px 14px; border: 1px solid var(--stroke-medium); border-radius: var(--r-sm); background: var(--danger-adaptive-light); color: var(--fg-danger); font-size: 13px; }
   .qh-load-error > span { flex: 1; }
   .qh-load-error > svg { flex-shrink: 0; }
@@ -4100,6 +4119,7 @@
 <script type="text/babel" src="qh-admin-peoplesync.jsx"></script>
 <script type="text/babel" src="qh-admin.jsx"></script>
 <script type="text/babel" src="qh-admin-inbox.jsx"></script>
+<script type="text/babel" src="qh-admin-changes.jsx"></script>
 <script type="text/babel" src="qh-whatsnew.jsx"></script>
 <script type="text/babel" src="qh-home.jsx"></script>
 <script type="text/babel" src="qh-import.jsx"></script>

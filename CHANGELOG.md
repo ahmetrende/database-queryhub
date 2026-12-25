@@ -18,6 +18,8 @@ frontend and the endpoints it calls are explicitly outside it.
   The container image gets the versions from `docker/requirements.lock`.
 - **`query_to_xml` and similar functions are refused on PostgreSQL**, except for a
   super-admin. They run a text as SQL, and QueryHub cannot check that text.
+- **Apply migration 245 before you restart.** It adds the table `admin_change_request`.
+  Restart both `queryhub` and `queryhub-web`.
 - **Apply migration 243 before you restart.** It adds the setting
   `target_require_auth`, empty. Empty changes nothing. With `scram-sha-256` or
   `!password,!md5`, QueryHub ends a PostgreSQL target connection when the server
@@ -392,6 +394,38 @@ frontend and the endpoints it calls are explicitly outside it.
   on, an exact alias resolves again. The default is `off`. Migration 197 seeds the key.
 
 ### Added
+
+- **A Jr DBA asks for admin changes, and a super-admin approves them.** The Grants,
+  Auto-approve, Admin scopes, Teams, Roles and System configuration pages open for a Jr DBA.
+  Save asks for a reason and changes nothing. The super-admin sees each line of the change on
+  Requests and approvals. Approve makes the change at once. A request cannot touch the access
+  of the requester or of another Jr DBA.
+
+  ![Requests and approvals: a change request of Selin Arda with its lines, Approve and apply, and Deny](docs/whatsnew/jr-dba-change-requests-admin-after.png)
+
+- **A Jr DBA cannot approve a change that a service sends.** The service door refuses the
+  person as `onBehalfOf` with 403 `approver_out_of_scope`. Before, a Jr DBA could approve such a
+  change of access with no super-admin.
+
+- **The Roles page shows a Jr DBA.** The row says what the account can do and when its power
+  grant ends. An edit on Roles or Admin scopes is refused for a Jr DBA, because it removed
+  the level. The end of the role also closes the power grant.
+
+  | Before | After |
+  |---|---|
+  | ![Selin Arda has the Admin mark and the text Everything, everywhere](docs/whatsnew/jr-dba-on-roles-admin-before.png) | ![Selin Arda has the Jr DBA and power grant marks, and the end date of the grant](docs/whatsnew/jr-dba-on-roles-admin-after.png) |
+
+- **Approve a result with or without masking.** A Jr DBA can ask for unmasked data. The normal
+  approve button keeps the mask, and a super-admin has a second button. All buttons of the
+  card now stay on the screen in a narrow window.
+
+  ![The approval card of Selin Arda with Approve with masking and Approve unmasked data](docs/whatsnew/approve-without-masking-after.png)
+
+- **A Jr DBA can work from the portal.** The portal now says when the person drives a
+  request in their own SSO session. Only then a Jr DBA can open an emergency session,
+  use it and ask for unmasked data from the portal. A token, an API key, an AI agent and
+  the MCP door stay refused. An older portal sends no such mark, and nothing changes for
+  it. See `docs/AUTH.md`, section 1.2.
 
 - **The suggestion list fits the place you type.** In SELECT, WHERE and ON, the list gives columns and functions, and tables that are not in FROM leave it. A picked function goes in as `count()` with the caret between the brackets. Every column row shows its type and NULL or NOT NULL.
 
@@ -793,6 +827,14 @@ frontend and the endpoints it calls are explicitly outside it.
   database on the server. This covers Slack, the web UI and MCP.
 
 ### Fixed
+
+- **A bulk change on Grants asks for every picked grant of a Jr DBA.** One dialog takes one
+  reason and sends one request for each grant. Before, only the first grant became a request
+  and the page said "Stopped at". A super-admin still changes the grants one after another.
+
+- **A second bulk extend on Grants does not add the days again.** When a bulk change stops
+  at a refusal, the grants that are done lose their check mark. Before, they stayed picked,
+  so a second run moved their end date again.
 
 - **QueryHub sends no Slack DM to a local account.** Slack has no such user, so each
   admin notice wrote an error for each local admin. An admin who asks a requester with a

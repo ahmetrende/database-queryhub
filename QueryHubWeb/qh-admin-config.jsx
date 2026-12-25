@@ -27,11 +27,15 @@ const CFG_GROUP_ICON = {
 
 const cfgTruthy = (v) => ['1', 'true', 'yes', 'on'].includes(String(v == null ? '' : v).trim().toLowerCase());
 
+// `locked`: a setting that a Jr DBA cannot ask to change (admin_changes.py).
+const CFG_LOCKED_SAY = 'Only a super-admin changes this setting.';
+
 function CfgSwitch({ on, disabled, onChange }) {
   return <button type="button" role="switch" aria-checked={on} disabled={disabled} className={'qh-switch' + (on ? ' is-on' : '')} onClick={disabled ? undefined : onChange} />;
 }
 
-function SystemConfigView({ st }) {
+function SystemConfigView({ st, user }) {
+  const asks = !!(user && user.level === 'jr_dba');
   const cfg = st.config || { groups: [], values: {} };
   const base = cfg.values || {};
   const [draft, setDraft] = useCfg(base);
@@ -52,7 +56,7 @@ function SystemConfigView({ st }) {
   };
   const changed = Object.keys(typeOf).filter(isChanged);
   const dirty = changed.length > 0;
-  const save = () => { const patch = {}; changed.forEach(k => { patch[k] = draft[k]; }); st.saveConfig(patch); setSavedAt(Date.now()); };
+  const save = () => { const patch = {}; changed.forEach(k => { patch[k] = draft[k]; }); st.saveConfig(patch); if (!asks) setSavedAt(Date.now()); };
   const discard = () => setDraft(base);
 
   // Client-side filter: a group matches by title/id (then shows all its
@@ -68,9 +72,9 @@ function SystemConfigView({ st }) {
 
   const ctrl = (it) => {
     const v = draft[it.key];
-    if (it.type === 'bool') { const on = cfgTruthy(v); return <CfgSwitch on={on} onChange={() => set(it.key, on ? 'off' : 'on')} />; }
+    if (it.type === 'bool') { const on = cfgTruthy(v); return <CfgSwitch on={on} disabled={!!it.locked} onChange={() => set(it.key, on ? 'off' : 'on')} />; }
     if (it.type === 'int') return (
-      <input className="qh-input qh-cfg-numin" type="number" value={v == null ? '' : v}
+      <input className="qh-input qh-cfg-numin" type="number" disabled={!!it.locked} value={v == null ? '' : v}
         onChange={e => set(it.key, e.target.value.replace(/[^\d-]/g, ''))} />
     );
     if (it.type === 'tz') {
@@ -79,7 +83,7 @@ function SystemConfigView({ st }) {
       const zones = (typeof Intl.supportedValuesOf === 'function') ? Intl.supportedValuesOf('timeZone') : [];
       const opts = zones.length ? zones : [v || 'Europe/Istanbul'];
       return (
-        <select className="qh-select qh-cfg-strin" value={v == null ? '' : v} onChange={e => set(it.key, e.target.value)}>
+        <select className="qh-select qh-cfg-strin" disabled={!!it.locked} value={v == null ? '' : v} onChange={e => set(it.key, e.target.value)}>
           {v && !opts.includes(v) && <option value={v}>{v}</option>}
           {opts.map(z => <option key={z} value={z}>{z}</option>)}
         </select>
@@ -87,10 +91,10 @@ function SystemConfigView({ st }) {
     }
     // str — a textarea for long values (patterns, messages), an input otherwise.
     if (String(v == null ? '' : v).length > 48) {
-      return <textarea className="qh-input qh-cfg-textarea" rows={3} value={v == null ? '' : v}
+      return <textarea className="qh-input qh-cfg-textarea" rows={3} disabled={!!it.locked} value={v == null ? '' : v}
         onChange={e => set(it.key, e.target.value)} />;
     }
-    return <input className="qh-input qh-cfg-strin" value={v == null ? '' : v}
+    return <input className="qh-input qh-cfg-strin" disabled={!!it.locked} value={v == null ? '' : v}
       onChange={e => set(it.key, e.target.value)} />;
   };
 
@@ -99,9 +103,9 @@ function SystemConfigView({ st }) {
       <div className="qh-aview-head">
         <div>
           <div className="qh-aview-title">System configuration</div>
-          <div className="qh-aview-sub">Settings for the whole fleet. A change applies at once and goes to the audit log. Only the log level needs a restart.</div>
+          <div className="qh-aview-sub">Settings for the whole fleet. A change {asks ? 'applies after the approval' : 'applies at once'} and goes to the audit log. Only the log level needs a restart.</div>
         </div>
-        <span className="qh-cfg-scope"><CfgLock />Super-admin</span>
+        <span className="qh-cfg-scope"><CfgLock />{asks ? 'With approval' : 'Super-admin'}</span>
       </div>
 
       {cfg.groups.length > 0 && (
@@ -138,7 +142,7 @@ function SystemConfigView({ st }) {
                     </div>
                     {it.description && <div className="qh-cfg-rowdesc">{it.description}</div>}
                   </div>
-                  <div className="qh-cfg-ctrl">{ctrl(it)}</div>
+                  <div className="qh-cfg-ctrl" title={it.locked ? CFG_LOCKED_SAY : undefined}>{ctrl(it)}</div>
                 </div>
               ))}
             </div>
@@ -153,7 +157,7 @@ function SystemConfigView({ st }) {
           <span className="qh-cfg-savetext"><b>{changed.length}</b> unsaved change{changed.length === 1 ? '' : 's'}</span>
           <div className="qh-flex1" />
           <button className="qh-btn qh-btn-ghost qh-btn-sm" onClick={discard}>Discard</button>
-          <button className="qh-btn qh-btn-primary qh-btn-sm" onClick={save}>Save changes</button>
+          <button className="qh-btn qh-btn-primary qh-btn-sm" onClick={save}>{asks ? 'Ask for approval' : 'Save changes'}</button>
         </div>
       ) : savedAt ? (
         <div className="qh-cfg-savednote">

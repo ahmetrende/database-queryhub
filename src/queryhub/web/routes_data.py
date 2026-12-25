@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from .. import (admins, auto_approve, db, engines, errors, favorites, people, query_safety,
                replicas, role_viewer, schema_catalog, targets, teams)
-from .. import audit, jr_dba
+from .. import audit, capped_admin, jr_dba
 from .. import config as cfg
 from .. import db_scope
 from . import catalog_reports, deps, mapping
@@ -262,6 +262,7 @@ def connections(claims: dict = Depends(deps.current_user)):
     # runs per database below.
     auto_rows = auto_approve.active_grants(uid)
     jr_view = jr_dba.view(uid)      # one read here, not one for each database
+    capped_view = capped_admin.view(uid) if is_admin and jr_view is None else None
 
     plan = []
     for t in fleet:
@@ -304,7 +305,7 @@ def connections(claims: dict = Depends(deps.current_user)):
             # same question (auto_approve.decision): on an Athena archive, a
             # read by an admin, the owning team's lead or a waiver holder.
             aa = auto_approve.decision(uid, "ro", t, d, rows=auto_rows,
-                                       jr=jr_view) is not None
+                                       jr=jr_view, capped=capped_view) is not None
             auto_ro_any = auto_ro_any or aa
             refs = refs_map.get((t.id, d), [])
             fns = fns_map.get((t.id, d), [])
@@ -411,6 +412,8 @@ class SavedIn(BaseModel):
     connectionId: str | None = None
     databaseId: str | None = None
     sql: str = Field(min_length=1, max_length=100_000)
+    # The default schema of the tab (PostgreSQL). The query opens on it again.
+    defaultSchema: str | None = Field(default=None, max_length=63)
 
 
 def _target_by_alias(alias: str | None) -> "targets.TargetServer | None":
@@ -428,7 +431,7 @@ def _target_by_alias(alias: str | None) -> "targets.TargetServer | None":
 def saved_list(claims: dict = Depends(deps.current_user)):
     deps.require_whitelisted(claims)
     rows = db.fetch_all(
-        "SELECT id, query, target_server_id, database_name, label "
+        "SELECT id, query, target_server_id, database_name, label, default_schema "
         "FROM query_favorites WHERE slack_user_id = %s "
         "ORDER BY last_used_at DESC",
         (claims["sub"],),
@@ -450,13 +453,17 @@ def saved_create(body: SavedIn, claims: dict = Depends(deps.current_user)):
             or (t.enabled and teams.effective_grant_for_user(claims["sub"], t.id)
                 is not None)):
         t = None
-    row = favorites.add(
-        principal_id=claims["sub"],
-        query=body.sql.strip(),
-        target_server_id=t.id if t else None,
-        database_name=body.databaseId,
-        label=(body.name or "").strip() or None,
-    )
+    try:
+        row = favorites.add(
+            principal_id=claims["sub"],
+            query=body.sql.strip(),
+            target_server_id=t.id if t else None,
+            database_name=body.databaseId,
+            label=(body.name or "").strip() or None,
+            default_schema=(body.defaultSchema or "").strip() or None,
+        )
+    except favorites.FavoritesFull as e:
+        raise deps._error(409, "saved_full", str(e))
     return mapping.saved_entry(row, _alias_of, _conn_state_resolver(claims["sub"]))
 
 
