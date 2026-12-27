@@ -16,6 +16,8 @@
 #   METRICS_DASHBOARD_BUCKET   the S3 bucket name (DevOps provisions)
 #   METRICS_DASHBOARD_KEY      object key (default: dba-metrics/index.html)
 #   AWS_REGION                 e.g. eu-central-1 (optional if instance metadata is reachable)
+#   METRICS_DASHBOARD_OUT      path of the HTML file (default: metrics_dashboard.html in
+#                              the repository). Set it when the repository is read-only.
 
 set -euo pipefail
 
@@ -24,7 +26,6 @@ set -euo pipefail
 # outside the standard layout.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="${REPO_DIR:-"$(cd "$SCRIPT_DIR/.." && pwd)"}"
-DASHBOARD_HTML="${REPO_DIR}/metrics_dashboard.html"
 
 # Bot DB connection + master.key path come from the standard env file.
 set -a
@@ -34,6 +35,9 @@ set +a
 
 : "${METRICS_DASHBOARD_BUCKET:?METRICS_DASHBOARD_BUCKET must be set (see /etc/queryhub/dashboard.env)}"
 METRICS_DASHBOARD_KEY="${METRICS_DASHBOARD_KEY:-dba-metrics/index.html}"
+# The build script reads the same variable, so the two agree on the file.
+export METRICS_DASHBOARD_OUT="${METRICS_DASHBOARD_OUT:-${REPO_DIR}/metrics_dashboard.html}"
+DASHBOARD_HTML="$METRICS_DASHBOARD_OUT"
 
 cd "$REPO_DIR"
 
