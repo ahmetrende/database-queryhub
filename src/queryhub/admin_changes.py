@@ -74,7 +74,7 @@ CLOSED_SETTINGS = frozenset({
     "web_auth_slack_enabled", "web_cookie_secure", "web_base_url",
     "web_employment_outage_until", "slack_own_ui_super_admin_only",
     "slack_own_ui_allowed_users", "service_door_enabled", "service_access_write",
-    "service_write_max_per_hour",
+    "service_write_max_per_hour", "service_dm_max_per_hour",
 })
 _CLOSED_WORDS = frozenset({"log", "logs", "logging", "audit", "emergency", "jr",
                            "token", "secret", "password", "key", "keys"})

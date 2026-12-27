@@ -10,6 +10,11 @@ Create a key (the key shows ONCE, on stdout):
     python3 scripts/service_key.py create --name access-bot \\
         --scopes access:read --actor <your principal id>
 
+A key with the dm:send scope needs its fixed recipients (Slack user ids):
+
+    python3 scripts/service_key.py create --name host-notify \\
+        --scopes dm:send --dm-to <user id>,<user id> --actor <your id>
+
 List the keys (no secret and no hash is shown):
 
     python3 scripts/service_key.py list
@@ -33,12 +38,15 @@ from queryhub import db, service_keys
 def _create(a) -> int:
     try:
         key, row = service_keys.create_key(
-            a.name, a.scopes.split(","), a.actor)
+            a.name, a.scopes.split(","), a.actor,
+            dm_recipients=a.dm_to.split(",") if a.dm_to else None)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(f"Created key {row['key_prefix']} for '{row['name']}' "
           f"with scopes {','.join(row['scopes'])}.", file=sys.stderr)
+    if row.get("dm_recipients"):
+        print(f"DM recipients: {','.join(row['dm_recipients'])}.", file=sys.stderr)
     print("Copy the key now. It does not show again.", file=sys.stderr)
     # Only the key goes to stdout, so `> file` keeps it out of the terminal.
     print(key)
@@ -55,8 +63,10 @@ def _list(_a) -> int:
                  if r["revoked_at"] else ("live" if r["enabled"] else "disabled"))
         used = (r["last_used_at"].isoformat(timespec="seconds")
                 if r["last_used_at"] else "never")
+        dm_to = (f"  dm to {','.join(r['dm_recipients'])}"
+                 if r.get("dm_recipients") else "")
         print(f"{r['key_prefix']}  {r['name']:<20} {','.join(r['scopes']):<26} "
-              f"{state:<28} last used {used}  created by {r['created_by']}")
+              f"{state:<28} last used {used}  created by {r['created_by']}{dm_to}")
     return 0
 
 
@@ -81,7 +91,9 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--name", required=True,
                    help="the service name: a-z, 0-9 and '-', 2 to 32 characters")
     c.add_argument("--scopes", default="access:read",
-                   help="comma list: access:read, access:write")
+                   help="comma list: access:read, access:write, dm:send")
+    c.add_argument("--dm-to", default=None,
+                   help="comma list of Slack user ids, needed with dm:send")
     c.add_argument("--actor", required=True,
                    help="your principal id, for the audit row")
     c.set_defaults(fn=_create)

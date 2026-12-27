@@ -60,7 +60,7 @@ _TYPES = {
     "security_override_ttl_minutes": "int",
     "ai_max_calls_per_hour": "int", "ai_timeout_sec": "int",
     "ai_schema_max_tables": "int", "people_sync_max_disable": "int",
-    "service_write_max_per_hour": "int",
+    "service_write_max_per_hour": "int", "service_dm_max_per_hour": "int",
     "super_admin_timeout_max_sec": "int",
     # str
     "auto_approve_feed_channel": "str", "bot_display_icon": "str",
@@ -150,7 +150,8 @@ _GROUPS = [
     ("people", "People sync", ["people_sync_enabled", "people_sync_max_disable"]),
     # The service door /api/service/v1 (docs/AUTH.md section 10).
     ("service", "Service door", ["service_door_enabled", "service_access_write",
-                                 "service_write_max_per_hour"]),
+                                 "service_write_max_per_hour",
+                                 "service_dm_max_per_hour"]),
     ("system", "System", ["log_level"]),
 ]
 
@@ -244,6 +245,7 @@ _RANGES = {
     "ai_schema_max_tables": (0, 300),
     # The same bounds as service_writes.max_per_hour() reads.
     "service_write_max_per_hour": service_writes.MAX_PER_HOUR_RANGE,
+    "service_dm_max_per_hour": (1, 1000),
 }
 
 

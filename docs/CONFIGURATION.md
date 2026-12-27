@@ -157,6 +157,7 @@ needs no restart.
 | `service_door_enabled` | `off` | The switch. `on` = the door accepts calls with a valid service key. `off` = each call gets 403 `service_door_closed`. An unknown value reads as `off`. |
 | `service_access_write` | `off` | The writes. `off` = 403 `service_write_disabled`. `shadow` = check and plan, change nothing. `staging` = change access on staging connections only. `on` = change access. An unknown value reads as `off`. AUTH.md §10.7. |
 | `service_write_max_per_hour` | `20` | The write calls that one service can make in one hour, refused calls included, 1 to 1000. Above it: 429 `rate_limited`. Any other value reads as 20. |
+| `service_dm_max_per_hour` | `30` | The DMs that one service can send with `POST /dm` in one hour, 1 to 1000. Above it: 429 `rate_limited`. AUTH.md §10.10. |
 
 ## MCP door (Claude Code)
 

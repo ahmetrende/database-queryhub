@@ -69,6 +69,9 @@ def test_every_route_has_exactly_one_service_gate(path, methods, route):
     # access:read would let a read-only key write.
     if methods == ["GET"]:
         assert scopes == ["access:read"], f"{path}: {scopes}"
+    elif path == "/api/service/v1/dm":
+        # A DM changes no access, so a write key does not send one.
+        assert scopes == ["dm:send"], f"{methods} {path}: {scopes}"
     else:
         assert scopes == ["access:write"], f"{methods} {path}: {scopes}"
 

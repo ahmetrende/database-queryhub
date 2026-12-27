@@ -1303,7 +1303,9 @@ One row per service key (migration 227). The columns:
   have two live keys during a rotation.
 - `key_prefix` (unique, 8 hex characters) and `key_sha256`. The key itself is
   not stored.
-- `scopes`: `access:read`, `access:write`
+- `scopes`: `access:read`, `access:write`, `dm:send`
+- `dm_recipients`: the Slack user ids that a `dm:send` key can DM, 1 to 10
+  (migration 248). Empty for a key without `dm:send`.
 - `enabled`, `created_by`, `created_at`, `last_used_at`
 - `revoked_at`, `revoked_by`: a revoked key stays for the audit trail.
 

@@ -11,6 +11,9 @@ One row is one key (migration 227). A service can have two live keys, so that
 the operator can rotate a key with no gap: create the new key, move the service
 to it, then revoke the old key. `create_key` refuses a third live key.
 
+A key with the scope `dm:send` also holds `dm_recipients` (migration 248): the
+Slack user ids that the key can DM. The list is fixed when the key is created.
+
 A service key is never a person. The audit actor of a service call is
 `svc:<name>`, and no grant, team or admin row can name that id.
 """
@@ -28,8 +31,14 @@ from . import audit, db
 log = logging.getLogger(__name__)
 
 #: The scopes a key can hold. `access:read` reads access. `access:write`
-#: is for the write routes, which come in a later release.
-SCOPES = ("access:read", "access:write")
+#: changes access. `dm:send` sends a DM to the recipients of the key.
+SCOPES = ("access:read", "access:write", "dm:send")
+
+DM_SCOPE = "dm:send"
+#: The most recipients that one `dm:send` key can have.
+MAX_DM_RECIPIENTS = 10
+# A Slack user id.
+_RECIPIENT_RE = re.compile(r"^[UW][A-Z0-9]{6,20}$")
 
 #: The most live (not revoked) keys that one service name can have.
 MAX_LIVE_KEYS = 2
@@ -58,6 +67,7 @@ class ServicePrincipal:
     name: str
     key_prefix: str
     scopes: frozenset[str]
+    dm_recipients: tuple[str, ...] = ()
 
     @property
     def actor_id(self) -> str:
@@ -93,7 +103,7 @@ def authenticate(raw: str | None) -> ServicePrincipal | None:
     if not m:
         return None
     row = db.fetch_one(
-        "SELECT id, name, key_prefix, key_sha256, scopes, "
+        "SELECT id, name, key_prefix, key_sha256, scopes, dm_recipients, "
         "       (last_used_at IS NULL OR last_used_at < NOW() - "
         "        make_interval(secs => %s)) AS stale "
         "  FROM service_principal "
@@ -114,7 +124,8 @@ def authenticate(raw: str | None) -> ServicePrincipal | None:
                         exc_info=True)
     return ServicePrincipal(id=int(row["id"]), name=row["name"],
                             key_prefix=row["key_prefix"],
-                            scopes=frozenset(row.get("scopes") or ()))
+                            scopes=frozenset(row.get("scopes") or ()),
+                            dm_recipients=tuple(row.get("dm_recipients") or ()))
 
 
 def check_scopes(scopes: list[str] | tuple[str, ...]) -> list[str]:
@@ -129,12 +140,32 @@ def check_scopes(scopes: list[str] | tuple[str, ...]) -> list[str]:
     return [s for s in SCOPES if s in want]
 
 
-def create_key(name: str, scopes: list[str], created_by: str) -> tuple[str, dict]:
+def _check_recipients(scopes: list[str], recipients: list[str] | None) -> list[str]:
+    """The DM recipients in the given order, or ValueError."""
+    want = [r.strip() for r in recipients or [] if r and r.strip()]
+    if DM_SCOPE not in scopes:
+        if want:
+            raise ValueError(f"Give DM recipients only with the {DM_SCOPE} scope.")
+        return []
+    if not want:
+        raise ValueError(f"The {DM_SCOPE} scope needs at least one DM recipient.")
+    if len(want) > MAX_DM_RECIPIENTS:
+        raise ValueError(f"Give at most {MAX_DM_RECIPIENTS} DM recipients.")
+    bad = [r for r in want if not _RECIPIENT_RE.fullmatch(r)]
+    if bad:
+        raise ValueError(f"Not a Slack user id: {bad[0]}.")
+    if len(set(want)) != len(want):
+        raise ValueError("Give each DM recipient once.")
+    return want
+
+
+def create_key(name: str, scopes: list[str], created_by: str,
+               dm_recipients: list[str] | None = None) -> tuple[str, dict]:
     """Create a key for `name`. Returns (key, row without the hash).
 
     The key is in the return value only. Show it once and do not log it.
-    ValueError for a bad name, a bad scope, an empty `created_by` or a third
-    live key. The row and its audit row commit together.
+    ValueError for a bad name, a bad scope, bad DM recipients, an empty
+    `created_by` or a third live key. The row and its audit row commit together.
     """
     if not NAME_RE.match(name or ""):
         raise ValueError("The name must be 2 to 32 characters: a-z, 0-9 and '-', "
@@ -142,6 +173,7 @@ def create_key(name: str, scopes: list[str], created_by: str) -> tuple[str, dict
     ordered = check_scopes(scopes)
     if not (created_by or "").strip():
         raise ValueError("Give your principal id for the audit row.")
+    recipients = _check_recipients(ordered, dm_recipients)
     with db.transaction() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_ID,))
         cur.execute("SELECT count(*) AS n FROM service_principal "
@@ -161,17 +193,17 @@ def create_key(name: str, scopes: list[str], created_by: str) -> tuple[str, dict
             raise RuntimeError("could not find a free key prefix")
         cur.execute(
             "INSERT INTO service_principal "
-            "  (name, key_prefix, key_sha256, scopes, created_by) "
-            "VALUES (%s, %s, %s, %s, %s) "
+            "  (name, key_prefix, key_sha256, scopes, created_by, dm_recipients) "
+            "VALUES (%s, %s, %s, %s, %s, %s) "
             "RETURNING id, name, key_prefix, scopes, enabled, created_by, "
-            "          created_at",
-            (name, prefix, digest, ordered, created_by.strip()))
+            "          created_at, dm_recipients",
+            (name, prefix, digest, ordered, created_by.strip(), recipients))
         row = dict(cur.fetchone())
         audit.log_in(cur, None, created_by.strip(), created_by.strip(),
                      "service_key_created",
                      {"service": name, "service_principal_id": row["id"],
                       "key_prefix": prefix, "scopes": ordered,
-                      "live_keys": live + 1})
+                      "dm_recipients": recipients, "live_keys": live + 1})
     return key, row
 
 
@@ -204,6 +236,6 @@ def list_keys() -> list[dict]:
     """Every key, live keys first. The hash is not in the rows."""
     return db.fetch_all(
         "SELECT id, name, key_prefix, scopes, enabled, created_by, created_at, "
-        "       last_used_at, revoked_at, revoked_by "
+        "       last_used_at, revoked_at, revoked_by, dm_recipients "
         "  FROM service_principal "
         " ORDER BY (revoked_at IS NOT NULL), name, created_at")

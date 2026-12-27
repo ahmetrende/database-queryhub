@@ -67,6 +67,12 @@ INFORMATIONAL = frozenset({
     # changes, and the refusal must be recorded although its transaction
     # rolled back.
     "service_write_refused",
+    # A DM that the service door did not send: a refused recipient or the
+    # hourly limit, and then a Slack failure (routes_service). The rows record
+    # the attempt. Nothing changes. The reservation row `service_dm` itself
+    # goes through `log_in`.
+    "service_dm_refused",
+    "service_dm_failed",
     # A write passed the employment gate with no Slack answer, while the
     # operator had declared a Slack outage (deps.outage_pass_for_write). The
     # row comes before the submit and changes nothing. No row means no pass.
