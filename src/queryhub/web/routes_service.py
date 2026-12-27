@@ -18,12 +18,17 @@ Rules of this router:
    audit row for each refusal and the approver DM. `service_writes` holds the
    rules. The writes cover a person's grants and auto-approve rules, team
    membership, and a new person.
+5. The DM route (`dm:send`) has its own small flow. A key sends only to its
+   own recipients, with an hourly limit per service name. The audit row holds
+   the hash of the text, not the text.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -41,9 +46,12 @@ from .. import (
     db,
     db_scope,
     grants,
+    local_users,
     service_writes,
+    slack_client,
     targets,
 )
+from .. import config as cfg
 from ..service_keys import ServicePrincipal
 from ..service_writes import Refused
 from . import deps, mapping, request_id, routes_admin
@@ -1275,3 +1283,171 @@ def service_add_person(request: Request,
     """Add a person that QueryHub does not have, with optional teams.
     Section 4.7."""
     return _run(request, svc, raw, _build_person_create)
+
+
+# ---- a DM (dm:send) -------------------------------------------------------------
+#
+# Not a change of access, so no `_run`, Idempotency-Key or common fields.
+
+DM = "dm:send"
+DM_TEXT_MAX = 3000
+_DM_USERNAME_MAX = 40
+_DM_FIELDS = frozenset({"text", "to", "username", "iconEmoji"})
+_DM_ICON_RE = re.compile(r":[a-z0-9_+-]{1,50}:")
+
+
+def _no_control(value: str) -> bool:
+    """False for a control character or half of a surrogate pair."""
+    return not any(unicodedata.category(c) in ("Cc", "Cs") for c in value)
+
+
+def _dm_fields(svc: ServicePrincipal, raw: bytes) -> dict:
+    """The checked body of a DM call: to, text, username, icon_emoji."""
+    body = _parse(raw)
+    if body is _BAD_JSON:
+        raise _bad("The body is not valid JSON.")
+    if not isinstance(body, dict):
+        raise _bad("The body must be a JSON object.")
+    unknown = sorted(set(body) - _DM_FIELDS)
+    if unknown:
+        raise _bad(f"Unknown field: {unknown[0]}.")
+    text = _text(body, "text", DM_TEXT_MAX)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise _bad("text is not valid Unicode.")
+    to = body.get("to")
+    if to is None:
+        if len(svc.dm_recipients) != 1:
+            raise _bad("to is required: the key has more than one recipient.")
+        to = svc.dm_recipients[0]
+    elif not isinstance(to, str) or not to or len(to) > 64 or not _no_control(to):
+        raise _bad("to must be a Slack user id.")
+    username = body.get("username")
+    if username is not None and (
+            not isinstance(username, str) or not username.strip()
+            or len(username) > _DM_USERNAME_MAX or not _no_control(username)):
+        raise _bad(f"username must be 1 to {_DM_USERNAME_MAX} characters, with "
+                   "no control characters.")
+    icon = body.get("iconEmoji")
+    if icon is not None and (not isinstance(icon, str)
+                             or not _DM_ICON_RE.fullmatch(icon)):
+        raise _bad("iconEmoji must be an emoji name such as :bell:.")
+    return {"to": to, "text": text, "username": username, "icon_emoji": icon}
+
+
+def _dm_details(svc: ServicePrincipal, request: Request, dm: dict) -> dict:
+    """The audit details of a DM. Never the text: it can carry a login link."""
+    return {**audit_details(svc, request, None), "to": dm["to"],
+            "text_chars": len(dm["text"]),
+            "text_sha256": hashlib.sha256(dm["text"].encode("utf-8")).hexdigest(),
+            "username": dm["username"], "icon_emoji": dm["icon_emoji"]}
+
+
+def _dm_refused(svc: ServicePrincipal, details: dict, code: str) -> None:
+    try:
+        audit.log(None, svc.actor_id, f"{svc.name} (service)",
+                  "service_dm_refused", {**details, "code": code})
+    except Exception:
+        log.exception("could not write the service_dm_refused row")
+
+
+def _dm_failed(svc: ServicePrincipal, details: dict, error: str) -> None:
+    try:
+        audit.log(None, svc.actor_id, f"{svc.name} (service)",
+                  "service_dm_failed", {**details, "error": error})
+    except Exception:
+        log.exception("could not write the service_dm_failed row")
+
+
+def _dm_reserve(svc: ServicePrincipal, details: dict, limit: int) -> int | None:
+    """Write the `service_dm` row, unless the service is at its limit. Returns
+    the count before this row, or None at the limit.
+
+    The row comes before the send. So the limit counts attempts, and it holds
+    when two calls race. The lock and the count use the service name, because
+    two live keys of one service share the limit."""
+    with db.transaction() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    (f"service-dm:{svc.name}",))
+        cur.execute(
+            "SELECT count(*) AS n FROM audit_log "
+            " WHERE actor_slack_id = %s AND action = 'service_dm' "
+            "   AND created_at > NOW() - interval '1 hour'", (svc.actor_id,))
+        count = int(cur.fetchone()["n"])
+        if count >= limit:
+            return None
+        audit.log_in(cur, None, svc.actor_id, f"{svc.name} (service)",
+                     "service_dm", details)
+    return count
+
+
+def _dm_send(dm: dict) -> None:
+    # A recipient of a key is a Slack user id: service_keys checks it when the
+    # key is created. The check is here too, because a local account has no
+    # Slack user and Slack answers user_not_found for it.
+    if not local_users.has_slack(dm["to"]):
+        raise ValueError("the recipient has no Slack user")
+    client = slack_client.make(token=cfg.ENV.slack_bot_token, timeout=10)
+    opened = client.conversations_open(users=dm["to"])
+    extra = {k: dm[k] for k in ("username", "icon_emoji") if dm[k] is not None}
+    client.chat_postMessage(channel=opened["channel"]["id"], text=dm["text"],
+                            unfurl_links=False, **extra)
+
+
+@router.post("/dm")
+def service_send_dm(request: Request,
+                    svc: ServicePrincipal = Depends(require_service(DM)),
+                    raw: bytes = Depends(_raw_body)):
+    """Send a Slack DM to one of the fixed recipients of the key."""
+    try:
+        dm = _dm_fields(svc, raw)
+    except Refused as e:
+        raise _http(e) from e
+    details = _dm_details(svc, request, dm)
+    if dm["to"] not in svc.dm_recipients:
+        _dm_refused(svc, details, "recipient_not_allowed")
+        raise deps._error(403, "recipient_not_allowed",
+                          "Refused: this key cannot DM that user. Use a recipient "
+                          "of the key.")
+    if not getattr(cfg.ENV, "slack_enabled", True):
+        raise deps._error(503, "slack_unavailable",
+                          "Refused: Slack is off on this QueryHub. Use another "
+                          "way to send the message.")
+    limit = cfg.get_int("service_dm_max_per_hour", 30)
+    count = _dm_reserve(svc, details, limit)
+    if count is None:
+        _dm_refused(svc, details, "rate_limited")
+        # Not an HTTPException: the app's handler drops its headers.
+        return JSONResponse(
+            status_code=429, headers={"Retry-After": "3600"},
+            content={"error": {
+                "code": "rate_limited",
+                "message": "Refused: this service sent too many DMs in the last "
+                           "hour. Try again later."}})
+
+    try:
+        from slack_sdk.errors import SlackApiError
+    except ImportError:  # the no-Slack profile
+        class SlackApiError(Exception):  # type: ignore[no-redef]
+            pass
+
+    # No traceback and no exception text in a log line: either can hold the
+    # token or the message.
+    try:
+        _dm_send(dm)
+    except SlackApiError as e:
+        slack_code = str(e.response.get("error") or "unknown_error")
+        _dm_failed(svc, details, slack_code)
+        log.warning("service DM by %s refused by Slack: %s", svc.actor_id, slack_code)
+        raise deps._error(502, "slack_refused",
+                          f"Slack refused the message: {slack_code}. Check the "
+                          "recipient.") from None
+    except Exception as e:
+        _dm_failed(svc, details, type(e).__name__)
+        log.warning("service DM by %s not sent: %s", svc.actor_id, type(e).__name__)
+        raise deps._error(503, "slack_unavailable",
+                          "Slack did not take the message. Try again later.") from None
+    log.info("service DM sent by %s to %s", svc.actor_id, dm["to"])
+    return {"sent": True, "to": dm["to"],
+            "remainingThisHour": max(limit - count - 1, 0)}

@@ -11,6 +11,10 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Upgrading
 
+- **Apply migration 248 before you restart.** It adds `dm_recipients` to
+  `service_principal`, the `dm:send` scope and the setting
+  `service_dm_max_per_hour` (30). Without it, the service door cannot read a key.
+  Restart `queryhub-web`.
 - **Run the `pip install` of your host install again.** The lower bounds of
   `cryptography`, `sqlparse`, `PyJWT`, `certifi`, `urllib3` and
   `opentelemetry-api` are now the first versions with no open advisory. A host
@@ -426,6 +430,10 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Added
 
+- **A host script can send a Slack DM with a service key.** `POST /api/service/v1/dm`
+  takes a key with the new `dm:send` scope, so the script does not need the bot
+  token. The key can DM only the recipients that the operator binds to it. See
+  `docs/AUTH.md`, section 10.10.
 - **The metrics dashboard job can write its file outside the repository.** Set
   `METRICS_DASHBOARD_OUT` to the path of the HTML file. With no value, the file goes
   in the repository folder, as before. Use it when the job runs as a service user that

@@ -751,9 +751,9 @@ it, and the writes stay off until an operator turns them on (section 10.7).
   no gap.
 - A scope says what a key may do: `access:read` reads access. `access:write`
   changes grants, auto-approve rules and team membership, and adds people
-  (section 10.5). The scopes of a key do
-  not change. To add `access:write`, create a key with
-  `--scopes access:read,access:write` and revoke the old key.
+  (section 10.5). `dm:send` sends a DM to the fixed recipients of the key
+  (section 10.10). The scopes of a key do not change. To add `access:write`,
+  create a key with `--scopes access:read,access:write` and revoke the old key.
 
 The operator manages keys on the host. There is no web screen for keys.
 
@@ -1027,6 +1027,57 @@ The audit actor is `svc:<name>`, and the actor name is
 `<Service> (for <approver name>)`. Besides the fields of section 10.4, the
 details carry `on_behalf_of_name`, `request_ref`, `idempotency_key` and
 `reason`.
+
+### 10.10 The DM route (`dm:send`)
+
+`POST /dm` sends a Slack DM. A script on a host uses it, so the script does not
+need the bot token. A key can DM only the recipients that the operator binds to
+it. A stolen key cannot DM another person.
+
+Create the key on the host:
+
+```bash
+python3 scripts/service_key.py create --name <service> \
+  --scopes dm:send --dm-to <user id>,<user id> --actor <your principal id>
+```
+
+A `dm:send` key has 1 to 10 recipients (Slack user ids). The list does not
+change. To change it, create a new key and revoke the old key.
+
+The body is a JSON object:
+
+| Field | Rule |
+|---|---|
+| `text` | Required. 1 to 3000 characters after trim. |
+| `to` | Optional with one recipient. Required with more than one. |
+| `username` | Optional. 1 to 40 characters, no control characters. |
+| `iconEmoji` | Optional. An emoji name such as `:bell:`. |
+
+The route needs no `Idempotency-Key`. After the gate (section 10.2), the first
+check that refuses ends the call:
+
+1. A bad body or an unknown field: 400 `bad_request`. No audit row.
+2. `to` is not a recipient of the key: 403 `recipient_not_allowed`.
+3. Slack is off on this QueryHub: 503 `slack_unavailable`. No audit row.
+4. The service sent `service_dm_max_per_hour` DMs in the last hour: 429
+   `rate_limited`, with `Retry-After: 3600`. Two keys of one service share the
+   limit.
+5. QueryHub writes the `service_dm` audit row, then sends. So the limit counts
+   attempts.
+6. Slack refuses the message: 502 `slack_refused`, with the Slack error code.
+   Slack does not answer: 503 `slack_unavailable`.
+
+Success is 200 with `{"sent": true, "to": "<id>", "remainingThisHour": <n>}`.
+
+| Audit action | When |
+|---|---|
+| `service_dm` | Before each send. |
+| `service_dm_refused` | A refused recipient or the limit. |
+| `service_dm_failed` | The send fails. |
+
+Each row has the fields of section 10.4, `to`, `text_chars`, `text_sha256`,
+`username` and `icon_emoji`. No row holds the text, because a DM can carry a
+one-time login link.
 
 ---
 

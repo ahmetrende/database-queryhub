@@ -916,7 +916,7 @@ def test_the_two_settings_are_on_the_service_door_card():
     assert ca._TYPES["service_write_max_per_hour"] == "int"
     [keys] = [k for gid, _, k in ca._GROUPS if gid == "service"]
     assert keys == ["service_door_enabled", "service_access_write",
-                    "service_write_max_per_hour"]
+                    "service_write_max_per_hour", "service_dm_max_per_hour"]
 
 
 @pytest.mark.parametrize("raw,saved", [
