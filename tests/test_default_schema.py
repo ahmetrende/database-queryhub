@@ -54,13 +54,13 @@ def test_a_bad_name_is_refused_on_postgres():
 def test_the_executor_path_is_unchanged_without_a_schema():
     assert executor.search_path_for("ro") == "pg_catalog, public"
     assert executor.search_path_for("rw", None) == "pg_catalog, public"
-    assert executor.search_path_for("ddl", "") == "public, pg_catalog"
+    assert executor.search_path_for("ddl", "") == "public"
 
 
 def test_the_executor_path_with_a_schema():
     assert executor.search_path_for("ro", "app") == 'pg_catalog, "app", public'
     assert executor.search_path_for("rw", "app") == 'pg_catalog, "app", public'
-    assert executor.search_path_for("ddl", "app") == '"app", public, pg_catalog'
+    assert executor.search_path_for("ddl", "app") == '"app", public'
 
 
 def test_the_executor_refuses_a_bad_schema():

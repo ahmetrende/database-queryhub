@@ -1010,16 +1010,22 @@ def search_path_for(mode: str, default_schema: str | None = None) -> str:
     See the comment where _run sets it for the order. A default schema goes
     after pg_catalog for ro/rw (built-ins still win, CVE-2018-1058), and
     first for ddl, because an unqualified CREATE lands in the first schema.
-    Without a default schema the value is the same as it always was."""
+
+    The ddl path does not name pg_catalog. PostgreSQL then searches pg_catalog
+    before the path, so a built-in still wins, and CREATE still lands in the
+    first schema of the path. With `public, pg_catalog` a function in public
+    with the name and arguments of a built-in ran in place of the built-in.
+    Do not add pg_temp: at the end of the path it would put a table in public
+    before a temporary table with the same name."""
     if not default_schema:
-        path = ("public, pg_catalog" if mode == "ddl"
+        path = ("public" if mode == "ddl"
                 else "pg_catalog, public")
         return path
     if not query_safety.valid_default_schema(default_schema):
         raise ValueError("default schema is not one plain schema name")
     quoted = query_safety.quote_schema(default_schema)
     if mode == "ddl":
-        return f"{quoted}, public, pg_catalog"
+        return f"{quoted}, public"
     return f"pg_catalog, {quoted}, public"
 
 
@@ -1608,13 +1614,9 @@ def _run(request: dict, client: WebClient) -> None:
                         # PostgreSQL picks the creation target. Nobody hit it because no
                         # DDL had ever run through this pipeline.
                         #
-                        # So for the ddl tier the writable schema leads. The exposure that
-                        # buys back is narrow and bounded: shadowing would have to affect
-                        # the DDL statement's own text, which is what the operator wrote
-                        # and — for anything destructive — confirmed by hand. Read and
-                        # write queries, where the bot runs someone else's SQL and a
-                        # shadowed operator could change what it means, keep the strict
-                        # order.
+                        # So the ddl path does not name pg_catalog at all. The server
+                        # then searches pg_catalog first by itself, and CREATE lands in
+                        # the first schema of the path. See search_path_for.
                         #
                         # A tab session set its path when it opened, and a SET
                         # search_path of the person stays. A default schema
