@@ -1713,6 +1713,21 @@ sudo systemctl start dba-metrics-publish.service
 sudo journalctl -u dba-metrics-publish.service -n 30 --no-pager
 ```
 
+### Run the job as a service user
+
+The job writes the HTML file before it uploads the file. By default the file
+goes in the repository folder. A service user that reads the repository
+through a read-only mount cannot write there. Set `METRICS_DASHBOARD_OUT` to a
+path that the user can write:
+
+```ini
+[Service]
+StateDirectory=queryhub
+Environment=METRICS_DASHBOARD_OUT=/var/lib/queryhub/metrics_dashboard.html
+```
+
+The build script and the publish script read the same variable.
+
 ### Operations
 
 ```bash

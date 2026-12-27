@@ -421,6 +421,10 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Added
 
+- **The metrics dashboard job can write its file outside the repository.** Set
+  `METRICS_DASHBOARD_OUT` to the path of the HTML file. With no value, the file goes
+  in the repository folder, as before. Use it when the job runs as a service user that
+  reads the repository through a read-only mount. See `docs/OPERATIONS.md`, section 23.
 - **A service can read the longest end that it can ask for.** `GET /api/service/v1/connections`
   also returns `limits`: `grantMaxDays` and `autoApproveMaxDays`. The numbers come from
   `access_grant_default_days` and `auto_approve_max_days`. The other fields do not change.

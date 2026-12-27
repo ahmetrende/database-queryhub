@@ -15,6 +15,7 @@ filter feedback with no round-trip.
 """
 
 import base64
+import os
 import re
 import sys
 import json
@@ -34,6 +35,18 @@ from queryhub import db, metrics_defs  # noqa: E402
 
 REPO_DIR = Path(__file__).resolve().parent.parent
 OUT_HTML = REPO_DIR / "metrics_dashboard.html"
+
+
+def out_path() -> Path:
+    """The file that the build writes.
+
+    METRICS_DASHBOARD_OUT gives the path. With no value, the file goes in the
+    repository folder. A service user that reads the repository through a
+    read-only mount sets the variable to a folder that it can write.
+    """
+    raw = (os.environ.get("METRICS_DASHBOARD_OUT") or "").strip()
+    return Path(raw) if raw else OUT_HTML
+
 
 # The admin panel's typeface. Its @font-face rules are read from the web app's
 # own stylesheet and inlined as base64, so the published page needs no font
@@ -2206,8 +2219,9 @@ def render(payload: dict) -> str:
 def main() -> int:
     payload = fetch_payload()
     html = render(payload)
-    OUT_HTML.write_text(html, encoding="utf-8")
-    print(f"wrote {OUT_HTML} "
+    out = out_path()
+    out.write_text(html, encoding="utf-8")
+    print(f"wrote {out} "
           f"({len(html.encode('utf-8'))} bytes, "
           f"{len(payload['rows'])} requests, "
           f"{len(CHART_SPECS)} charts)")
