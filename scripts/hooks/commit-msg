@@ -23,22 +23,26 @@ VENV="$REPO/.venv/bin/python3"
 [ -x "$VENV" ] || VENV=python3
 
 # The scanner reads the denylist from the bot DB. Two places can hold the
-# connection, in this order:
-#   1. the maintainer's env file, when this account can read it.
-#   2. a contributor's own credentials file (their own read-only DB role).
-#      It wins when it exists.
+# connection. The hook loads one of them, never both:
+#   1. the denylist credentials file (a read-only DB role). A contributor has
+#      one, and a maintainer can have one too. When it is readable, the hook
+#      loads only this file. The scan then never opens the bot's own
+#      environment or its key.
+#   2. the maintainer's env file, when there is no denylist file and this
+#      account can read it.
 # Absent both (a fresh clone, CI), the scan fails closed and says so.
 CONTRIB_ENV="${QH_DENYLIST_ENV:-${XDG_CONFIG_HOME:-$HOME/.config}/queryhub/denylist.env}"
 set -a
-# shellcheck disable=SC1091
-[ -r /etc/queryhub/env ] && . /etc/queryhub/env
 if [ -r "$CONTRIB_ENV" ]; then
   # shellcheck disable=SC1090
   . "$CONTRIB_ENV"
-  # The bot's encrypted store is not readable for a contributor, and the
-  # explicit password makes it unnecessary. A path that does not exist makes
-  # the config loader skip the store instead of stopping on a permission error.
+  # The bot's encrypted store is not needed: the file holds the password. A
+  # path that does not exist makes the config loader skip the store instead of
+  # stopping on a permission error.
   export SECRETS_ENC_PATH=/nonexistent/queryhub/no-secrets.enc
+elif [ -r /etc/queryhub/env ]; then
+  # shellcheck disable=SC1091
+  . /etc/queryhub/env
 fi
 set +a
 

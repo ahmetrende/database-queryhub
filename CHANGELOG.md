@@ -84,6 +84,11 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Changed
 
+- **The commit, push and pull request scans load one connection source.** With a
+  denylist credentials file (`~/.config/queryhub/denylist.env`, a read-only DB role),
+  `scripts/hooks/commit-msg`, `scripts/hooks/pre-push` and `scripts/check_pr.sh` load
+  only that file. They do not load the maintainer's env file then, so a scan does not
+  open the bot's environment. With no denylist file, nothing changes.
 - **The notice of a run with no approval says "executed".** The finished message reads
   `Request 9 executed with no approval`. Before, it said `ran with no approval`. The request
   card already says `executed`.
