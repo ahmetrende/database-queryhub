@@ -846,6 +846,9 @@ def shutdown() -> None:
 #: The DMs of one service go in one thread for this long. A night with fifty
 #: applies is then one message for each super-admin, not fifty.
 _THREAD_SEC = 3600
+#: The sender name of these DMs. With the name of the bot, a reader takes the DM
+#: for a request in QueryHub.
+_SENDER = "opsql"
 _DM_SQL_CHARS = 1500
 # (service, user) -> (channel, ts of the first DM, when). Read by one worker.
 _threads: dict[tuple[str, str], tuple[str, str, float]] = {}
@@ -864,7 +867,7 @@ def _start_text(svc: ServicePrincipal, claim: Claim, details: dict) -> str:
         sql = sql[:_DM_SQL_CHARS] + "\n..."
     who = (details.get("claimed") or {}).get("os_user")
     by = f"{svc.name}, for {who} (not verified)" if who else svc.name
-    return (f"SQL run {claim.run_id} started on *{_plain(str(details.get('connection')))}* / "
+    return (f"opsql run {claim.run_id} started on *{_plain(str(details.get('connection')))}* / "
             f"{_plain(str(details.get('database')))} by {_plain(by)}\n"
             f"```{_plain(sql)}```")
 
@@ -874,7 +877,7 @@ def _end_text(run_id: int, status: str, result: dict) -> str:
             UNKNOWN: "ended with an unknown result"}[status]
     took = f" after {result['seconds']} s" if "seconds" in result else ""
     said = f"\n{_plain(result['error'])}" if result.get("error") else ""
-    return f"SQL run {run_id} {head}{took}.{said}"
+    return f"opsql run {run_id} {head}{took}.{said}"
 
 
 def _dm(service: str, run_id: int, text: str) -> None:
@@ -894,10 +897,11 @@ def _dm(service: str, run_id: int, text: str) -> None:
             channel, ts, at = _threads.get((service, user), ("", "", 0.0))
             if not ts or time.monotonic() - at > _THREAD_SEC:
                 channel = client.conversations_open(users=user)["channel"]["id"]
-                sent = client.chat_postMessage(channel=channel, text=text)
+                sent = client.chat_postMessage(channel=channel, username=_SENDER, text=text)
                 _threads[(service, user)] = (channel, sent["ts"], time.monotonic())
             else:
-                client.chat_postMessage(channel=channel, thread_ts=ts, text=text)
+                client.chat_postMessage(channel=channel, thread_ts=ts,
+                                        username=_SENDER, text=text)
         except Exception as e:  # noqa: BLE001 -- the text can hold SQL: no traceback
             log.warning("service SQL run %s: DM to %s failed (%s)", run_id, user,
                         type(e).__name__)
