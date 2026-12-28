@@ -440,6 +440,9 @@ frontend and the endpoints it calls are explicitly outside it.
   `GET /api/service/v1/sql/runs/{id}` shows its state. Each apply sends a DM to every
   super-admin. `/readyz` shows `serviceSqlRunning` while an apply runs. See
   `docs/AUTH.md`, section 10.11.
+- **A service can read which team owns a connection.** `GET /api/service/v1/connections`
+  also returns `ownerTeam` and `databaseOwners` for each connection. An alarm tool can
+  then call the team that owns the server. The other fields do not change.
 - **A host tool can try an SQL change with a service key.** `POST /api/service/v1/sql/try`
   runs the SQL as the admin role of a PostgreSQL connection, returns the effect and rolls
   it back. The tool needs no database password. The key has the new scope `sql:write`,

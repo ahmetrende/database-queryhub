@@ -28,7 +28,7 @@ change, call `reconcile` for the target so the lead-approver rows follow.
 """
 from __future__ import annotations
 
-from . import owner_approvers
+from . import db, owner_approvers
 
 # The advisory lock class for ownership writes on one target. The triggers in
 # migrations/229_database_owners.sql take pg_advisory_xact_lock(728229, target).
@@ -343,4 +343,35 @@ def database_owners(cur, target_ids: list[int] | None = None) -> dict[int, list[
                      "displayName": r["display_name"],
                      "leads": list(r["leads"] or [])},
             "syncedFrom": r["source"]})
+    return out
+
+
+def owner_names() -> dict[int, dict]:
+    """Who owns each target, for a reader that needs only the team names:
+    {target_id: {"owner": team or None, "databases": [{"database", "team"}]}}.
+
+    A team is {"name", "displayName"}. No lead and no member is in the answer.
+    A target with no owner and no override is not in the map. A target that
+    still has two hand-made owners (from before migration 229) gives None: a
+    reader must not pick one of them."""
+    out: dict[int, dict] = {}
+    owners: dict[int, list[dict]] = {}
+    for r in db.fetch_all(
+            "SELECT o.target_id, o.database_name, t.name, t.display_name "
+            "  FROM (SELECT target_id, team_id, NULL::text AS database_name "
+            "          FROM target_team "
+            "        UNION ALL "
+            "        SELECT target_id, team_id, database_name "
+            "          FROM target_database_team) o "
+            "  JOIN team t ON t.id = o.team_id AND NOT t.is_deleted "
+            " ORDER BY o.target_id, o.database_name NULLS FIRST"):
+        entry = out.setdefault(r["target_id"], {"owner": None, "databases": []})
+        team = {"name": r["name"], "displayName": r["display_name"]}
+        if r["database_name"] is None:
+            owners.setdefault(r["target_id"], []).append(team)
+        else:
+            entry["databases"].append({"database": r["database_name"], "team": team})
+    for target_id, teams in owners.items():
+        if len(teams) == 1:
+            out[target_id]["owner"] = teams[0]
     return out

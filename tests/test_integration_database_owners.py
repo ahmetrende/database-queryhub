@@ -190,14 +190,11 @@ def _stage_two_owners(cur, t, tm):
         cur.execute("ALTER TABLE target_team ENABLE TRIGGER target_team_guard")
 
 
-def test_a_two_owner_target_from_before_keeps_its_rows(world):
-    """Rows written before the trigger stay. Here the trigger is skipped for
-    one insert, as the migration found three such targets live."""
-    t, tm = world["t"], world["tm"]
-    # ALTER TABLE needs the table owner. CI runs this suite a second time as
-    # a runtime login that does not own the table, so the rows are staged
-    # through the superuser in QH_TARGET_ADMIN_DSN when it is set. Without
-    # it, the control login is the superuser (the first CI pass, local runs).
+def _stage_as_table_owner(t, tm):
+    """ALTER TABLE needs the table owner. CI runs this suite a second time as
+    a runtime login that does not own the table, so the rows are staged
+    through the superuser in QH_TARGET_ADMIN_DSN when it is set. Without it,
+    the control login is the superuser (the first CI pass, local runs)."""
     dsn = os.environ.get("QH_TARGET_ADMIN_DSN")
     if dsn:
         with psycopg.connect(dsn, autocommit=True, connect_timeout=10) as conn:
@@ -205,6 +202,13 @@ def test_a_two_owner_target_from_before_keeps_its_rows(world):
     else:
         with db.transaction() as cur:
             _stage_two_owners(cur, t, tm)
+
+
+def test_a_two_owner_target_from_before_keeps_its_rows(world):
+    """Rows written before the trigger stay. Here the trigger is skipped for
+    one insert, as the migration found three such targets live."""
+    t, tm = world["t"], world["tm"]
+    _stage_as_table_owner(t, tm)
     # An update that keeps the target and the team still works.
     db.execute("UPDATE target_team SET source = 'it-sync-2' WHERE target_id = %s",
                (t["it-dbown-two"],))
@@ -236,6 +240,21 @@ def test_put_owner_then_an_override_splits_the_approvers(world):
     r = ra.admin_database_owner_remove("it-dbown-one", "it_kyc", CLAIMS)
     assert r["changed"]["approversRevoked"] == ["IT DbOwn Lead B"]
     assert _shape(t["it-dbown-one"]) == [("IT DbOwn Lead A", None, [])]
+
+
+def test_the_owner_names_that_a_service_reads(world):
+    """A team name and no lead. Two hand-made owners from before the
+    migration give no owner, because a reader must not pick one."""
+    t, tm = world["t"], world["tm"]
+    _owner(tm["it-dbown-alpha"])
+    _override("it_kyc", tm["it-dbown-beta"])
+    _stage_as_table_owner(t, tm)
+    got = ownership.owner_names()
+    assert got[t["it-dbown-one"]] == {
+        "owner": {"name": "it-dbown-alpha", "displayName": "IT DbOwn Alpha"},
+        "databases": [{"database": "it_kyc", "team": {
+            "name": "it-dbown-beta", "displayName": "IT DbOwn Beta"}}]}
+    assert got[t["it-dbown-two"]]["owner"] is None
 
 
 def test_the_same_owner_again_changes_nothing(world):

@@ -222,7 +222,7 @@ def test_a_service_key_on_an_admin_route_gets_401(world):
 
 
 def test_the_connection_list_hides_what_the_door_never_writes(world, monkeypatch):
-    from queryhub import db_scope, grants, targets
+    from queryhub import db_scope, grants, ownership, targets
     rows = [
         {"id": 1, "alias": "prod-orders", "engine": "postgres", "enabled": True,
          "super_admin_only": False, "replica_of": None, "deleted_at": None,
@@ -242,6 +242,10 @@ def test_the_connection_list_hides_what_the_door_never_writes(world, monkeypatch
     monkeypatch.setattr(grants, "control_plane_target_ids", lambda: {2})
     monkeypatch.setattr(db_scope, "catalog_databases_map",
                         lambda ids: {1: ["orders"]})
+    pod = {"name": "pod-1", "displayName": "POD 1 - BE"}
+    other = {"name": "pod-2", "displayName": "POD 2 - BE"}
+    monkeypatch.setattr(ownership, "owner_names", lambda: {
+        1: {"owner": pod, "databases": [{"database": "orders", "team": other}]}})
     r = world["client"].get("/api/service/v1/connections",
                             headers={"Authorization": f"Bearer {KEY}"})
     assert r.status_code == 200, r.text
@@ -252,7 +256,11 @@ def test_the_connection_list_hides_what_the_door_never_writes(world, monkeypatch
         "connectionId": "prod-orders", "name": "prod-orders",
         "engine": "postgres", "env": "production", "enabled": True,
         "superAdminOnly": False, "replicaOf": None, "grantable": True,
-        "databases": ["orders"]}
+        "databases": ["orders"], "ownerTeam": pod,
+        "databaseOwners": [{"database": "orders", "team": other}]}
+    # No owner row: null and an empty list, on a replica too.
+    assert got["prod-orders-ro"]["ownerTeam"] is None
+    assert got["prod-orders-ro"]["databaseOwners"] == []
     assert got["control"]["grantable"] is False
     assert got["test-core"]["grantable"] is False
     assert got["test-core"]["env"] == "staging"
@@ -268,7 +276,7 @@ def test_connections_names_the_limits_that_a_write_enforces(
     """The two numbers follow the settings, and the write routes refuse an end
     one day after them. A fixed number in the answer fails the second case."""
     from queryhub import config as cfg
-    from queryhub import db_scope, grants, targets
+    from queryhub import db_scope, grants, ownership, targets
     from queryhub.web import routes_service
     settings = {"access_grant_default_days": grant_days,
                 "auto_approve_max_days": rule_days}
@@ -278,6 +286,7 @@ def test_connections_names_the_limits_that_a_write_enforces(
     monkeypatch.setattr(targets, "list_admin_rows", list)
     monkeypatch.setattr(grants, "control_plane_target_ids", frozenset)
     monkeypatch.setattr(db_scope, "catalog_databases_map", lambda ids: {})
+    monkeypatch.setattr(ownership, "owner_names", dict)
     r = world["client"].get("/api/service/v1/connections",
                             headers={"Authorization": f"Bearer {KEY}"})
     assert r.status_code == 200, r.text

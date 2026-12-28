@@ -790,7 +790,7 @@ A service key on an `/api` route of a person gets 401. There,
 
 | Route | Answer | Audit |
 |---|---|---|
-| `GET /connections` | Each connection that is not deleted: alias, engine, `env`, `superAdminOnly`, `replicaOf`, `grantable`, databases. Also `limits`. No host, port or user name. | No |
+| `GET /connections` | Each connection that is not deleted: alias, engine, `env`, `superAdminOnly`, `replicaOf`, `grantable`, databases, `ownerTeam`, `databaseOwners`. Also `limits`. No host, port or user name. | No |
 | `GET /people/{principal}/effective-access` | The body of `GET /api/admin/people/{id}/effective-access`. | `effective_access_viewed` |
 | `GET /people/{principal}/grants` | The person's own grants, with `ended`. `databases: null` means every database. | No |
 | `GET /people/{principal}/auto-approve` | The person's own auto-approve rules. | No |
@@ -799,6 +799,9 @@ A service key on an `/api` route of a person gets 401. There,
 - `{principal}` is a Slack id or `local:<username>`. Another value gets 400.
 - `grantable` is false for the control-plane target, a super-admin-only target
   and a read replica. A true value does not promise a write.
+- `ownerTeam` is the team that owns the connection (`name`, `displayName`), or
+  null. `databaseOwners` lists the databases that another team owns. When a
+  replica has no owner, read the owner of its `replicaOf`.
 - `limits` has two numbers of days, counted from now. `grantMaxDays` is
   `access_grant_default_days`, and `autoApproveMaxDays` is
   `auto_approve_max_days`. A write with a later end gets 400 (§10.5).
@@ -1160,7 +1163,8 @@ at `serviceSqlRunning` in `/readyz` before a restart: it is absent when no apply
 No route stops an apply. Stop its process on the server. Its `application_name` is
 `queryhub:service-sql-apply`.
 
-Each apply sends a DM to every super-admin at its start and at its end. The DMs of one
+Each apply sends a DM to every super-admin at its start and at its end. The sender name
+is `opsql`, which needs the Slack scope `chat:write.customize`. The DMs of one
 hour go in one thread. The SQL runs also when Slack does not answer.
 
 One row of `service_sql_run` is one try. It keeps the statements encrypted for one

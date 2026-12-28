@@ -492,7 +492,7 @@ def test_readyz_shows_the_running_applies(world, monkeypatch):
 
 class _Slack:
     def __init__(self, fail=()):
-        self.posts, self.fail = [], fail
+        self.posts, self.senders, self.fail = [], [], fail
 
     def conversations_open(self, users):
         if users in self.fail:
@@ -501,6 +501,7 @@ class _Slack:
 
     def chat_postMessage(self, **kw):
         self.posts.append((kw["channel"], kw.get("thread_ts")))
+        self.senders.append(kw.get("username"))
         return {"ts": f"{len(self.posts)}.0"}
 
 
@@ -524,6 +525,7 @@ def test_the_dms_of_one_hour_go_in_one_thread(monkeypatch):
     service_sql._dm("opsql-host", 42, "three")
     assert slack.posts == [("D-U0TESTAAA1", None), ("D-U0TESTAAA1", "1.0"),
                            ("D-U0TESTAAA1", None)]
+    assert slack.senders == ["opsql"] * 3
 
 
 def test_the_dm_hides_a_password_and_slack_markup():
@@ -534,6 +536,8 @@ def test_the_dm_hides_a_password_and_slack_markup():
         {"connection": "test-app", "database": "app"})
     assert "pw-one" not in text and "<!channel>" not in text
     assert text.count("```") == 2
+    assert text.startswith("opsql run 41 started on *test-app* / app by opsql-host")
+    assert service_sql._end_text(41, "ok", {}).startswith("opsql run 41 ended")
 
 
 # ---- 7. the key and the settings -----------------------------------------------------------

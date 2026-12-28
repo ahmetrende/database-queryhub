@@ -47,6 +47,7 @@ from .. import (
     db_scope,
     grants,
     local_users,
+    ownership,
     service_writes,
     slack_client,
     targets,
@@ -119,13 +120,19 @@ def service_connections(svc: ServicePrincipal = Depends(require_service(READ))):
     `limits` has the most days that a grant and an auto-approve rule can last.
     The write routes check an end against the same two functions, so a service
     can name the limit before a person asks for a longer end.
+
+    `ownerTeam` owns the connection, and `databaseOwners` lists the databases
+    that another team owns. When a replica has no owner, read the owner of its
+    `replicaOf`.
     """
     rows = _connection_rows()
     control = grants.control_plane_target_ids()
     catalog = db_scope.catalog_databases_map([r["id"] for r in rows])
+    owners = ownership.owner_names()
     out = []
     for r in rows:
         replica = r.get("replica_of") is not None
+        owned = owners.get(r["id"]) or {}
         out.append({
             "connectionId": r["alias"],
             "name": r["alias"],
@@ -137,6 +144,8 @@ def service_connections(svc: ServicePrincipal = Depends(require_service(READ))):
             "grantable": not (r["id"] in control or r.get("super_admin_only")
                               or replica),
             "databases": catalog.get(r["id"], []),
+            "ownerTeam": owned.get("owner"),
+            "databaseOwners": owned.get("databases", []),
         })
     return {
         "connections": out,
