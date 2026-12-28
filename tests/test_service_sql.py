@@ -399,7 +399,7 @@ def test_an_apply_runs_the_text_of_the_row(on):
     claim, others = [p for s, p in on["sql"] if s.startswith("UPDATE")][:2]
     assert claim == (41,) and others == ([40],)
     assert service_sql.running_count() == 0 and service_sql._APPLY_SLOTS._value == 4
-    assert "for someone (not verified)" in on["dms"][0] and "permanent" in on["dms"][1]
+    assert on["dms"][0].startswith("Run 41 started on") and "is done" in on["dms"][1]
 
 
 def test_an_apply_with_no_open_try_is_refused(on):
@@ -442,7 +442,7 @@ def test_an_internal_error_ends_as_unknown(on):
     on["ends"] = KeyError("x")
     assert _apply(on).status_code == 202
     assert on["audit"][-1][2]["result"] == "unknown"
-    assert "unknown result" in on["dms"][-1]
+    assert "The result of run 41 is unknown" in on["dms"][-1]
     assert service_sql.running_count() == 0
 
 
@@ -529,15 +529,32 @@ def test_the_dms_of_one_hour_go_in_one_thread(monkeypatch):
 
 
 def test_the_dm_hides_a_password_and_slack_markup():
-    svc = service_keys.ServicePrincipal(1, "opsql-host", "1a2b3c4d", frozenset())
     text = service_sql._start_text(
-        svc, service_sql.Claim(41, ["ALTER ROLE r PASSWORD 'pw-one'",
-                                    "SELECT '<!channel> ``` '"], False),
+        service_sql.Claim(41, ["ALTER ROLE r PASSWORD 'pw-one'",
+                               "SELECT '<!channel> ``` '"], False),
         {"connection": "test-app", "database": "app"})
     assert "pw-one" not in text and "<!channel>" not in text
     assert text.count("```") == 2
-    assert text.startswith("opsql run 41 started on *test-app* / app by opsql-host")
-    assert service_sql._end_text(41, "ok", {}).startswith("opsql run 41 ended")
+
+
+def test_the_dm_is_short():
+    where = {"connection": "test-app", "database": "app", "claimed": {"os_user": "someone"}}
+
+    def start(*parts):
+        return service_sql._start_text(service_sql.Claim(41, list(parts), False), where)
+
+    assert start("SET LOCAL ROLE app_owner", "ALTER DATABASE app ALLOW_CONNECTIONS false") == (
+        "Run 41 started on *test-app* / app\n```ALTER DATABASE app ALLOW_CONNECTIONS false```")
+    # Only a plain role step is left out, and never the whole SQL.
+    assert "SET LOCAL ROLE app_owner" in start("SET LOCAL ROLE app_owner")
+    assert "work_mem" in start("SET LOCAL work_mem = '1GB'", "SELECT 1")
+    assert "SET ROLE other" in start("SET ROLE other", "SELECT 1")
+    end = service_sql._end_text
+    assert end(41, "ok", {"seconds": 0.1}) == ":white_check_mark: Run 41 is done."
+    assert end(41, "failed", {"error": "no <table>"}) == (
+        ":x: Run 41 failed.\nno &lt;table&gt;")
+    assert end(41, service_sql.UNKNOWN, {"error": "Check the server."}) == (
+        ":warning: The result of run 41 is unknown.\nCheck the server.")
 
 
 # ---- 7. the key and the settings -----------------------------------------------------------

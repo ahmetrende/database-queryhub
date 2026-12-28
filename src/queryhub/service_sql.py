@@ -643,7 +643,7 @@ def _apply(svc: ServicePrincipal, target: dict, database: str, claim: Claim,
     """The thread of one apply: the first DM, the SQL, the record, the last DM."""
     started = time.monotonic()
     try:
-        _dm_pool.submit(_dm, svc.name, claim.run_id, _start_text(svc, claim, details))
+        _dm_pool.submit(_dm, svc.name, claim.run_id, _start_text(claim, details))
         try:
             status, result = run_and_commit(target, database, claim.parts,
                                             claim.autocommit)
@@ -850,6 +850,8 @@ _THREAD_SEC = 3600
 #: for a request in QueryHub.
 _SENDER = "opsql"
 _DM_SQL_CHARS = 1500
+#: A role change is a step of the SQL and changes no data. The DM leaves it out.
+_ROLE_STEP = re.compile(r'^\s*SET\s+LOCAL\s+ROLE\s+("[^"]+"|\w+)\s*$', re.I)
 # (service, user) -> (channel, ts of the first DM, when). Read by one worker.
 _threads: dict[tuple[str, str], tuple[str, str, float]] = {}
 
@@ -861,23 +863,24 @@ def _plain(text: str) -> str:
     return text.replace("```", "` ` `")
 
 
-def _start_text(svc: ServicePrincipal, claim: Claim, details: dict) -> str:
-    sql = ";\n".join(_mask(p) for p in claim.parts)
+def _start_text(claim: Claim, details: dict) -> str:
+    """The server, the database and the SQL. The key and the caller are in the
+    audit row of the run."""
+    parts = [p for p in claim.parts if not _ROLE_STEP.match(p)] or claim.parts
+    sql = ";\n".join(_mask(p) for p in parts)
     if len(sql) > _DM_SQL_CHARS:
         sql = sql[:_DM_SQL_CHARS] + "\n..."
-    who = (details.get("claimed") or {}).get("os_user")
-    by = f"{svc.name}, for {who} (not verified)" if who else svc.name
-    return (f"opsql run {claim.run_id} started on *{_plain(str(details.get('connection')))}* / "
-            f"{_plain(str(details.get('database')))} by {_plain(by)}\n"
+    return (f"Run {claim.run_id} started on *{_plain(str(details.get('connection')))}* / "
+            f"{_plain(str(details.get('database')))}\n"
             f"```{_plain(sql)}```")
 
 
 def _end_text(run_id: int, status: str, result: dict) -> str:
-    head = {"ok": "ended: the change is permanent", "failed": "failed",
-            UNKNOWN: "ended with an unknown result"}[status]
-    took = f" after {result['seconds']} s" if "seconds" in result else ""
+    head = {"ok": f":white_check_mark: Run {run_id} is done.",
+            "failed": f":x: Run {run_id} failed.",
+            UNKNOWN: f":warning: The result of run {run_id} is unknown."}[status]
     said = f"\n{_plain(result['error'])}" if result.get("error") else ""
-    return f"opsql run {run_id} {head}{took}.{said}"
+    return f"{head}{said}"
 
 
 def _dm(service: str, run_id: int, text: str) -> None:
