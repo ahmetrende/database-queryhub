@@ -1165,7 +1165,9 @@ No route stops an apply. Stop its process on the server. Its `application_name` 
 
 Each apply sends a DM to every super-admin at its start and at its end. The sender name
 is `opsql`, which needs the Slack scope `chat:write.customize`. The DMs of one
-hour go in one thread. The SQL runs also when Slack does not answer.
+hour go in one thread. The first DM has the server, the database and the SQL without its
+`SET LOCAL ROLE` steps. The key, the caller and the full SQL are in the audit row. The SQL
+runs also when Slack does not answer.
 
 One row of `service_sql_run` is one try. It keeps the statements encrypted for one
 hour, because SQL can carry a password. Each other copy hides the password.
