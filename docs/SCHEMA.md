@@ -1303,7 +1303,8 @@ One row per service key (migration 227). The columns:
   have two live keys during a rotation.
 - `key_prefix` (unique, 8 hex characters) and `key_sha256`. The key itself is
   not stored.
-- `scopes`: `access:read`, `access:write`, `dm:send`
+- `scopes`: `access:read`, `access:write`, `dm:send`, `sql:write`. A CHECK keeps
+  `sql:write` alone on its key (migration 249).
 - `dm_recipients`: the Slack user ids that a `dm:send` key can DM, 1 to 10
   (migration 248). Empty for a key without `dm:send`.
 - `enabled`, `created_by`, `created_at`, `last_used_at`
@@ -1326,6 +1327,27 @@ answer for the `Idempotency-Key` header. The columns:
 
 `service_writes.store_in` writes the rows. `docs/AUTH.md` section 10.8 has the
 rules.
+
+### `service_sql_run`
+
+One row per SQL try through the service door (migration 249). The columns:
+
+- `service_name`, `service_principal_id`: the service and its key.
+- `target_id`, `database_name`, `login_role`, `admin_role`: where the SQL runs, and
+  as which roles.
+- `sql_masked`: the statements with each password hidden.
+- `sql_secret`: the statements as sent, encrypted with the master key. It exists
+  only while the SQL can still run, and a CHECK keeps that rule.
+- `sql_mac`: an HMAC of the statements with the master key. It matches an apply to
+  its try.
+- `autocommit`: the SQL cannot run in a transaction.
+- `only_shown`: a rollback cannot undo the SQL, so the try did not run it.
+- `status`: `trying`, `tried` or `try_failed` for a try. `running`, `ok`, `failed`
+  or `unknown` for an apply.
+- `result` (JSONB), `created_at`, `expires_at`, `used_at`, `finished_at`
+
+The scheduler loop removes `sql_secret` when the hour of a try ends. It removes a
+row after 7 days. `docs/AUTH.md` section 10.11 has the flow.
 
 ### `schema_migrations`
 

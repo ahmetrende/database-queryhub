@@ -100,13 +100,15 @@ def test_one_scheduler_pass_writes_one_heartbeat(monkeypatch):
     monkeypatch.setattr(executor, "dispatch_due", lambda client: 0)
     monkeypatch.setattr(executor, "reconcile_orphaned_executing", lambda: 0)
     monkeypatch.setattr(executor.cancellation, "sweep_runaways", lambda: 0)
-    from queryhub import core_submit, grant_expiry
+    from queryhub import core_submit, grant_expiry, service_sql
     monkeypatch.setattr(core_submit, "reap_stale_drafts", lambda: 0)
     monkeypatch.setattr(grant_expiry, "sweep", lambda client: 0)
+    sweeps = []
+    monkeypatch.setattr(service_sql, "sweep", lambda: sweeps.append(1))
     stop = threading.Event()
     stop.wait = lambda interval: stop.set()      # stop after the first pass
     executor.scheduler_loop(object(), stop)
-    assert beats == [1]
+    assert beats == [1] and sweeps == [1]
 
 
 def test_heartbeat_write_never_raises(monkeypatch):

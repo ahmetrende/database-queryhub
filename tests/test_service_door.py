@@ -23,14 +23,14 @@ from starlette.testclient import TestClient
 from queryhub import config as cfg
 from queryhub import db, service_keys
 from queryhub.web import app as web_app
-from queryhub.web import deps, routes_admin, routes_service, service_auth, sessions
+from queryhub.web import deps, routes_admin, routes_service, routes_service_sql, service_auth, sessions
 
 KEY = "qhs_1a2b3c4d_" + "A" * 43
 WRONG = "qhs_1a2b3c4d_" + "B" * 43
 
 
 def _routes():
-    for route in routes_service.router.routes:
+    for route in [*routes_service.router.routes, *routes_service_sql.router.routes]:
         methods = sorted(getattr(route, "methods", set()) - {"HEAD", "OPTIONS"})
         yield route.path, methods, route
 
@@ -67,7 +67,11 @@ def test_every_route_has_exactly_one_service_gate(path, methods, route):
     # A GET reads. A read route that asks for access:write would lock out a
     # read-only key for no reason, and a write route that asks for
     # access:read would let a read-only key write.
-    if methods == ["GET"]:
+    if path.startswith("/api/service/v1/sql/"):
+        # SQL runs as the admin role of a server. Only its own key reaches it,
+        # for the list of connections too.
+        assert scopes == ["sql:write"], f"{methods} {path}: {scopes}"
+    elif methods == ["GET"]:
         assert scopes == ["access:read"], f"{path}: {scopes}"
     elif path == "/api/service/v1/dm":
         # A DM changes no access, so a write key does not send one.
@@ -98,6 +102,7 @@ def test_the_structural_check_finds_an_ungated_route():
 
 def test_the_router_has_no_router_level_session_dependency():
     assert routes_service.router.dependencies == []
+    assert routes_service_sql.router.dependencies == []
 
 
 # ---- 2. behavioural -------------------------------------------------------

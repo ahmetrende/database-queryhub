@@ -190,6 +190,13 @@ def create_app() -> FastAPI:
         # it skips a pool that failed at boot.
         migration_state.warn_if_pending()
 
+        # Only this process runs the SQL applies of the service door. So a run
+        # that is open at the start lost its process.
+        # With no pool, the first SQL call does this.
+        if db.pool_ready():
+            from .. import service_sql
+            service_sql.mark_lost_runs_once()
+
         # Transport-independent worker. The scheduler loop, orphan
         # reconciler, and crash-recovery of 'approved' requests normally live
         # in the Slack process (main.py). In the vanilla profile there is no
@@ -294,6 +301,11 @@ def create_app() -> FastAPI:
             executor.shutdown()
         except Exception:
             log.exception("web executor drain failed")
+        try:
+            from .. import service_sql
+            service_sql.shutdown()
+        except Exception:
+            log.exception("service SQL drain failed")
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception):
@@ -351,7 +363,8 @@ def create_app() -> FastAPI:
     # Auth (login, OAuth round-trip, refresh, sign-out) is routes_auth;
     # it is a router like the rest rather than a block inside this factory.
     from . import (routes_admin, routes_ai, routes_changes, routes_data, routes_emergency, routes_imports,
-                   routes_mcp, routes_queries, routes_requests, routes_service, routes_workspace)
+                   routes_mcp, routes_queries, routes_requests, routes_service,
+                   routes_service_sql, routes_workspace)
     app.include_router(routes_auth.router)
     # CSV and XLSX import into the dba schema, the web door of `/sql import`.
     app.include_router(routes_imports.router)
@@ -380,6 +393,7 @@ def create_app() -> FastAPI:
     # route on it uses current_user, and service_door_enabled closes it. See
     # routes_service and docs/AUTH.md section 10.
     app.include_router(routes_service.router)
+    app.include_router(routes_service_sql.router)
 
     # The notice page for a person the own UI refuses. No session is needed:
     # that person is the one who has none that works. See portal_redirect.
@@ -420,8 +434,14 @@ def create_app() -> FastAPI:
         # The scheduler runs in the bot process. A stale heartbeat is reported
         # in the body only. It never changes the HTTP status, because a 503
         # would pull a healthy web pod out of service.
-        from .. import scheduler_heartbeat
-        return {"status": "ready", "scheduler": scheduler_heartbeat.check()}
+        from .. import scheduler_heartbeat, service_sql
+        body = {"status": "ready", "scheduler": scheduler_heartbeat.check()}
+        # A restart cuts a long SQL apply. A deploy script reads this number
+        # and waits.
+        applies = service_sql.running_count()
+        if applies:
+            body["serviceSqlRunning"] = applies
+        return body
 
     # ---- operational metrics -------------------------------------------
     #

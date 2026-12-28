@@ -91,7 +91,8 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--name", required=True,
                    help="the service name: a-z, 0-9 and '-', 2 to 32 characters")
     c.add_argument("--scopes", default="access:read",
-                   help="comma list: access:read, access:write, dm:send")
+                   help="comma list: access:read, access:write, dm:send, or "
+                        "sql:write alone")
     c.add_argument("--dm-to", default=None,
                    help="comma list of Slack user ids, needed with dm:send")
     c.add_argument("--actor", required=True,

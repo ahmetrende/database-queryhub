@@ -104,6 +104,10 @@ The script:
 - **refuses to run with only one key on the ring**. With no old key, there is
   nothing to rotate from. The likely mistake is that you did step 5 early.
 
+The script does not touch `service_sql_run.sql_secret`. That value lives for one
+hour at most. After you change line 1, an SQL try from before the change does not
+match an apply. Try the SQL again.
+
 The script also writes:
 
 - the secrets file, after the same round-trip test. It writes a temporary

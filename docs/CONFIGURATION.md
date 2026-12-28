@@ -158,6 +158,9 @@ needs no restart.
 | `service_access_write` | `off` | The writes. `off` = 403 `service_write_disabled`. `shadow` = check and plan, change nothing. `staging` = change access on staging connections only. `on` = change access. An unknown value reads as `off`. AUTH.md §10.7. |
 | `service_write_max_per_hour` | `20` | The write calls that one service can make in one hour, refused calls included, 1 to 1000. Above it: 429 `rate_limited`. Any other value reads as 20. |
 | `service_dm_max_per_hour` | `30` | The DMs that one service can send with `POST /dm` in one hour, 1 to 1000. Above it: 429 `rate_limited`. AUTH.md §10.10. |
+| `service_sql_mode` | `off` | SQL with a `sql:write` key. `off` = 403 `service_sql_disabled`. `try` = run the SQL and roll it back. `on` = also apply the SQL of an open try. An unknown value reads as `off`. AUTH.md §10.11. |
+| `service_sql_allowed_sources` | empty | The IP addresses or networks that can send SQL, with commas. Empty allows none. QueryHub compares the address of the TCP connection and does not read `X-Forwarded-For`. |
+| `service_sql_max_per_hour` | `60` | The SQL tries that one service can make in one hour, 1 to 1000. Above it: 429 `rate_limited`. One try allows at most one apply. Any other value reads as 60. |
 
 ## MCP door (Claude Code)
 

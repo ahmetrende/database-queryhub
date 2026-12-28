@@ -32,7 +32,11 @@ log = logging.getLogger(__name__)
 
 #: The scopes a key can hold. `access:read` reads access. `access:write`
 #: changes access. `dm:send` sends a DM to the recipients of the key.
-SCOPES = ("access:read", "access:write", "dm:send")
+#: `sql:write` runs SQL as the admin role of a connection.
+SCOPES = ("access:read", "access:write", "dm:send", "sql:write")
+
+#: This scope is alone on its key (migration 249).
+SQL_SCOPE = "sql:write"
 
 DM_SCOPE = "dm:send"
 #: The most recipients that one `dm:send` key can have.
@@ -137,6 +141,9 @@ def check_scopes(scopes: list[str] | tuple[str, ...]) -> list[str]:
     if bad:
         raise ValueError(f"Unknown scope: {', '.join(bad)}. "
                          f"Use {', '.join(SCOPES)}.")
+    if SQL_SCOPE in want and len(set(want)) > 1:
+        raise ValueError(f"Give {SQL_SCOPE} no other scope. Create one key for "
+                         "SQL and one key for the other scopes.")
     return [s for s in SCOPES if s in want]
 
 

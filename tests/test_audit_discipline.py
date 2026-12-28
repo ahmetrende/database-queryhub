@@ -73,6 +73,10 @@ INFORMATIONAL = frozenset({
     # goes through `log_in`.
     "service_dm_refused",
     "service_dm_failed",
+    # A SQL call through the service door that a rule or a limit refused
+    # (routes_service_sql). It records the attempt. No SQL ran. The rows of a
+    # try and of an apply go through `log_in`.
+    "opsql_refused",
     # A write passed the employment gate with no Slack answer, while the
     # operator had declared a Slack outage (deps.outage_pass_for_write). The
     # row comes before the submit and changes nothing. No row means no pass.

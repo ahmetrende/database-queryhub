@@ -16,7 +16,7 @@ import os
 from zoneinfo import available_timezones
 
 from .. import config as cfg
-from .. import admin_changes, db, service_writes
+from .. import admin_changes, db, service_sql, service_writes
 
 # Every valid IANA timezone name, computed once. Used to validate the
 # `web_display_timezone` value on save; the UI offers these as a dropdown so
@@ -61,6 +61,7 @@ _TYPES = {
     "ai_max_calls_per_hour": "int", "ai_timeout_sec": "int",
     "ai_schema_max_tables": "int", "people_sync_max_disable": "int",
     "service_write_max_per_hour": "int", "service_dm_max_per_hour": "int",
+    "service_sql_max_per_hour": "int",
     "super_admin_timeout_max_sec": "int",
     # str
     "auto_approve_feed_channel": "str", "bot_display_icon": "str",
@@ -89,6 +90,9 @@ _TYPES = {
     # `off` (default), `shadow`, `staging` or `on`: the writes of the service
     # door. Its value looks like a bool, so it must not be guessed as one.
     "service_access_write": "str",
+    # `off` (default), `try` or `on`: SQL through the service door. Then the
+    # addresses that can send it.
+    "service_sql_mode": "str", "service_sql_allowed_sources": "str",
     # An ISO 8601 time with an offset, or empty. Checked on save in `_coerce`.
     "web_employment_outage_until": "str",
     # tz — a validated IANA timezone name, rendered as a searchable dropdown.
@@ -151,7 +155,9 @@ _GROUPS = [
     # The service door /api/service/v1 (docs/AUTH.md section 10).
     ("service", "Service door", ["service_door_enabled", "service_access_write",
                                  "service_write_max_per_hour",
-                                 "service_dm_max_per_hour"]),
+                                 "service_dm_max_per_hour", "service_sql_mode",
+                                 "service_sql_allowed_sources",
+                                 "service_sql_max_per_hour"]),
     ("system", "System", ["log_level"]),
 ]
 
@@ -246,6 +252,7 @@ _RANGES = {
     # The same bounds as service_writes.max_per_hour() reads.
     "service_write_max_per_hour": service_writes.MAX_PER_HOUR_RANGE,
     "service_dm_max_per_hour": (1, 1000),
+    "service_sql_max_per_hour": service_sql.MAX_PER_HOUR_RANGE,
 }
 
 
@@ -293,6 +300,9 @@ def _coerce(raw, kind: str, current: str | None, key: str | None = None) -> str 
     if key == "service_access_write":
         s = s.lower()
         return s if s in service_writes.MODES else None
+    if key == "service_sql_mode":
+        s = s.lower()
+        return s if s in service_sql.MODES else None
     if key == "web_employment_outage_until":
         # Empty ends the outage. Any other value must be a time that
         # `deps.outage_pass` uses: with an offset, ahead, and not too far ahead.
@@ -383,6 +393,8 @@ def apply_config(changes: dict, cur) -> list[dict]:
         # A value libpq cannot read stops every PostgreSQL target. So the
         # save is refused with the reason, not skipped.
         problem = cfg.require_auth_problem(post.get("target_require_auth"))
+    if not problem and "service_sql_allowed_sources" in (changes or {}):
+        problem = service_sql.sources_problem(post.get("service_sql_allowed_sources"))
     if problem:
         raise ValueError(problem)
 
