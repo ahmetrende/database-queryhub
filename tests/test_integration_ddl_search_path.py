@@ -29,7 +29,9 @@ pytestmark = [
 
 @pytest.fixture
 def conn():
-    c = psycopg.connect(
+    # The split runtime login cannot make a schema. CI gives a superuser then.
+    dsn = os.environ.get("QH_TARGET_ADMIN_DSN")
+    c = psycopg.connect(dsn, connect_timeout=10) if dsn else psycopg.connect(
         host=ENV.bot_db_host, port=ENV.bot_db_port, dbname=ENV.bot_db_name,
         user=ENV.bot_db_user, password=ENV.bot_db_password,
         connect_timeout=10, **ENV.bot_db_ssl_kwargs())
