@@ -130,7 +130,7 @@ def _lease(connect, *, autocommit=False, read_only=False, key=KEY):
     return ts.Lease(key=key, person=key[0], connect=connect,
                     autocommit=autocommit, read_only=read_only,
                     app_name="queryhub req=1 by=x",
-                    open_sql=["SET search_path = public, pg_catalog"])
+                    open_sql=["SET search_path = public"])
 
 
 def test_the_second_run_gets_the_same_connection():
@@ -149,7 +149,7 @@ def test_the_second_run_gets_the_same_connection():
     assert c1 is c2 and len(made) == 1
     # search_path is set once, when the connection opens. A SET of the
     # person stays.
-    assert [s for s, _ in c1.sent].count("SET search_path = public, pg_catalog") == 1
+    assert [s for s, _ in c1.sent].count("SET search_path = public") == 1
 
 
 def test_values_of_the_run_are_set_outside_a_transaction():

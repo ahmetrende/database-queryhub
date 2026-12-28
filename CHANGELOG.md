@@ -878,6 +878,12 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Fixed
 
+- **A DDL request on PostgreSQL uses the built-in functions.** The session had
+  `search_path = public, pg_catalog`, so a function in `public` with the name and
+  arguments of a built-in ran in place of the built-in. The path is now `public`,
+  and PostgreSQL searches `pg_catalog` before it. An unqualified `CREATE` still
+  lands in `public`, or in the default schema of the request.
+
 - **A bulk change on Grants asks for every picked grant of a Jr DBA.** One dialog takes one
   reason and sends one request for each grant. Before, only the first grant became a request
   and the page said "Stopped at". A super-admin still changes the grants one after another.

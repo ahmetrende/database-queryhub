@@ -11,6 +11,9 @@ not reasoned about — the comment in the code used to claim the opposite ("stil
 lands in public"), and nobody had noticed because no DDL had ever run through this
 pipeline (`required_tier='ddl'`: zero requests, ever).
 
+The DDL path does not name pg_catalog. PostgreSQL then searches pg_catalog first
+by itself, so a built-in wins there too, and CREATE still lands in public.
+
 Both directions are pinned here. Flipping the order for ro/rw would silently undo
 SEC-PATH, and that would look like a passing test suite.
 """
@@ -43,7 +46,13 @@ def test_ddl_puts_the_writable_schema_first():
     assert order[0] == "public", (
         f"DDL search_path starts with {order[0]!r}; an unqualified CREATE would "
         f"be refused for schema {order[0]!r}")
-    assert "pg_catalog" in order, "pg_catalog must still be reachable"
+    # PostgreSQL searches pg_catalog before a path that does not name it. A path
+    # that names it after public lets a function in public replace a built-in.
+    # tests/test_integration_ddl_search_path.py shows this on a real server.
+    assert "pg_catalog" not in order
+    # At the end of the path, pg_temp puts a table in public before a temporary
+    # table with the same name.
+    assert "pg_temp" not in order
 
 
 def test_read_and_write_keep_pg_catalog_first():
