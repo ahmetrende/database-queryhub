@@ -4787,4 +4787,10 @@ def scheduler_loop(client: WebClient, stop_event, interval_sec: int = 60) -> Non
                 log.info("scheduler warned about %d expiring grant(s)", warned)
         except Exception:
             log.exception("scheduler grant-expiry sweep failed")
+        # The encrypted SQL of a service try lives for one hour at most.
+        try:
+            from . import service_sql
+            service_sql.sweep()
+        except Exception:
+            log.exception("scheduler service SQL sweep failed")
         stop_event.wait(interval_sec)

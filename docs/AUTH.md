@@ -752,7 +752,8 @@ it, and the writes stay off until an operator turns them on (section 10.7).
 - A scope says what a key may do: `access:read` reads access. `access:write`
   changes grants, auto-approve rules and team membership, and adds people
   (section 10.5). `dm:send` sends a DM to the fixed recipients of the key
-  (section 10.10). The scopes of a key do not change. To add `access:write`,
+  (section 10.10). `sql:write` runs SQL as the admin role of a connection
+  (section 10.11), and it is alone on its key. The scopes of a key do not change. To add `access:write`,
   create a key with `--scopes access:read,access:write` and revoke the old key.
 
 The operator manages keys on the host. There is no web screen for keys.
@@ -1078,6 +1079,102 @@ Success is 200 with `{"sent": true, "to": "<id>", "remainingThisHour": <n>}`.
 Each row has the fields of section 10.4, `to`, `text_chars`, `text_sha256`,
 `username` and `icon_emoji`. No row holds the text, because a DM can carry a
 one-time login link.
+
+### 10.11 The SQL routes (`sql:write`)
+
+An operator tool on a host sends one SQL change for a PostgreSQL connection.
+QueryHub runs it as the DDL login in the admin role (`super_ddl_role`), shows the
+effect and rolls it back. The tool needs no database password.
+
+| Route | Answer |
+|---|---|
+| `GET /sql/connections` | The connections that take SQL here: `name`, `defaultDatabase`. |
+| `POST /sql/try` | 201 with the effect of the SQL. The server keeps no change. |
+| `POST /sql/apply` | 202 with `runId`. The SQL of an open try starts for real. |
+| `GET /sql/runs/{id}` | The state of one try or apply of this service. |
+
+To open the routes:
+
+1. Create a key: `python3 scripts/service_key.py create --name <service>
+   --scopes sql:write --actor <your principal id>`.
+2. Write the address of the host in `service_sql_allowed_sources`.
+3. Set `service_sql_mode` to `try`. Set it to `on` to allow an apply too.
+
+The body of a try and of an apply is the same JSON object:
+
+| Field | Rule |
+|---|---|
+| `connection` | Required. The name of the connection. |
+| `database` | Optional. The default database of the connection when absent. |
+| `sql` | Required. At most 200,000 characters. |
+| `client` | Optional. `osUser`, `claudeSession` and `cwd`. QueryHub cannot check them, so the audit row keeps them under `claimed`. |
+
+After the gate (section 10.2), the first check that refuses ends the call:
+
+1. `service_sql_mode` is `off`, or it is `try` and the call is an apply: 403
+   `service_sql_disabled`.
+2. The address of the TCP connection is not in `service_sql_allowed_sources`: 403
+   `source_not_allowed`. A call with an `X-Forwarded-For`, `Forwarded` or
+   `X-Real-IP` header gets the same answer. Call QueryHub directly, not through a
+   reverse proxy.
+3. A bad body or an unknown field: 400 `bad_request`.
+4. The connection: 404 when it does not exist. 400 for a read replica or another
+   engine. 403 when it is disabled, has no admin role, or is on the server that
+   holds QueryHub's own database.
+5. The SQL: 400 `sql_refused` for transaction control, a change of a logging
+   setting and text that PostgreSQL and QueryHub read in different ways.
+6. Four tries, or four applies, run now: 429 `busy`. The service made
+   `service_sql_max_per_hour` tries in the last hour: 429 `rate_limited`.
+7. An apply has no open try of the same SQL on the same connection and database: 409
+   `no_try`. A try is open for one hour. It allows one apply.
+8. In a try, the server refuses a statement, or the try takes more than 60 seconds: 422
+   `sql_failed`, with `statement` (its number) and `sqlstate`.
+
+A try is a real run, so it takes real locks. The lock timeout is 2 seconds, and
+the statement timeout is 30 seconds. `search_path` is `public`.
+
+- `ran: false` means that QueryHub did not run the SQL. A rollback cannot undo it,
+  for example `VACUUM`, `CREATE INDEX CONCURRENTLY`, a `DO` block, `COPY` or
+  `pg_terminate_backend`. The answer shows the statements only.
+- A function that QueryHub cannot read can still act outside the transaction. Read
+  the body of a function before you try a call of it.
+- The answer has the row count of a `SELECT` or `RETURNING`, not the rows. The rows
+  would skip the masking.
+
+An apply runs the SQL that the try stored, not the text of the call. The call only
+finds the try. The SQL runs in one transaction, with a statement timeout of 10
+minutes. SQL that cannot run in a transaction has no time limit, and each statement
+commits alone. Ask `GET /sql/runs/{id}` for the end:
+
+| `status` | Meaning |
+|---|---|
+| `running` | The SQL runs. |
+| `ok` | The change is permanent. |
+| `failed` | The server refused a statement. In one transaction, nothing stays. Without a transaction, the statements before `statement` stay. |
+| `unknown` | QueryHub cannot know the result. Check the server. QueryHub does not run the SQL again. |
+
+`unknown` has two causes. QueryHub lost the connection during the SQL, or QueryHub
+stopped before the SQL ended. A restart waits 330 seconds for a running apply. So look
+at `serviceSqlRunning` in `/readyz` before a restart: it is absent when no apply runs.
+
+No route stops an apply. Stop its process on the server. Its `application_name` is
+`queryhub:service-sql-apply`.
+
+Each apply sends a DM to every super-admin at its start and at its end. The DMs of one
+hour go in one thread. The SQL runs also when Slack does not answer.
+
+One row of `service_sql_run` is one try. It keeps the statements encrypted for one
+hour, because SQL can carry a password. Each other copy hides the password.
+
+| Audit action | When |
+|---|---|
+| `opsql_try` | Before each try. |
+| `opsql_apply_started` | Before each apply. It commits with the use of the try, so with no row no SQL runs. |
+| `opsql_apply` | At the end of each apply, with `result`: `ok`, `failed` or `unknown`. |
+| `opsql_refused` | Each 403 after the gate, each 409 and each 429. `route` says which call. |
+
+The details have the fields of section 10.4, `source`, `claimed`, `connection`,
+`database`, `role`, `sql`, `autocommit`, `ran` and `run_id`.
 
 ---
 

@@ -11,6 +11,11 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Upgrading
 
+- **Apply migration 249 before you restart.** It adds the table `service_sql_run`, the
+  scope `sql:write` and the settings `service_sql_mode` (off),
+  `service_sql_allowed_sources` (empty) and `service_sql_max_per_hour` (60). No SQL runs
+  through the service door until an operator creates a key and sets the first two.
+  Restart both `queryhub` and `queryhub-web`.
 - **Apply migration 248 before you restart.** It adds `dm_recipients` to
   `service_principal`, the `dm:send` scope and the setting
   `service_dm_max_per_hour` (30). Without it, the service door cannot read a key.
@@ -430,6 +435,16 @@ frontend and the endpoints it calls are explicitly outside it.
 
 ### Added
 
+- **A host tool can apply an SQL change that it tried.** `POST /api/service/v1/sql/apply`
+  runs the SQL of an open try for real, when `service_sql_mode` is `on`.
+  `GET /api/service/v1/sql/runs/{id}` shows its state. Each apply sends a DM to every
+  super-admin. `/readyz` shows `serviceSqlRunning` while an apply runs. See
+  `docs/AUTH.md`, section 10.11.
+- **A host tool can try an SQL change with a service key.** `POST /api/service/v1/sql/try`
+  runs the SQL as the admin role of a PostgreSQL connection, returns the effect and rolls
+  it back. The tool needs no database password. The key has the new scope `sql:write`,
+  and QueryHub accepts it only from the addresses in `service_sql_allowed_sources`. See
+  `docs/AUTH.md`, section 10.11.
 - **A host script can send a Slack DM with a service key.** `POST /api/service/v1/dm`
   takes a key with the new `dm:send` scope, so the script does not need the bot
   token. The key can DM only the recipients that the operator binds to it. See
