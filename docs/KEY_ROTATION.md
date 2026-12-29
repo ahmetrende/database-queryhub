@@ -75,6 +75,14 @@ python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 sudo systemctl restart queryhub queryhub-web
 ```
 
+Some installs copy the key for the service user with a separate root unit, for
+example `queryhub-secrets.service`. On such an install, restart that unit
+instead. It copies the new file and restarts both services:
+
+```bash
+sudo systemctl restart queryhub-secrets
+```
+
 From this point, QueryHub encrypts all new values with the new key. Values
 that are already stored still decrypt with the old key.
 
@@ -85,10 +93,15 @@ If this step is wrong, you want to know before step 4.
 
 ### 4. Re-encrypt what is already stored
 
+Run the script as root. It reads the key file and writes the secrets file.
+
 ```bash
-set -a; source /etc/queryhub/env; set +a
-.venv/bin/python scripts/rotate_master_key.py            # dry run first
-.venv/bin/python scripts/rotate_master_key.py --apply
+# dry run first
+sudo bash -c 'set -a; . /etc/queryhub/env; set +a; export PYTHONDONTWRITEBYTECODE=1
+  exec .venv/bin/python scripts/rotate_master_key.py'
+# then write
+sudo bash -c 'set -a; . /etc/queryhub/env; set +a; export PYTHONDONTWRITEBYTECODE=1
+  exec .venv/bin/python scripts/rotate_master_key.py --apply'
 ```
 
 The script:
@@ -120,11 +133,7 @@ Pass `--skip-secrets-file` to rotate the database only.
 
 1. Run a real query against a target.
 2. Delete every line after line 1.
-3. Restart again:
-
-```bash
-sudo systemctl restart queryhub queryhub-web
-```
+3. Restart again, with the same command as in step 3.
 
 Until you do this, the old key still works. There is no deadline. Store the
 retired key with your backups. Keep it for as long as you keep database

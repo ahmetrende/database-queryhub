@@ -1,11 +1,27 @@
 # QueryHub — operations cheatsheet
 
-Load the bot environment first: `set -a; source /etc/queryhub/env; set +a`.
-Most commands assume it, and anything that connects to the bot DB needs it.
-
 This page holds all CLI commands, DB configs and admin SQL snippets in one
 place, ready to copy and paste. Each section stands alone, so read only what
 you need.
+
+## Load the bot environment
+
+Most commands on this page need the bot environment. Every script that connects
+to the bot DB needs it.
+
+1. When your account can read the file, load it in your shell:
+   `set -a; source /etc/queryhub/env; set +a`.
+2. When only root can read the file and the master key, run the script as root.
+   Start from the repository folder:
+
+```bash
+sudo bash -c 'set -a; . /etc/queryhub/env; set +a; export PYTHONDONTWRITEBYTECODE=1
+  exec .venv/bin/python scripts/<script>.py <arguments>'
+```
+
+Way 2 is safer: a program that runs as your account cannot read the master key.
+Give no secret as an argument, because sudo writes each argument to the system
+log.
 
 > **Not in this document:**
 >
@@ -698,16 +714,16 @@ SELECT id, requester_slack_id,
 
 ```bash
 # Where it lives
-ls -la /etc/queryhub/master.key   # mode 600 ubuntu:ubuntu, 44 bytes
+sudo ls -la /etc/queryhub/master.key   # mode 600, owner root or the service user, 44 bytes
 
 # Fingerprint sidecar (optional sanity check)
-cat /etc/queryhub/master.key.fingerprint
+sudo cat /etc/queryhub/master.key.fingerprint
 
 # First-time generation (one-shot, with backup ritual)
 sudo .venv/bin/python scripts/init_master_key.py
 
 # Encrypt a single secret (for INSERT into target_servers.password_*)
-.venv/bin/python scripts/encrypt_secret.py
+sudo .venv/bin/python scripts/encrypt_secret.py
 ```
 
 The same key:
@@ -3125,6 +3141,7 @@ gets 409 `managed_by_sync`: change it at the source.
 
 The rules are in [AUTH.md section 3.2](AUTH.md#32-the-jr-dba-level).
 Each command below is a dry run. Add `--apply` to do it.
+Each command needs [the bot environment](#load-the-bot-environment).
 
 1. Mark a test server as free:
    `python3 scripts/jr_dba_admin.py free on <alias> --actor <your id>`.

@@ -238,6 +238,16 @@ def test_the_exported_plan_carries_no_credentials(tmp_path):
     assert plan["ssl"] == {"sslmode": "verify-full"}
 
 
+def test_a_plan_to_stdout_is_only_the_plan(tmp_path, monkeypatch, capsys):
+    """A caller redirects stdout to a file, so a message there breaks the JSON."""
+    monkeypatch.chdir(tmp_path)
+    assert _mod.dump_plan([ROW], "-", {"sslmode": "require"}) == 0
+    out = capsys.readouterr()
+    assert json.loads(out.out)["targets"][0]["host"] == "db.example.internal"
+    assert "1 target(s) to stdout" in out.err
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_the_plan_file_is_not_world_readable(tmp_path):
     # It names every production host in the fleet.
     out = tmp_path / "fleet.json"
