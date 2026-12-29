@@ -12,7 +12,23 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv()
+
+def _load_settings_file() -> None:
+    """Read the local settings file of the checkout, if there is one.
+
+    The file can belong to the service account. Another account that imports
+    this module, such as the one that runs the repository scan, then goes on
+    with its own environment. A required setting that is missing still stops
+    the process in `EnvConfig.from_env`."""
+    try:
+        load_dotenv()
+    except PermissionError as e:
+        logging.getLogger(__name__).warning(
+            "No permission to read the settings file %s. Only the settings of "
+            "the environment apply.", e.filename)
+
+
+_load_settings_file()
 
 
 def _maybe_load_encrypted_secrets() -> None:
