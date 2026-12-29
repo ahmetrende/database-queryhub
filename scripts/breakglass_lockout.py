@@ -46,11 +46,11 @@ Credentials
 By default it reads the encrypted target credentials from the bot's metadata
 DB, exactly as the bot does, and connects with the DDL login (which can assume
 the elevated role where one is configured). That needs `BOT_DB_*` and the
-master key:
+master key. Load the bot environment as docs/OPERATIONS.md, "Load the bot
+environment" shows. When only root can read those files, run it as root:
 
-    source .venv/bin/activate
-    set -a && source /etc/queryhub/env && set +a
-    python3 scripts/breakglass_lockout.py --apply
+    sudo bash -c 'set -a; . /etc/queryhub/env; set +a
+      exec .venv/bin/python scripts/breakglass_lockout.py --apply'
 
 If the bot's own credentials are what you distrust, connect as yourself
 instead - then nothing the bot holds is used to perform the lockout:
@@ -69,6 +69,9 @@ Instead, export the plan here and carry only that. It holds hosts, ports and
 login NAMES. No passwords, no key, nothing encrypted:
 
     python3 scripts/breakglass_lockout.py --dump-plan fleet.json
+
+The file name `-` writes the plan to stdout. Use it when the script runs as an
+account that cannot write to your folder.
 
 Then, anywhere with network access to the databases, using your own superuser
 credential from your password manager:
@@ -170,12 +173,22 @@ def dump_plan(rows: list[dict], path: str, ssl: dict) -> int:
          "username_ddl": r.get("username_ddl"),
          "ssl": r.get("ssl") or ssl}
         for r in rows], "ssl": ssl}
-    Path(path).write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
-    os.chmod(path, 0o600)
-    print(f"wrote {len(plan['targets'])} target(s) to {path} (no credentials in it)")
-    print("Run it from anywhere with:")
-    print(f"  python3 {os.path.basename(__file__)} --plan {path} --apply "
-          f"--admin-user <your superuser>")
+    text = json.dumps(plan, indent=2) + "\n"
+    # With "-" stdout is the plan itself, so the messages go to stderr.
+    to_stdout = path == "-"
+    notes = sys.stderr if to_stdout else sys.stdout
+    if to_stdout:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    else:
+        Path(path).write_text(text, encoding="utf-8")
+        os.chmod(path, 0o600)
+    print(f"wrote {len(plan['targets'])} target(s) to "
+          f"{'stdout' if to_stdout else path} (no credentials in it)", file=notes)
+    print("Run it from anywhere with:", file=notes)
+    print(f"  python3 {os.path.basename(__file__)} "
+          f"--plan {'<file>' if to_stdout else path} --apply "
+          f"--admin-user <your superuser>", file=notes)
     return 0
 
 
@@ -358,7 +371,8 @@ def main() -> int:
                     help="env var holding --admin-user's password (default PGPASSWORD)")
     ap.add_argument("--dump-plan", metavar="FILE",
                     help="write the fleet list (no credentials) and exit, so a "
-                         "copy elsewhere can run without the metadata DB")
+                         "copy elsewhere can run without the metadata DB. "
+                         "'-' writes it to stdout")
     ap.add_argument("--plan", metavar="FILE",
                     help="use an exported plan instead of the metadata DB; "
                          "requires --admin-user")

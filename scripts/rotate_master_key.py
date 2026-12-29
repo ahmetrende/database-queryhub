@@ -35,10 +35,10 @@ databases:
     is nothing to rotate FROM, and the likely mistake is having deleted the old
     line before this step rather than after it.
 
-Usage:
-    set -a; source /etc/queryhub/env; set +a
-    .venv/bin/python scripts/rotate_master_key.py            # dry run
-    .venv/bin/python scripts/rotate_master_key.py --apply
+Usage (as root, because the script reads the key file and writes the secrets file):
+    sudo bash -c 'set -a; . /etc/queryhub/env; set +a
+      exec .venv/bin/python scripts/rotate_master_key.py'     # dry run
+    Add --apply after the script name to write.
 """
 from __future__ import annotations
 

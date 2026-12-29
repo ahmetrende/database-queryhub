@@ -3,7 +3,7 @@ ciphertext to stdout. Used to populate `target_servers.password_encrypted`
 when adding a target via raw SQL (db_admin_templates.sql).
 
 Usage:
-    .venv/bin/python scripts/encrypt_secret.py
+    sudo .venv/bin/python scripts/encrypt_secret.py   # sudo: only root reads the key
     Password: ********
     gAAAAABp9R...
 
