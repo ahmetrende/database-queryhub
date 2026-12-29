@@ -18,6 +18,12 @@ sever access, not to rotate it. Recovery is a deliberate act — set fresh
 credentials on the targets and write them back into `target_servers` through
 the normal admin path.
 
+ClickHouse has no NOLOGIN and no command that ends a session. There, step 1 is
+HOST NONE in the same statement as step 2. Step 3 is a quota and KILL QUERY. The
+quota stops a session that is already open: it refuses the next read of a table.
+The grants stay. An Athena target has no database login, so the script reports
+it as failed: disable the AWS key or the IAM role of the bot instead.
+
 What it does NOT touch: the application's own logins, the operator's personal
 accounts, and anything on a target QueryHub does not manage. Only the three
 logins named on each `target_servers` row.
@@ -79,7 +85,8 @@ credential from your password manager:
     python3 scripts/breakglass_lockout.py --plan fleet.json --apply \
         --admin-user my_master_user
 
-That path needs only Python, psycopg and the file. It does not open the
+That path needs only Python, psycopg and the file (and clickhouse-driver for
+the ClickHouse targets). It does not open the
 metadata DB at all, so --kill-switch is not available with it - pause the bot
 from Slack (`/sql kill on`) or the admin UI instead.
 
@@ -91,8 +98,10 @@ from __future__ import annotations
 import argparse
 import concurrent.futures as futures
 import fnmatch
+import hashlib
 import json
 import os
+import re
 import secrets
 import string
 import sys
@@ -324,6 +333,124 @@ def lock_mssql(row: dict, args) -> dict:
     return result
 
 
+# A quota is the only thing that reaches a ClickHouse session that is open.
+CH_QUOTA = "queryhub_breakglass"
+_CH_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+
+
+def _ch_message(e: Exception) -> str:
+    """The first sentence of a server error. Its first line is only `Code: N.`"""
+    text = getattr(e, "message", None) or str(e)
+    text = text.split("DB::Exception:", 1)[-1].split("Stack trace", 1)[0]
+    return " ".join(text.split())[:120] or type(e).__name__
+
+
+def _ch_client(row: dict, args):
+    """One native session as the DDL login, with the elevated role on."""
+    import certifi
+    from clickhouse_driver import Client
+    if args.admin_user:
+        user = args.admin_user
+        password = os.environ.get(args.admin_password_env or "PGPASSWORD", "")
+    else:
+        user, password = targets.get_credentials(row["id"], "ddl")
+    c = Client(host=row["host"], port=row["port"], database="default",
+               user=user, password=password, secure=True, verify=True,
+               ca_certs=certifi.where(), connect_timeout=args.timeout,
+               send_receive_timeout=max(30, args.timeout),
+               client_name="queryhub:breakglass")
+    if not args.admin_user and row.get("super_ddl_role"):
+        c.execute(f"SET ROLE {_ch_ident(row['super_ddl_role'])}")
+    return c
+
+
+def _ch_ident(name: str) -> str:
+    if not _CH_NAME_RE.fullmatch(name):
+        raise ValueError(f"not a plain ClickHouse name: {name!r}")
+    return f"`{name}`"
+
+
+def _ch_lock_sql(name: str) -> str:
+    """New password and no allowed host, in one statement: no moment between."""
+    salt = secrets.token_hex(16)
+    digest = hashlib.sha256((new_password() + salt).encode()).hexdigest()
+    return (f"ALTER USER {_ch_ident(name)} IDENTIFIED WITH sha256_hash "
+            f"BY '{digest}' SALT '{salt}' HOST NONE")
+
+
+def lock_clickhouse(row: dict, args) -> dict:
+    """ClickHouse counterpart. The login of this connection goes last: the
+    driver opens a new connection after an error, and that needs a login that
+    still works."""
+    result = {"alias": row["alias"], "engine": "clickhouse", "locked": [],
+              "terminated": 0, "error": None}
+    names = logins_of(row)
+    if not names:
+        result["error"] = "no QueryHub logins named on this target"
+        return result
+    c = None
+    try:
+        in_list = ", ".join(f"'{n}'" for n in names if _ch_ident(n))
+        c = _ch_client(row, args)
+        found = {r[0] for r in c.execute(
+            f"SELECT name FROM system.users WHERE name IN ({in_list})")}
+        me = c.execute("SELECT currentUser()")[0][0]
+        order = sorted((n for n in names if n in found), key=lambda n: n == me)
+        if not order:
+            return result
+        users = ", ".join(_ch_ident(n) for n in order)
+        who = f"user IN ({in_list}) AND query_id != queryID()"
+        # A ClickHouse Cloud service has several replicas, and a query runs on
+        # one of them. The cluster `default` is all of them.
+        cloud = bool(c.execute(
+            "SELECT count() FROM system.clusters WHERE cluster = 'default'")[0][0])
+        on_cluster = " ON CLUSTER default" if cloud else ""
+
+        if not args.apply:
+            # Ask now, not in the hour of the incident.
+            for need in ("ALTER USER", "CREATE QUOTA", "KILL QUERY"):
+                if not c.execute(f"CHECK GRANT {need} ON *.*")[0][0]:
+                    result["error"] = f"this login has no {need} privilege"
+                    return result
+            result["locked"] = [n for n in names if n in found]
+            if args.terminate:
+                source = ("clusterAllReplicas('default', system.processes)"
+                          if cloud else "system.processes")
+                result["terminated"] = c.execute(
+                    f"SELECT count() FROM {source} WHERE {who}")[0][0]
+            return result
+
+        for name in order:
+            c.execute(_ch_lock_sql(name))
+            result["locked"].append(name)
+        if args.terminate:
+            others = ", ".join(_ch_ident(n) for n in order if n != me)
+            limits = (f"CREATE QUOTA OR REPLACE {CH_QUOTA} FOR INTERVAL 100 YEAR "
+                      "MAX queries = 1, read_rows = 1, result_rows = 1, "
+                      "written_bytes = 1 TO ")
+            if others:
+                c.execute(limits + others)
+            result["terminated"] = len(c.execute(
+                f"KILL QUERY{on_cluster} WHERE {who} SYNC"))
+            if me in order:
+                c.execute(limits + users)
+    except ImportError:
+        result["error"] = "clickhouse-driver not installed on this host"
+    except Exception as e:                       # noqa: BLE001
+        result["error"] = _ch_message(e)
+    finally:
+        if c is not None:
+            c.disconnect()
+    return result
+
+
+def no_login_to_lock(row: dict, args) -> dict:
+    return {"alias": row["alias"], "engine": row["engine"], "locked": [],
+            "terminated": 0,
+            "error": f"{row['engine']} has no database login. Disable the cloud "
+                     "credential of the bot instead"}
+
+
 def engage_kill_switch(apply: bool) -> str:
     """Stop the bot accepting new work. The database lockout alone leaves
     QueryHub taking submissions it can no longer run, which reads to a user as
@@ -409,9 +536,9 @@ def main() -> int:
           f"{args.admin_user or 'the DDL login from target_servers'}\n")
 
     def run(row):
-        if (row.get("engine") or "postgres") == "mssql":
-            return lock_mssql(row, args)
-        return lock_postgres(row, args)
+        lock = {"postgres": lock_postgres, "mssql": lock_mssql,
+                "clickhouse": lock_clickhouse}
+        return lock.get(row.get("engine") or "postgres", no_login_to_lock)(row, args)
 
     with futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
         results = list(pool.map(run, rows))
@@ -444,6 +571,9 @@ def main() -> int:
         print("\n  The new passwords were not stored anywhere. To bring QueryHub "
               "back, set fresh credentials on each target and save them through "
               "the admin UI or scripts/set_target_credentials.py.")
+        if any(r["engine"] == "clickhouse" and r["locked"] for r in results):
+            print("  On each ClickHouse target also run ALTER USER <login> HOST ANY "
+                  f"and DROP QUOTA IF EXISTS {CH_QUOTA}.")
     return 1 if bad else 0
 
 

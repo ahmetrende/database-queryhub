@@ -2306,6 +2306,9 @@ the server can refuse the signal, and the cancel reports `failed`.
 `scripts/breakglass_lockout.py` ends QueryHub sessions on replicas too. It
 writes no role change there: the NOLOGIN reaches a replica through replication.
 The script processes the replicas after the primaries.
+On ClickHouse it sets `HOST NONE` and a new password. A quota then stops the
+sessions that are open. It cannot lock an Athena target, which has no database
+login, and reports it as failed.
 
 ## 27. Verifying target certificates
 

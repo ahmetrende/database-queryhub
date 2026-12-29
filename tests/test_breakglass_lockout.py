@@ -375,3 +375,114 @@ def test_it_never_asks_for_queryhubs_own_credentials():
     # master key or BOT_DB_* anywhere near it.
     src = PS1.read_text(encoding="utf-8")
     assert "BOT_DB" not in src and "master.key" not in src
+
+
+# --- ClickHouse: no NOLOGIN, no way to end a session -------------------------
+
+CH_ROW = dict(ROW, engine="clickhouse", port=9440, alias="svc-prod-events")
+
+
+class _Ch:
+    """A ClickHouse client that records every statement."""
+    def __init__(self, me="queryhub_ddl", cloud=1, missing=(), fail_on=None):
+        self.sql, self.me, self.cloud = [], me, cloud
+        self.missing, self.fail_on, self.closed = missing, fail_on, False
+
+    def execute(self, q):
+        self.sql.append(q)
+        if self.fail_on and self.fail_on in q:
+            raise RuntimeError("Code: 497.\nDB::Exception: Not enough privileges. "
+                               "Stack trace:\n0. frame")
+        if "system.users" in q:
+            return [("queryhub_ro",), ("queryhub_rw",), ("queryhub_ddl",)]
+        if "currentUser()" in q:
+            return [(self.me,)]
+        if "system.clusters" in q:
+            return [(self.cloud,)]
+        if q.startswith("CHECK GRANT"):
+            return [(0 if any(m in q for m in self.missing) else 1,)]
+        if q.startswith("SELECT count()"):
+            return [(2,)]
+        if q.startswith("KILL QUERY"):
+            return [("finished", "id1"), ("finished", "id2")]
+        return []
+
+    def disconnect(self):
+        self.closed = True
+
+
+def _ch(monkeypatch, **kw):
+    c = _Ch(**kw)
+    monkeypatch.setattr(_mod, "_ch_client", lambda row, args: c)
+    return c
+
+
+def _writes(c):
+    return [q for q in c.sql if not q.startswith(("SELECT", "CHECK GRANT"))]
+
+
+def test_clickhouse_locks_its_own_login_last(monkeypatch):
+    """After an error the driver opens a new connection. A login that is
+    already shut cannot do that, so the other logins would stay open."""
+    c = _ch(monkeypatch, me="queryhub_ro")
+    out = _mod.lock_clickhouse(CH_ROW, _args())
+    assert out["error"] is None and c.closed
+    assert out["locked"] == ["queryhub_rw", "queryhub_ddl", "queryhub_ro"]
+    assert out["terminated"] == 2
+
+
+def test_clickhouse_shuts_the_door_and_the_lock_in_one_statement(monkeypatch):
+    c = _ch(monkeypatch)
+    _mod.lock_clickhouse(CH_ROW, _args())
+    alters = [q for q in c.sql if q.startswith("ALTER USER")]
+    assert len(alters) == 3
+    for q in alters:
+        assert "IDENTIFIED WITH sha256_hash BY '" in q and q.endswith("HOST NONE")
+
+
+def test_clickhouse_open_sessions_get_a_quota_before_the_kill(monkeypatch):
+    """HOST NONE does not reach a session that is open (measured on 26.8)."""
+    c = _ch(monkeypatch)
+    _mod.lock_clickhouse(CH_ROW, _args())
+    w = _writes(c)
+    first, last = [i for i, q in enumerate(w) if q.startswith("CREATE QUOTA")]
+    kill = next(i for i, q in enumerate(w) if q.startswith("KILL QUERY"))
+    assert max(i for i, q in enumerate(w) if q.startswith("ALTER USER")) < first < kill < last
+    # Its own login only at the end: the quota would stop this session too.
+    assert "`queryhub_ddl`" not in w[first] and "`queryhub_ddl`" in w[last]
+    assert "ON CLUSTER default" in w[kill] and "query_id != queryID()" in w[kill]
+
+
+def test_clickhouse_no_terminate_leaves_the_open_sessions(monkeypatch):
+    c = _ch(monkeypatch)
+    _mod.lock_clickhouse(CH_ROW, _args(terminate=False))
+    assert all(q.startswith("ALTER USER") for q in _writes(c))
+
+
+def test_a_clickhouse_dry_run_writes_nothing_and_checks_the_privileges(monkeypatch):
+    c = _ch(monkeypatch, cloud=0)
+    out = _mod.lock_clickhouse(CH_ROW, _args(apply=False))
+    assert _writes(c) == []
+    assert out["locked"] == ["queryhub_ro", "queryhub_rw", "queryhub_ddl"]
+    assert out["terminated"] == 2
+    _ch(monkeypatch, missing=("CREATE QUOTA",))
+    out = _mod.lock_clickhouse(CH_ROW, _args(apply=False))
+    assert out["error"] == "this login has no CREATE QUOTA privilege"
+
+
+def test_a_clickhouse_failure_names_the_reason_and_what_was_locked(monkeypatch):
+    c = _ch(monkeypatch, fail_on="CREATE QUOTA")
+    out = _mod.lock_clickhouse(CH_ROW, _args())
+    assert out["error"] == "Not enough privileges."
+    assert len(out["locked"]) == 3 and c.closed
+
+
+def test_a_clickhouse_login_with_a_quote_is_refused(monkeypatch):
+    c = _ch(monkeypatch)
+    out = _mod.lock_clickhouse(dict(CH_ROW, username="a'b"), _args())
+    assert "not a plain ClickHouse name" in out["error"] and c.sql == []
+
+
+def test_an_engine_without_a_login_is_reported_as_failed():
+    out = _mod.no_login_to_lock(dict(ROW, engine="athena"), _args())
+    assert out["locked"] == [] and "no database login" in out["error"]
