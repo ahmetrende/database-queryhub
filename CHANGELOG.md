@@ -2537,28 +2537,29 @@ it.
 
 ### Fixed
 
-- **The replica sync could skip its own marker.** The check for an existing
-  `Upstream-Commit:` trailer was a substring test, and the first sync message to
-  explain the mechanism in prose contained the words — so the append was
-  skipped and that commit reached the replica unmarked, leaving the next sync
-  unable to detect downstream work, which is the one thing the marker is for. A
-  trailer is now a line that starts with the key.
+- **The rebuild script could skip its own marker.** The check for an existing
+  source-commit trailer was a substring test. The first commit message that
+  explained the mechanism in prose contained the words, so the script did not
+  add the trailer. That commit reached the second repository unmarked, and the
+  next rebuild could not detect work written there. That is the one thing the
+  marker is for. A trailer is now a line that starts with the key.
 
 ## [1.0.22] — 2026-08-28
 
 ### Added
 
-- **Work written in a downstream replica can come back up, and a sync will not
-  overwrite it.** `sync_downstream_replica.py` rebuilds a replica's tree from
-  this repository — safe while the replica is only read, and no longer safe once
-  somebody develops there. A rebuilt tree that lacks their files is a valid
-  tree, so the sync would have deleted downstream work with no error and no
-  conflict. Every sync now plants an `Upstream-Commit:` trailer naming the
-  commit it was built from, and refuses while the replica carries commits after
-  it, printing them and the import command. `scripts/import_from_replica.py` is
-  the other direction: it takes the paths those commits touched, minus the
-  replica-local ones, onto a branch here, keeping every author as a
-  `Co-Authored-By` trailer. It never pushes and never merges.
+- **Work written in a second copy of this repository can come back, and a
+  rebuild will not overwrite it.** One script rebuilds the tree of the second
+  repository from this repository. That is safe while the second repository is
+  only read, and no longer safe once somebody develops there. A rebuilt tree
+  that lacks their files is a valid tree, so the rebuild would have deleted
+  their work with no error and no conflict. Every rebuild now adds a trailer
+  that names the commit it was built from. It refuses while the second
+  repository carries commits after that commit, and it prints them and the
+  import command. A second script is the other direction. It takes the paths
+  that those commits touched onto a branch here, minus the paths that exist
+  only there. It keeps every author as a `Co-Authored-By` trailer. It never
+  pushes and never merges.
 
 ## [1.0.21] — 2026-08-28
 

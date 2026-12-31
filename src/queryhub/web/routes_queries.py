@@ -524,7 +524,7 @@ def _derive_notifications(uid: str) -> list[dict]:
                           "createdAt": mapping.iso(r["decided_at"])})
         elif (r["decided_by_name"] and r["decided_at"]
               and r["decided_by_slack_id"] != uid):
-            # "Ahmet approved your query" is not news to Ahmet. A super-admin
+            # "Dana approved your query" is not news to Dana. A super-admin
             # approves their own submissions by definition, so every self-test
             # produced a notification about a decision the reader had just
             # made, on a screen they were already looking at. The scheduled-run

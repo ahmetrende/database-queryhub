@@ -26,12 +26,12 @@ def _row(role, *, superuser=False, can_set=False, system_role=False):
 
 def test_missing_roles_keeps_only_roles_the_login_cannot_set():
     rows = [_row("auth_appuser"),
-            _row("ahmet"),
+            _row("dana"),
             _row("root", can_set=True),
             _row("rdsAdmin", superuser=True, system_role=True),
             _row("pg_database_owner", system_role=True),
             _row("postgres_su", superuser=True)]
-    assert owners.missing_roles(rows) == {"auth_appuser", "ahmet"}
+    assert owners.missing_roles(rows) == {"auth_appuser", "dana"}
 
 
 @pytest.mark.parametrize("message, role", [

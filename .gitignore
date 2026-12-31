@@ -4,6 +4,9 @@ __pycache__/
 .venv/
 venv/
 .env
+# The example file is tracked. This line keeps it tracked when the ignore
+# file of a parent folder has a wider rule, such as `.env.*`.
+!.env.example
 *.key
 master.key
 results/
