@@ -18,8 +18,8 @@ import pytest
 
 _PATH = (pathlib.Path(__file__).resolve().parents[1]
          / "scripts" / "export_independent_repo.py")
-upstream_only = pytest.mark.skipif(
-    not _PATH.exists(), reason="the exporter is upstream-only")
+needs_exporter = pytest.mark.skipif(
+    not _PATH.exists(), reason="this tree has no export script")
 
 
 def _module():
@@ -40,7 +40,7 @@ class _Jsx:
     suffix = ".jsx"
 
 
-@upstream_only
+@needs_exporter
 def test_a_comment_keeps_the_distinction_the_fold_destroyed():
     esc = _escape()
     s_cedilla = chr(0x15E)      # the dotted-s spelling, as a codepoint: this
@@ -51,7 +51,7 @@ def test_a_comment_keeps_the_distinction_the_fold_destroyed():
     assert s_cedilla not in out
 
 
-@upstream_only
+@needs_exporter
 def test_code_is_left_for_the_scan_to_refuse():
     """Silently rewriting a literal would change what the published app does.
     The export stopping is the correct outcome there, and it still does."""
@@ -60,7 +60,7 @@ def test_code_is_left_for_the_scan_to_refuse():
     assert esc(code, _Jsx()) == code
 
 
-@upstream_only
+@needs_exporter
 def test_every_letter_the_scan_refuses_has_an_escape():
     mod = _module()
     assert len(mod._TR_LETTERS) == 12
@@ -69,7 +69,7 @@ def test_every_letter_the_scan_refuses_has_an_escape():
             "// " + letter + "\n", _Jsx())
 
 
-@upstream_only
+@needs_exporter
 def test_a_file_with_no_turkish_letter_is_returned_unchanged():
     """The sweep runs over every exported UI file; the normal case must not
     pay for the rare one, and must not be rewritten at all."""

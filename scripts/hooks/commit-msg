@@ -17,8 +17,15 @@
 # Install (contributor): scripts/install_hooks.sh   (sets core.hooksPath to scripts/hooks)
 set -u
 
-# Resolve the repo from the hook's own location, so a clone anywhere works.
-REPO=$(git rev-parse --show-toplevel)
+# Find the checkout. Installed with core.hooksPath, this file runs from
+# scripts/hooks, two levels below the checkout. That is correct also when the
+# checkout is a subfolder of a larger repository. A copy in .git/hooks has no
+# such path, and then the top of the repository is the checkout.
+HERE=$(cd "$(dirname "$0")" && pwd)
+case "$HERE" in
+  */scripts/hooks) REPO=$(cd "$HERE/../.." && pwd) ;;
+  *)               REPO=$(git rev-parse --show-toplevel) ;;
+esac
 VENV="$REPO/.venv/bin/python3"
 [ -x "$VENV" ] || VENV=python3
 

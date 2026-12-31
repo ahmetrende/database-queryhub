@@ -1,13 +1,13 @@
 """The commit-message scan must cover what an event introduces, not all history.
 
-The scanner grandfathers upstream's pre-gate messages through a recorded SHA,
-because rewriting 391 of 449 commits to clean a repository that is never
-published buys nothing. That reasoning was written for two repositories: upstream
-(has the anchor) and the published export (shares no commits with upstream, and
+The scanner grandfathers this repository's pre-gate messages through a recorded
+SHA, because rewriting 391 of 449 commits to clean a repository that is never
+published buys nothing. That reasoning was written for two repositories: this one
+(has the anchor) and the published export (shares no commits with this one, and
 its messages are clean either way).
 
-It missed a third consumer. A downstream replica carries SOME of upstream's old
-commits but NOT the anchor, so `_message_scan_range()` fell back to `HEAD` and the
+It missed a third consumer. A second copy carries SOME of the old commits but
+NOT the anchor, so `_message_scan_range()` fell back to `HEAD` and the
 scan re-flagged five 2026-05 messages nobody in the pull request wrote. The gate
 went permanently red on a repository whose ruleset forbids the force push that
 would fix it — a gate that cannot go green is a gate people route around.
@@ -32,8 +32,8 @@ _CI = pathlib.Path(__file__).resolve().parents[1] / ".github" / "workflows" / "c
 # tool, deliberately not shipped to the published repository, and the absence is
 # handled per test so `-m integration` DESELECTS rather than reporting a skip.
 _HAVE = _PATH.exists()
-upstream_only = pytest.mark.skipif(
-    not _HAVE, reason="check_repo_clean.py is upstream-only")
+needs_scanner = pytest.mark.skipif(
+    not _HAVE, reason="this tree has no check_repo_clean.py")
 
 if _HAVE:
     _SPEC = importlib.util.spec_from_file_location("check_repo_clean_rr", _PATH)
@@ -98,9 +98,9 @@ def _scan(root, capsys, rev_range=None, monkeypatch=None):
 # the defect: no anchor, so the default range is all of history
 # ---------------------------------------------------------------------------
 
-@upstream_only
+@needs_scanner
 def test_without_a_range_the_old_commit_is_flagged(repo, capsys, monkeypatch):
-    """The replica's situation exactly: the anchor SHA is absent, so the scan
+    """The second copy's situation exactly: the anchor SHA is absent, so the scan
     falls back to HEAD and fails on history the pull request did not write."""
     root, _base, _leaky = repo
     assert crc.GRANDFATHERED_THROUGH not in _git(root, "log", "--format=%H")
@@ -110,7 +110,7 @@ def test_without_a_range_the_old_commit_is_flagged(repo, capsys, monkeypatch):
     assert "RFC1918" in out, out
 
 
-@upstream_only
+@needs_scanner
 def test_a_range_past_the_old_commit_is_clean(repo, capsys, monkeypatch):
     """What the CI job now passes: only the commits this event introduces."""
     root, _base, leaky = repo
@@ -123,7 +123,7 @@ def test_a_range_past_the_old_commit_is_clean(repo, capsys, monkeypatch):
 # the other half: narrowing must not blind the gate
 # ---------------------------------------------------------------------------
 
-@upstream_only
+@needs_scanner
 def test_a_range_that_includes_the_leak_still_fails(repo, capsys, monkeypatch):
     """If this ever passes, the range has become a way to silence the scan."""
     root, base, _leaky = repo
@@ -132,7 +132,7 @@ def test_a_range_that_includes_the_leak_still_fails(repo, capsys, monkeypatch):
     assert "RFC1918" in out
 
 
-@upstream_only
+@needs_scanner
 def test_a_leak_in_the_new_commit_is_caught(repo, capsys, monkeypatch):
     """The case that matters most: the range is narrow AND the leak is new."""
     root, _base, _leaky = repo
@@ -145,7 +145,7 @@ def test_a_leak_in_the_new_commit_is_caught(repo, capsys, monkeypatch):
     assert "RFC1918" in out
 
 
-@upstream_only
+@needs_scanner
 def test_an_empty_range_falls_back_to_the_default(repo, capsys, monkeypatch):
     """The workflow sets nothing when an event has no base (a new branch reports
     an all-zero SHA). Empty must mean "no opinion", not "scan nothing"."""
@@ -159,7 +159,7 @@ def test_an_empty_range_falls_back_to_the_default(repo, capsys, monkeypatch):
 # the workflow half — cheap, and the shell is where the guard lives
 # ---------------------------------------------------------------------------
 
-@pytest.mark.skipif(not _CI.exists(), reason="workflow is upstream-only")
+@pytest.mark.skipif(not _CI.exists(), reason="this tree has no workflow file")
 def test_the_workflow_derives_a_base_for_both_event_kinds():
     src = _CI.read_text(encoding="utf-8")
     assert "QH_SCAN_REV_RANGE=" in src, "the leak gate scans all history again"

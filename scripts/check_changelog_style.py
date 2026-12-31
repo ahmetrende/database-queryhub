@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -78,13 +79,19 @@ _FORBIDDEN = {
 
 def _source_path() -> Path:
     """The curated changelog, found the way the app finds it (see
-    check_changelog_fresh.py, which this mirrors)."""
+    check_changelog_fresh.py, which this mirrors).
+
+    With no bot database address in the environment, the module is not
+    imported: its import can try to open the master key."""
+    default = _ROOT.parent / "site" / "changelog.json"
+    if not os.environ.get("BOT_DB_HOST", "").strip():
+        return default
     try:
         sys.path.insert(0, str(_ROOT / "src"))
         from queryhub.web import changelog  # noqa: PLC0415
         return changelog._source_path()
     except Exception:
-        return _ROOT.parent / "site" / "changelog.json"
+        return default
 
 
 _STE_LINT = _ROOT / ".claude" / "skills" / "asd-ste100" / "scripts" / "ste-lint.py"

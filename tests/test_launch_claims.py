@@ -211,7 +211,7 @@ def test_the_unconditional_copy_is_recorded_for_the_prototype():
 
     Skipped when the design working copy is not in the checkout: it is a local
     reference tree, not something every checkout has."""
-    path = ROOT / "QueryHubWeb" / "_upstream_only" / "BRIEF.md"
+    path = ROOT / "QueryHubWeb" / "_not_exported" / "BRIEF.md"
     if not path.exists():
         pytest.skip("design working copy not in this checkout")
     brief = path.read_text(encoding="utf-8")

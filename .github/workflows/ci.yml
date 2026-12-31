@@ -403,12 +403,12 @@ jobs:
           python-version: "3.12"
       # Scan the history THIS EVENT introduces, not all of it.
       #
-      # The scanner's own default grandfathers upstream's pre-gate messages via a
-      # recorded SHA, because rewriting 391 of 449 commits to clean a repository
-      # that is never published buys nothing. That reasoning covered two repos —
-      # upstream, which has the anchor, and the published export, which shares no
-      # commits with it and is clean either way. It missed a third consumer: a
-      # downstream replica carries SOME of upstream's old commits but NOT the
+      # The scanner's own default grandfathers this repository's pre-gate messages
+      # via a recorded SHA, because rewriting 391 of 449 commits to clean a
+      # repository that is never published buys nothing. That reasoning covered two
+      # repos — this one, which has the anchor, and the published export, which
+      # shares no commits with it and is clean either way. It missed a third
+      # consumer: a second copy carries SOME of the old commits but NOT the
       # anchor, so the fallback scanned all of history and failed on five 2026-05
       # messages nobody in the pull request wrote. Permanently red, on a
       # repository whose ruleset forbids the force push that would fix it.
@@ -433,7 +433,8 @@ jobs:
           esac
       # The scanner is an OPERATOR tool and is not shipped to the published
       # repository — its job is a denylist of real names read from a database that
-      # only exists upstream. This job therefore has to no-op there, or it fails
+      # the published repository does not have. This job therefore has to no-op
+      # there, or it fails
       # on a missing file in a repository that has nothing for it to protect.
       - name: Sensitive-content scan (static half)
         if: hashFiles('scripts/check_repo_clean.py') != ''

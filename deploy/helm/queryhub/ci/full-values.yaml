@@ -28,7 +28,7 @@ init:
   adminUser: admin
 serviceAccount:
   annotations:
-    eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/queryhub
+    eks.amazonaws.com/role-arn: "arn:aws:iam::<account-id>:role/queryhub"
 hostAliases:
   - ip: 192.0.2.10
     hostnames:

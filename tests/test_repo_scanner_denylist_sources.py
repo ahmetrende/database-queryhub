@@ -24,8 +24,8 @@ import pytest
 _PATH = (pathlib.Path(__file__).resolve().parents[1]
          / "scripts" / "check_repo_clean.py")
 _HAVE = _PATH.exists()
-upstream_only = pytest.mark.skipif(
-    not _HAVE, reason="check_repo_clean.py is upstream-only")
+needs_scanner = pytest.mark.skipif(
+    not _HAVE, reason="this tree has no check_repo_clean.py")
 SRC = _PATH.read_text(encoding="utf-8") if _HAVE else ""
 
 
@@ -44,7 +44,7 @@ def _q(label: str) -> str:
     return SRC[start:end]
 
 
-@upstream_only
+@needs_scanner
 def test_team_names_come_from_both_models():
     """`teams` is empty and stays empty; `team` is where a team lives now. A
     scan that reads one of them is a scan that works on one side of a switch."""
@@ -53,7 +53,7 @@ def test_team_names_come_from_both_models():
     assert "FROM team " in block, "so is the new one"
 
 
-@upstream_only
+@needs_scanner
 def test_a_team_is_denied_by_its_label_as_well_as_its_code():
     """People write "Team A" in prose and `team-a` in code, and both name the
     same real pod. `team` stores them in different columns, so a scan that took
@@ -64,7 +64,7 @@ def test_a_team_is_denied_by_its_label_as_well_as_its_code():
     assert "display_name FROM team" in _q('f"real team name')
 
 
-@upstream_only
+@needs_scanner
 def test_slack_ids_come_from_both_models_too():
     """Same fault, same shape: `team_members` was emptied by the same cutover,
     and an identity reachable only through `principal_identity` would be
@@ -75,7 +75,7 @@ def test_slack_ids_come_from_both_models_too():
     assert "provider = 'slack'" in block
 
 
-@upstream_only
+@needs_scanner
 def test_a_dropped_team_is_still_a_real_name():
     """The query does not filter `is_deleted`. A team that was disbanded still
     names something that existed, and the four legacy teams the cutover dropped
@@ -83,7 +83,7 @@ def test_a_dropped_team_is_still_a_real_name():
     assert "is_deleted" not in _q('f"real team name')
 
 
-@upstream_only
+@needs_scanner
 def test_a_bare_common_word_is_still_exempt():
     """Two of the real pods are called "Data" and "Platform". Denying those
     would fail every ordinary sentence, which is the failure mode that gets a
@@ -93,7 +93,7 @@ def test_a_bare_common_word_is_still_exempt():
         assert f'"{word}"' in SRC, word
 
 
-@upstream_only
+@needs_scanner
 def test_a_team_called_dba_does_not_flood_the_scan():
     """A team named "DBA" is a job title, and `dba` sits inside this project's
     package, role and service names. Measured 2026-10-19: the one row made a
@@ -128,7 +128,7 @@ def _scanner():
     return mod
 
 
-@upstream_only
+@needs_scanner
 def test_a_bare_english_word_is_not_a_database_leak():
     """`<server>/<database>` names a service twice, but only when the database
     half names anything. On its own `status` is a word, and denying it fails
@@ -139,7 +139,7 @@ def test_a_bare_english_word_is_not_a_database_leak():
         assert not is_distinctive(word), word
 
 
-@upstream_only
+@needs_scanner
 def test_a_service_database_is_still_denied():
     """Every catalogued name that actually names a service is a compound --
     measured over all 91 of them on 2026-09-17. The names here are invented for
@@ -151,7 +151,7 @@ def test_a_service_database_is_still_denied():
         assert is_distinctive(name), name
 
 
-@upstream_only
+@needs_scanner
 def test_the_two_hand_kept_lists_still_decide_their_own_cases():
     """A bare word that is not English still names something, and a compound
     can still be operator-internal -- `qh_pilot` is named in an applied

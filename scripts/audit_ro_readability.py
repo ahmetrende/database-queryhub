@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -36,7 +37,10 @@ from queryhub import schema_catalog, targets  # noqa: E402
 
 log = logging.getLogger("audit-ro")
 
-WALLET_USER = "ahmet_rende"     # resolved from ~/.pgpass; override with --user
+# The wallet login is a person's own account, so the tracked file has no
+# default. QH_AUDIT_USER or --user gives it. The password file of the
+# PostgreSQL client holds the password.
+WALLET_USER = os.environ.get("QH_AUDIT_USER", "")
 RO_ROLE = "queryhub_ro"
 
 _UNREADABLE_SQL = """
@@ -119,6 +123,8 @@ def main() -> int:
     ap.add_argument("--fix", action="store_true",
                     help="re-grant (default: report only)")
     args = ap.parse_args()
+    if not args.user:
+        ap.error("no wallet login: give --user or set QH_AUDIT_USER")
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     fleet = [t for t in targets.list_enabled()

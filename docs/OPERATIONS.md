@@ -2330,8 +2330,8 @@ openssl s_client -starttls postgres -connect <host>:5432 -servername <host> \
 `0 (ok)` means `verify-full` will connect to that host with that file.
 
 **2. Install the CA file** on the QueryHub host, readable by the service user.
-For AWS RDS, it is the global bundle, which covers every region:
-`https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem`. For
+For AWS RDS, it is the global bundle `global-bundle.pem`, which covers every
+region. The AWS RDS documentation gives the download address. For
 another cloud, take the provider's database CA from its console or API, never
 from the server itself. A certificate that the server gives you proves nothing
 about who the server is. When two clouds verify, put both CAs in one file.

@@ -42,13 +42,13 @@ function fixture(engine) {
   return {
     engine, database: 'orders', fetchedAt: new Date(at).toISOString(),
     sessions: [
-      { id: 4211, user: 'app_rw', app: 'orders-api', client: '10.0.4.21', state: 'active', wait: 'Lock: transactionid',
+      { id: 4211, user: 'app_rw', app: 'orders-api', client: '192.0.2.21', state: 'active', wait: 'Lock: transactionid',
         started: ago(3600000), queryStarted: ago(125000), blockedBy: [4187], blocking: [], database: 'orders',
         query: "UPDATE orders SET status = 'paid' WHERE id = 81723;", queryHidden: false },
-      { id: 4187, user: 'etl', app: 'nightly-load', client: '10.0.7.3', state: 'idle in transaction', wait: null,
+      { id: 4187, user: 'etl', app: 'nightly-load', client: '192.0.2.3', state: 'idle in transaction', wait: null,
         started: ago(7200000), queryStarted: ago(640000), blockedBy: [], blocking: [4211], database: 'orders',
         query: "UPDATE orders SET region = 'eu';", queryHidden: false },
-      { id: 4302, user: 'reporting', app: 'metabase', client: '10.0.9.14', state: 'active', wait: 'IO: DataFileRead',
+      { id: 4302, user: 'reporting', app: 'metabase', client: '192.0.2.14', state: 'active', wait: 'IO: DataFileRead',
         started: ago(900000), queryStarted: ago(8000), blockedBy: [], blocking: [], database: 'orders',
         query: 'SELECT region, count(*) FROM orders GROUP BY region;', queryHidden: false },
       { id: 4350, user: 'rds_monitor', app: '', client: null, state: 'idle', wait: null,

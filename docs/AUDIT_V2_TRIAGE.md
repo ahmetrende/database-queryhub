@@ -54,10 +54,10 @@ Each status below has one precise meaning:
   with an `UnboundLocalError`. That is the one place that must not fail. A new
   early return above it made the defect visible. The hazard was already there.
 - **The new `leak-gates` job scanned all of history, not the pull request.** The
-  message scan grandfathers upstream's pre-gate commits through a recorded SHA.
-  That reasoning covered upstream (it has the anchor) and the published export
-  (no shared commits, clean either way). It did not cover a downstream replica,
-  which carries some of upstream's old commits and *not* the anchor. So the job
+  message scan grandfathers this repository's pre-gate commits through a recorded SHA.
+  That reasoning covered this repository (it has the anchor) and the published export
+  (no shared commits, clean either way). It did not cover a second copy,
+  which carries some of the old commits and *not* the anchor. So the job
   re-flagged five 2026-05 messages that nobody in the pull request wrote. That
   repository's ruleset forbids the force push that would fix it. The job stayed
   permanently red, and that is how people start to bypass a gate. The job now
@@ -113,10 +113,10 @@ These are real and not done. The reason matters more than the count.
   in the container. Wiring them needs a decision about whether the image runs a
   scheduler at all.
 - ~~**Five 2026-05 commit messages carry what the gate forbids**~~. **Decided
-  2026-08-13: grandfathered downstream too.** Three name a colleague. Two hold
-  an operator-specific absolute path. Upstream already exempts them by an
+  2026-08-13: grandfathered in the second copy too.** Three name a colleague. Two hold
+  an operator-specific absolute path. This repository already exempts them by an
   explicit cost decision. The cost: 391 of 449 commits, nine branches and three
-  tags to rewrite, for a repository that is never published. The replica
+  tags to rewrite, for a repository that is never published. The second copy
   inherits the same commits. The alternative was a one-off force push, which the
   org ruleset forbids by default. What settled it: **the public repository does
   not contain them at all**. Its history is a separate root of 21 commits,

@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -89,13 +90,21 @@ def _source_path() -> Path:
     directly when it can be imported, so the two cannot drift; fall back to the
     same rule when it cannot — a git hook runs with whatever python3 is on
     PATH, usually without the virtualenv and without the bot's environment.
+
+    With no bot database address in the environment, the setting cannot be
+    read, so this function does not import the module. That import loads the
+    bot configuration, which tries to open the master key when the encrypted
+    settings file exists. A changelog check must not touch the key.
     """
+    default = _ROOT.parent / "site" / "changelog.json"
+    if not os.environ.get("BOT_DB_HOST", "").strip():
+        return default
     try:
         sys.path.insert(0, str(_ROOT / "src"))
         from queryhub.web import changelog  # noqa: PLC0415
         return changelog._source_path()
     except Exception:
-        return _ROOT.parent / "site" / "changelog.json"
+        return default
 
 
 def _git(*args: str) -> str:
@@ -129,9 +138,12 @@ def commits_since(ref: str, date: str) -> list[tuple[str, str, str]]:
     would be included; entries are dated by day, and an entry dated today
     covers work committed today. Filter by date string instead.
     """
+    # `--relative` prints each path from this checkout's own folder, and it
+    # leaves out the files of other folders. Without it, a checkout that is a
+    # subfolder of a larger repository gets paths that match no pattern here.
     out = _git("log", ref, "--no-merges", "--date=short",
                "--pretty=format:%x00%h%x1f%ad%x1f%s", "--name-only",
-               f"--since={date}")
+               "--relative", f"--since={date}")
     found = []
     for block in out.split("\x00"):
         if not block.strip():
